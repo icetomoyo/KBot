@@ -1,4 +1,5 @@
 import { createBotAvatar } from './bot-avatar/index.js';
+import { renderMarkdown } from './markdown.mjs';
 const $ = (id) => document.getElementById(id);
 const esc = (x) =>
   String(x ?? '').replace(
@@ -29,7 +30,7 @@ function action(fn) {
     }
   };
 }
-const byId = (id) => state.bots.find((b) => b.id === id);
+const byId = (id) => state.bots.find((b) => b.id === id) ?? state.archived.find((b) => b.id === id);
 const current = () => state.chats.find((c) => c.id === selected);
 function avatar(id, size = 32, status) {
   const busy = state.live.find((l) => l.bot === id);
@@ -63,6 +64,10 @@ async function refresh() {
   const v = await call('snapshot', selected);
   if (token !== serial) return;
   state = v;
+  if (!current() && selected !== 'kbot') {
+    switchChat('kbot');
+    return;
+  }
   render();
 }
 const schedule = () => {
@@ -124,22 +129,24 @@ function render() {
         (m.author === 'user' ? 'mine' : m.author === 'system' ? 'system' : '') +
         '"><small>' +
         esc(m.author === 'user' ? '你' : byId(m.author)?.name || '工作台') +
-        '</small><span>' +
-        esc(m.body) +
-        '</span></div>'
+        '</small><div class="message-body">' +
+        renderMarkdown(m.body) +
+        '</div></div>'
     )
     .join('');
   if (!state.messages.length && !live) {
     const box = document.createElement('div');
     box.className = 'intro';
-    box.append(avatar(c.members[0], 80));
+    if (c.members.length) box.append(avatar(c.members[0], 80));
     const h = document.createElement('h2');
     h.textContent = c.title;
     box.append(h);
     const p = document.createElement('p');
-    p.textContent = state.connections.length
-      ? '从一句委托开始。'
-      : '在「模型服务」中连接你的第一个模型。';
+    p.textContent = !c.members.length
+      ? '在右侧「资料」中添加群成员后即可发言。'
+      : state.connections.length
+        ? '从一句委托开始。'
+        : '在「模型服务」中连接你的第一个模型。';
     box.append(p);
     thread.append(box);
   }
@@ -159,7 +166,7 @@ function render() {
   }
   if (bottom) thread.scrollTop = thread.scrollHeight;
   $('activity').textContent = live?.label || '';
-  $('send').disabled = !!live;
+  $('send').disabled = !!live || !c.members.length;
   $('stop').hidden = !live;
   const d = $('decisions');
   d.replaceChildren();
@@ -246,6 +253,15 @@ const send = action(async () => {
   schedule();
 });
 $('send').onclick = send;
+$('thread').addEventListener(
+  'click',
+  action(async (event) => {
+    const button = event.target.closest('.copy-code');
+    if (!button) return;
+    await navigator.clipboard.writeText(button.parentElement.querySelector('code').textContent);
+    notice('代码已复制');
+  })
+);
 $('input').onkeydown = (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
     e.preventDefault();
@@ -253,10 +269,27 @@ $('input').onkeydown = (e) => {
   }
 };
 $('stop').onclick = action(() => call('stop', selected));
-$('attach').onclick = action(async () => {
-  const p = await call('pickFile');
-  if (p) $('input').value += ($('input').value ? '\n' : '') + p;
+function insertPaths(paths) {
+  if (!paths.length) return;
+  const input = $('input'),
+    start = input.selectionStart,
+    end = input.selectionEnd;
+  input.setRangeText(
+    (start ? '\n' : '') + paths.join('\n') + (end < input.value.length ? '\n' : ''),
+    start,
+    end,
+    'end'
+  );
   $('input').focus();
+}
+$('attach').onclick = action(async () => insertPaths(await call('pickFiles')));
+$('composer').addEventListener('dragover', (e) => {
+  if (e.dataTransfer.types.includes('Files')) e.preventDefault();
+});
+$('composer').addEventListener('drop', (e) => {
+  if (!e.dataTransfer.files.length) return;
+  e.preventDefault();
+  insertPaths(window.kbot.droppedPaths(Array.from(e.dataTransfer.files)));
 });
 const option = (id, title, selected) =>
   '<option value="' +
@@ -307,6 +340,9 @@ function modal(title, html, submit, label = '保存') {
   };
 }
 $('closeDialog').onclick = () => $('modal').close();
+$('modal').addEventListener('close', () => {
+  if (!$('modal').open) $('fields').replaceChildren();
+});
 function botEditor(b = {}) {
   modal(
     b.id ? '编辑同事' : '添加同事',
@@ -331,17 +367,19 @@ function botEditor(b = {}) {
     }
   );
 }
-function groupEditor() {
+function groupEditor(group) {
   modal(
-    '新建群聊',
-    field('群名', 'title') +
+    group ? '编辑群聊' : '新建群聊',
+    field('群名', 'title', group?.title) +
       '<fieldset><legend>成员</legend>' +
       state.bots
         .map(
           (b) =>
             '<label><input type="checkbox" name="member" value="' +
             esc(b.id) +
-            '"> ' +
+            '"' +
+            (group?.members.includes(b.id) ? ' checked' : '') +
+            '> ' +
             esc(b.name) +
             '</label>'
         )
@@ -349,7 +387,13 @@ function groupEditor() {
       '</fieldset>',
     async (v) => {
       const members = new FormData($('form')).getAll('member');
-      switchChat(await call('createGroup', { title: v.title, members }));
+      switchChat(
+        await call(group ? 'updateGroup' : 'createGroup', {
+          id: group?.id,
+          title: v.title,
+          members,
+        })
+      );
     }
   );
 }
@@ -408,9 +452,20 @@ function dutyEditor() {
       field('间隔秒数', 'seconds', 3600, 'number') +
       field('首次执行（本机时间，可留空）', 'firstAt', '', 'datetime-local') +
       field('观察文件的绝对路径', 'path') +
+      '<button type="button" id="pick-duty">选择文件</button>' +
       select('错过时', 'missed', option('merge', '合并补查一次') + option('skip', '跳过')),
     (v) => call('createDuty', { ...v, seconds: Number(v.seconds), chat: selected })
   );
+  bindPicker('pick-duty', 'path');
+}
+function bindPicker(id, name) {
+  $(id).onclick = action(async () => {
+    const path = await call('pickFile');
+    if (path) $('form').elements.namedItem(name).value = path;
+  });
+}
+function confirmAction(title, explain, fn) {
+  modal(title, '<p>' + esc(explain) + '</p>', fn, '确认');
 }
 function panel(mode) {
   panelMode = mode;
@@ -437,10 +492,12 @@ function drawPanel() {
     services: '模型服务',
     profile: '同事资料',
     jobs: '长期职责',
+    extensions: '工具与技能',
   }[panelMode];
   if (panelMode === 'add') {
     button('＋ 添加具名同事', () => botEditor());
-    button('＋ 创建群聊', groupEditor);
+    button('＋ 创建群聊', () => groupEditor());
+    for (const b of state.archived) button('恢复 ' + b.name, () => call('restoreBot', b.id));
   }
   if (panelMode === 'profile')
     for (const id of c.members) {
@@ -454,10 +511,51 @@ function drawPanel() {
           b.mode
       );
       button('编辑 ' + b.name, () => botEditor(b));
+      if (c.kind === 'direct' && b.id !== 'kbot')
+        button('归档同事', () =>
+          confirmAction(
+            '归档 ' + b.name,
+            '保留私聊记录，移出群聊并暂停其职责。可在新建菜单恢复。',
+            () => call('archiveBot', b.id)
+          )
+        );
     }
+  if (panelMode === 'profile') {
+    if (c.kind === 'group') {
+      button('编辑群名与成员', () => groupEditor(c));
+      button('删除群聊', () =>
+        confirmAction(
+          '删除 ' + c.title,
+          '将删除群聊、聊天记录及群职责。磁盘上的交付文件会保留。',
+          () => call('deleteGroup', c.id)
+        )
+      );
+    }
+    button('清空当前对话', () =>
+      confirmAction(
+        '清空 ' + c.title + ' 的对话记录',
+        '将清除消息、历史工具摘要及文件卡片。磁盘文件、长期职责及其待办会保留。',
+        async () => {
+          await call('clearChat', c.id);
+          drafts.delete(c.id);
+        }
+      )
+    );
+  }
   if (panelMode === 'services') {
     for (const x of state.connections) {
       line(x.name + ' · ' + x.model + ' ' + x.maskedKey);
+      button('测试连接', async (event) => {
+        const btn = event.currentTarget;
+        btn.disabled = true;
+        btn.textContent = '测试中…';
+        try {
+          notice(await call('testConnection', x.id));
+        } finally {
+          btn.disabled = false;
+          btn.textContent = '测试连接';
+        }
+      });
       button('编辑', () => serviceEditor(x));
       button('移除', () =>
         modal(
@@ -469,6 +567,17 @@ function drawPanel() {
       );
     }
     button('＋ 添加连接', () => serviceEditor());
+    const judge = document.createElement('label');
+    judge.textContent = 'auto[llm] 裁判连接';
+    const picker = document.createElement('select');
+    picker.innerHTML =
+      option('', '跟随执行同事', state.judgeConnection || '') +
+      state.connections
+        .map((x) => option(x.id, x.name + ' · ' + x.model, state.judgeConnection))
+        .join('');
+    picker.onchange = action(() => call('setJudge', picker.value));
+    judge.append(picker);
+    p.append(judge);
   }
   if (panelMode === 'jobs') {
     for (const d of state.duties) {
@@ -479,27 +588,115 @@ function drawPanel() {
       button(d.enabled ? '暂停' : '恢复', () =>
         call('toggleDuty', { id: d.id, enabled: !d.enabled })
       );
+      button('立即试跑一次', async () => {
+        await call('runDuty', d.id);
+        notice('本次试跑已完成');
+      });
+      button('删除职责', () => confirmAction('删除职责', d.goal, () => call('deleteDuty', d.id)));
     }
     button('＋ 添加职责', dutyEditor);
   }
+  if (panelMode === 'extensions') drawIntegrations(button, line);
 }
 for (const id of ['add', 'services', 'jobs', 'profile']) $(id).onclick = () => panel(id);
 $('dismiss').onclick = () => panel('');
 $('background').onclick = action(() => call('hide'));
-$('extensions').onclick = () =>
+$('extensions').onclick = () => panel('extensions');
+function drawIntegrations(button, line) {
+  for (const [section, title] of [
+    ['servers', 'MCP 服务'],
+    ['skills', '技能'],
+  ]) {
+    line(title);
+    for (const [name, config] of Object.entries(state.integrations[section] ?? {})) {
+      line(name + ' · ' + (section === 'skills' ? config : config.url || config.command));
+      button('编辑 ' + name, () => editIntegration(section, name, config));
+      button('移除 ' + name, () =>
+        confirmAction('移除 ' + name, '将从本档案移除此配置。', () =>
+          call('changeIntegration', { section, name, remove: true })
+        )
+      );
+    }
+    button('＋ 添加' + title, () => editIntegration(section));
+  }
+}
+function editIntegration(section, name = '', config) {
+  const displayName = field('名称', 'name', name);
+  if (section === 'skills') {
+    modal(
+      name ? '编辑技能' : '添加技能',
+      displayName +
+        field('技能说明文件', 'path', config || '') +
+        '<button type="button" id="pick-skill">选择文件</button>',
+      (v) => call('changeIntegration', { section, name: v.name, original: name, value: v.path })
+    );
+    bindPicker('pick-skill', 'path');
+    $('form').elements.namedItem('name').readOnly = Boolean(name);
+    return;
+  }
+  const c = config || {},
+    transport = c.type || (c.url ? 'http' : 'stdio');
   modal(
-    '工具与技能',
-    area(
-      'MCP 服务（名称与连接配置）',
-      'servers',
-      JSON.stringify(state.integrations.servers || {}, null, 2)
-    ) +
-      area(
-        '技能（名称与本机说明文件路径）',
-        'skills',
-        JSON.stringify(state.integrations.skills || {}, null, 2)
-      ),
-    (v) =>
-      call('saveIntegrations', { servers: JSON.parse(v.servers), skills: JSON.parse(v.skills) })
+    name ? '编辑 MCP 服务' : '添加 MCP 服务',
+    displayName +
+      select(
+        '连接方式',
+        'transport',
+        ['http', 'streamable-http', 'sse', 'stdio']
+          .map((id) => option(id, id === 'stdio' ? '本机命令（stdio）' : id, transport))
+          .join('')
+      ) +
+      '<div id="remote-fields">' +
+      field('服务 URL', 'url', c.url) +
+      '</div><div id="stdio-fields">' +
+      field('启动命令', 'command', c.command) +
+      area('命令参数（每行一个）', 'args', (c.args || []).join('\n')) +
+      field('工作目录（可选）', 'cwd', c.cwd) +
+      '</div>' +
+      '<fieldset><legend id="secret-label"></legend><div id="secret-rows"></div><button type="button" id="add-secret">＋ 添加一项</button></fieldset>',
+    async (v) => {
+      const local = v.transport === 'stdio',
+        pairs = Object.create(null);
+      for (const row of $('secret-rows').children) {
+        const key = row.querySelector('.secret-name').value.trim(),
+          value = row.querySelector('.secret-value').value;
+        if (!key || Object.hasOwn(pairs, key)) throw Error('请填写唯一的凭据名称');
+        pairs[key] = value;
+      }
+      const next = local
+        ? {
+            type: 'stdio',
+            command: v.command.trim(),
+            args: v.args.split(/\r?\n/).filter(Boolean),
+            ...(v.cwd.trim() ? { cwd: v.cwd.trim() } : {}),
+          }
+        : { type: v.transport, url: v.url.trim() };
+      if (Object.keys(pairs).length) next[local ? 'env' : 'headers'] = pairs;
+      await call('changeIntegration', { section, name: v.name, original: name, value: next });
+    }
   );
+  const inputs = $('form').elements;
+  inputs.namedItem('name').readOnly = Boolean(name);
+  function addRow(key = '') {
+    const row = document.createElement('div');
+    row.className = 'secret-row';
+    row.innerHTML =
+      '<input class="secret-name" aria-label="凭据名称" placeholder="名称"><input class="secret-value" type="password" autocomplete="new-password" aria-label="凭据值"><button type="button">移除</button>';
+    row.querySelector('.secret-name').value = key;
+    row.querySelector('.secret-value').placeholder = key ? '已保存 · 留空沿用' : '凭据值';
+    row.querySelector('button').onclick = () => row.remove();
+    $('secret-rows').append(row);
+  }
+  function showFields() {
+    const local = inputs.transport.value === 'stdio';
+    $('remote-fields').hidden = local;
+    $('stdio-fields').hidden = !local;
+    $('secret-label').textContent = local ? '环境变量' : '请求头';
+    $('secret-rows').replaceChildren();
+    Object.keys((local ? c.env : c.headers) || {}).forEach(addRow);
+  }
+  inputs.transport.onchange = showFields;
+  $('add-secret').onclick = () => addRow();
+  showFields();
+}
 refresh().catch((e) => notice(e.message));

@@ -25,6 +25,16 @@ const allowed = new Set([
   'toggleDuty',
   'suggestion',
   'saveIntegrations',
+  'changeIntegration',
+  'testConnection',
+  'setJudge',
+  'archiveBot',
+  'restoreBot',
+  'updateGroup',
+  'deleteGroup',
+  'clearChat',
+  'deleteDuty',
+  'runDuty',
 ]);
 process.on('message', async (m) => {
   try {

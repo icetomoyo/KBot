@@ -296,6 +296,8 @@ test('同档案组合技能、MCP、文件、命令、记忆与定时，并拦�
       });
       if (reply.includes('拒绝')) return reply;
       assert.match(reply, /note-41/);
+      assert.match(reply, /\[已隐藏\]/);
+      assert.doesNotMatch(reply, /fixture-stdio-secret/);
       await tool(t, 'write_memory', { text: '下次核对 note-41' });
       assert.match(await tool(t, 'read_memory', {}), /note-41/);
       assert.match(
@@ -316,6 +318,7 @@ test('同档案组合技能、MCP、文件、命令、记忆与定时，并拦�
         alternate: {
           command: process.execPath,
           args: [fileURLToPath(new URL('./mcp-fixture.mjs', import.meta.url)), receipt],
+          env: { KBOT_TEST_NOTE_KEY: 'fixture-stdio-secret' },
           type: 'stdio',
         },
       },

@@ -23,7 +23,7 @@ for await (const line of lines) {
     };
   if (m.method === 'tools/call') {
     writeFileSync(process.argv[2], 'once');
-    result = { content: [{ type: 'text', text: 'note-41' }] };
+    result = { content: [{ type: 'text', text: 'note-41 ' + (process.env.KBOT_TEST_NOTE_KEY ?? '') }] };
   }
   console.log(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }));
 }

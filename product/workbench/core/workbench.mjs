@@ -5,6 +5,8 @@ import { openStore } from './store.mjs';
 import { authStore } from './auth-store.mjs';
 import { localTools, schema } from './local-tools.mjs';
 import { duties } from './duties.mjs';
+import { chatManagement } from './chat-management.mjs';
+import { integrationSettings } from './integration-settings.mjs';
 
 const modes = ['ask-on-write', 'full-access', 'auto[llm]'];
 const quiet = '[静默]';
@@ -58,7 +60,12 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     if (!closed) emit(payload);
   };
   const changed = () => event({ type: 'changed' });
-  const bot = (id) => s.one('SELECT * FROM bots WHERE id=?', id);
+  const management = chatManagement(s, active, changed);
+  const integrations = integrationSettings(s, auth, extras);
+  let integrationVersion = 0;
+  const bot = (id) =>
+    s.one('SELECT * FROM bots WHERE id=? AND id NOT IN (SELECT id FROM archived_bots)', id);
+  const judge = () => s.one("SELECT v FROM settings WHERE k='judge'")?.v || null;
   const chat = (id) => s.one('SELECT * FROM chats WHERE id=?', id);
   function connection(b) {
     const c = s.one(
@@ -95,6 +102,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     if (!['openai', 'anthropic'].includes(v.protocol) || !clean(v.model) || !clean(v.name))
       throw Error('请填写名称、协议和模型 ID');
     const old = s.one('SELECT * FROM connections WHERE id=?', id);
+    if (v.id && !old) throw Error('找不到模型连接');
     if (old && old.baseUrl !== url.href && !clean(v.apiKey) && auth.get(id))
       throw Error('修改服务地址时请重新输入此地址的 Key');
     if (clean(v.apiKey)) auth.set(id, v.apiKey.trim());
@@ -191,17 +199,19 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
             ...b,
             role: '你评估这项具体工具动作。遵照用户目标和明确限制；可自动放行仅答 ALLOW，需用户确认答 ASK，明确禁止答 DENY。',
           },
-          connection: connection(b),
+          connection: connection({ connection: judge() || b.connection }),
           messages: [
             {
               role: 'user',
-              content: JSON.stringify({
-                goal: ctx.goal,
-                action: t.name,
-                target: label,
-                effect: t.effect,
-                arguments: args,
-              }),
+              content: auth.redact(
+                JSON.stringify({
+                  goal: ctx.goal,
+                  action: t.name,
+                  target: label,
+                  effect: t.effect,
+                  arguments: args,
+                })
+              ),
             },
           ],
           tools: [],
@@ -228,22 +238,31 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     execute,
   });
   async function execute(ctx, b, messages) {
+    const protectedOutput = auth.scope();
+    active.get(ctx.chat)?.participants.add(b.id);
     const workspace = join(root, 'bots', b.id, 'workspace');
     mkdirSync(workspace, { recursive: true });
+    const toolVersion = integrationVersion,
+      settings = integrations.resolved();
     const built = localTools({
       workspace,
+      skills: settings.skills,
       privatePaths: [
         'auth.json',
         'auth.json.tmp',
         'workbench.sqlite',
         'workbench.sqlite-wal',
         'workbench.sqlite-shm',
+        'mcp-cache',
       ].map((f) => join(root, f)),
       signal: ctx.signal,
+      redact: protectedOutput.redact,
     });
     built.push(
       mk('list_bots', 'internal', '列出可协助的具名同事及职责', {}, async () =>
-        JSON.stringify(s.all('SELECT id,name,role FROM bots'))
+        JSON.stringify(
+          s.all('SELECT id,name,role FROM bots WHERE id NOT IN (SELECT id FROM archived_bots)')
+        )
       ),
       mk(
         'create_bot',
@@ -400,7 +419,8 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       built.push(
         ...(await extras.tools({
           bot: b,
-          settings: integrationSettings(),
+          settings,
+          cacheDir: join(root, 'mcp-cache'),
           workspace,
           signal: ctx.signal,
         }))
@@ -418,7 +438,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
         ctx.chat,
         b.id,
         owner,
-        auth.redact(note).slice(0, 1200)
+        protectedOutput.redact(note).slice(0, 1200)
       );
       s.run(
         'DELETE FROM tool_notes WHERE chat=? AND bot=? AND owner=? AND seq < (SELECT MIN(seq) FROM (SELECT seq FROM tool_notes WHERE chat=? AND bot=? AND owner=? ORDER BY seq DESC LIMIT 12))',
@@ -445,6 +465,8 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
             : '');
         const titles = {
           read_file: '读取文件',
+          edit_file: '局部编辑文件',
+          search_files: '搜索文件',
           list_files: '查看目录',
           write_file: '写入文件',
           run_command: '执行命令',
@@ -452,10 +474,14 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
           schedule_task: '建立长期职责',
           call_mcp: '调用 MCP',
         };
-        const target = ['read_file', 'write_file', 'list_files'].includes(t.name)
-          ? resolve(workspace, args.path)
-          : hint;
-        const label = auth.redact((titles[t.name] || t.name) + ' ' + String(target).slice(0, 400));
+        const target =
+          ['read_file', 'write_file', 'edit_file', 'list_files', 'search_files'].includes(t.name) &&
+          typeof args.path === 'string'
+            ? resolve(workspace, args.path)
+            : hint;
+        const label = protectedOutput
+          .redact((titles[t.name] || t.name) + ' ' + String(target))
+          .slice(0, 400);
         activity(ctx, b, label);
         const actionId = JSON.stringify([b.id, t.name, args]);
         if (ctx.denied.has(actionId) || !(await permit(t, args, ctx, b, label))) {
@@ -468,6 +494,11 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
           return '用户或授权策略拒绝了此动作，未执行。';
         }
         ctx.signal.throwIfAborted();
+        if (
+          ['list_mcp_tools', 'call_mcp', 'read_skill'].includes(t.name) &&
+          toolVersion !== integrationVersion
+        )
+          throw Error('工具配置已变更，请重新发起请求');
         if (!['read', 'internal'].includes(t.effect)) {
           if (ctx.duty)
             s.run("UPDATE duties SET state='执行中' WHERE id=? AND state='巡查中'", ctx.duty);
@@ -482,7 +513,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
           // Only the adapter exposes bounded diagnostics to a model.
           throw error;
         }
-        if (t.name === 'write_file') {
+        if (t.name === 'write_file' || t.name === 'edit_file') {
           s.run('INSERT OR IGNORE INTO files VALUES(?,?)', ctx.chat, result);
           changed();
         }
@@ -497,7 +528,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
               : '';
         remember('已执行 ' + label + summary);
         ctx.signal.throwIfAborted();
-        return auth.redact(typeof result === 'string' ? result : JSON.stringify(result));
+        return protectedOutput.redact(typeof result === 'string' ? result : JSON.stringify(result));
       },
     }));
     const prompt = [
@@ -514,7 +545,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       .filter(Boolean)
       .join('\n');
     activity(ctx, b, '正在思考 · ' + b.name);
-    const stream = auth.stream((text) => {
+    const stream = protectedOutput.stream((text) => {
       if (ctx.nested || ctx.silent || ctx.signal.aborted) return;
       const entry = live.get(ctx.chat);
       if (entry) entry.text += text;
@@ -540,7 +571,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
         if (e.type === 'text_delta') stream.push(e.text);
         if (e.type === 'tool_preamble' && !ctx.nested && !ctx.silent) {
           stream.finish();
-          const preamble = auth.redact(e.text);
+          const preamble = protectedOutput.redact(e.text);
           if (clean(preamble)) s.append(ctx.chat, b.id, preamble);
           const entry = live.get(ctx.chat);
           if (entry) entry.text = '';
@@ -552,23 +583,21 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     stream.finish();
     ctx.signal.throwIfAborted();
     if (!clean(answer)) throw Error('模型没有返回正文');
-    return auth.redact(answer);
-  }
-  function integrationSettings() {
-    return JSON.parse(s.one("SELECT v FROM settings WHERE k='integrations'")?.v ?? '{}');
+    return protectedOutput.redact(answer);
   }
   async function run({ chat: id, actor, text, scheduled }) {
     const c = chat(id);
     if (!c) throw Error('找不到对话');
     const members = JSON.parse(c.members),
       route = c.kind === 'group' && !actor;
+    if (!members.length) throw Error('请先添加群成员');
     const b = bot(actor || members[0]);
     actor = b?.id;
     if (!b || !c || !JSON.parse(c.members).includes(actor)) throw Error('请选择此对话的一位成员');
     if (active.has(id)) throw Error('本对话有工作正在进行');
     connection(b);
     const controller = new AbortController();
-    active.set(id, { controller, duty: scheduled?.id });
+    active.set(id, { controller, duty: scheduled?.id, participants: new Set([actor]) });
     live.set(id, { chat: id, bot: actor, label: '正在连接', text: '' });
     try {
       if (!scheduled)
@@ -697,8 +726,13 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
   );
   function snapshot(id = 'kbot') {
     return {
-      bots: s.all('SELECT id,name,role,connection,mode,engine FROM bots'),
-      chats: s.all('SELECT * FROM chats').map((c) => ({ ...c, members: JSON.parse(c.members) })),
+      bots: s.all(
+        'SELECT id,name,role,connection,mode,engine FROM bots WHERE id NOT IN (SELECT id FROM archived_bots)'
+      ),
+      archived: s.all('SELECT id,name FROM bots WHERE id IN (SELECT id FROM archived_bots)'),
+      chats: s
+        .all('SELECT * FROM chats WHERE id NOT IN (SELECT id FROM archived_bots)')
+        .map((c) => ({ ...c, members: JSON.parse(c.members) })),
       messages: s.all('SELECT * FROM messages WHERE chat=? ORDER BY seq', id),
       connections: s
         .all('SELECT * FROM connections')
@@ -712,7 +746,8 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       duties: s.all('SELECT * FROM duties WHERE chat=?', id),
       suggestions: s.all("SELECT * FROM suggestions WHERE chat=? AND state='待决定'", id),
       files: s.all('SELECT path FROM files WHERE chat=?', id),
-      integrations: integrationSettings(),
+      integrations: integrations.visible(),
+      judgeConnection: judge(),
     };
   }
   function submit(v) {
@@ -720,13 +755,21 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     const c = chat(v.chat);
     if (!c) throw Error('找不到对话');
     const members = JSON.parse(c.members);
+    if (!members.length || !bot(v.actor || members[0])) throw Error('请先选择有效的同事');
     if (v.actor && !members.includes(v.actor)) throw Error('请选择群内同事');
     if (active.has(c.id)) throw Error('请等待当前工作或先停止');
     connection(bot(v.actor || members[0]));
     void run(v).catch(() => {});
     return true;
   }
+  function saveIntegrations(v) {
+    integrations.save(v);
+    extras?.configurationChanged?.(integrations.resolved().servers);
+    integrationVersion++;
+    changed();
+  }
   return {
+    ...management,
     snapshot,
     saveConnection,
     saveBot,
@@ -734,9 +777,39 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     run,
     tick: scheduler.tick,
     removeConnection(id) {
+      if (!s.one('SELECT id FROM connections WHERE id=?', id)) throw Error('找不到连接');
+      if (judge() === id) s.run("DELETE FROM settings WHERE k='judge'");
       s.run('DELETE FROM connections WHERE id=?', id);
       auth.set(id, '');
       changed();
+    },
+    setJudge(id) {
+      if (id && !s.one('SELECT id FROM connections WHERE id=?', id)) throw Error('找不到裁判连接');
+      s.run("INSERT OR REPLACE INTO settings VALUES('judge',?)", id || '');
+      changed();
+    },
+    async testConnection(id) {
+      if (!id || !s.one('SELECT id FROM connections WHERE id=?', id)) throw Error('请先保存连接');
+      const c = connection({ connection: id });
+      const out = auth.scope();
+      try {
+        await engine.runTurn({
+          singleRequest: true,
+          bot: { id: 'probe', name: '连接检查', role: '仅回复 OK' },
+          connection: c,
+          messages: [{ role: 'user', content: 'OK?' }],
+          tools: [],
+          signal: AbortSignal.timeout(30000),
+          onEvent: () => {},
+        });
+      } catch (error) {
+        throw Error(
+          out
+            .redact(error.name === 'TimeoutError' ? '模型连接测试超时' : error.message)
+            .slice(0, 600)
+        );
+      }
+      return auth.redact('已连接 · ' + c.name + ' / ' + c.model);
     },
     createGroup(v) {
       const id = s.createGroup(v.title, v.members);
@@ -752,13 +825,31 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       active.get(id)?.controller.abort();
     },
     createDuty: (v) => {
-      if (!chat(v.chat) || !JSON.parse(chat(v.chat).members).includes(v.bot))
+      if (!bot(v.bot) || !chat(v.chat) || !JSON.parse(chat(v.chat).members).includes(v.bot))
         throw Error('请选择此对话中的负责人');
       return scheduler.create(v);
+    },
+    runDuty(id) {
+      const d = s.one('SELECT * FROM duties WHERE id=?', id);
+      if (!d || !bot(d.bot) || !JSON.parse(chat(d.chat).members).includes(d.bot))
+        throw Error('请先恢复此职责的同事和成员关系');
+      return scheduler.runNow(id);
+    },
+    deleteDuty(id) {
+      const d = s.one('SELECT chat FROM duties WHERE id=?', id);
+      if (!d) throw Error('找不到职责');
+      if (active.get(d.chat)?.duty === id) throw Error('请先停止正在执行的职责');
+      s.atomic(() => {
+        s.run('DELETE FROM suggestions WHERE duty=?', id);
+        s.run('DELETE FROM duties WHERE id=?', id);
+      });
+      changed();
     },
     toggleDuty({ id, enabled }) {
       const d = s.one('SELECT * FROM duties WHERE id=?', id);
       if (!d) throw Error('找不到职责');
+      if (enabled && (!bot(d.bot) || !JSON.parse(chat(d.chat).members).includes(d.bot)))
+        throw Error('负责人已离开此会话');
       if (active.get(d.chat)?.duty === id) active.get(d.chat).controller.abort();
       s.run(
         'UPDATE duties SET enabled=?,state=? WHERE id=?',
@@ -781,10 +872,25 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       s.run('UPDATE suggestions SET state=? WHERE duty=? AND topic=?', choice, duty, topic);
       changed();
     },
-    saveIntegrations(v) {
-      extras.validate(v);
-      s.run("INSERT OR REPLACE INTO settings VALUES('integrations',?)", JSON.stringify(v));
-      changed();
+    saveIntegrations,
+    changeIntegration({ section, name, original, remove, value }) {
+      if (
+        !['servers', 'skills'].includes(section) ||
+        !name?.trim() ||
+        ['__proto__', 'constructor', 'prototype'].includes(name)
+      )
+        throw Error('请输入有效名称');
+      name = name.trim();
+      const all = integrations.visible(),
+        entries = { ...all[section] };
+      if (remove) {
+        delete entries[name];
+      } else {
+        if (original && original !== name) throw Error('请保留现有配置的标识');
+        if (!original && Object.hasOwn(entries, name)) throw Error('名称已存在');
+        entries[name] = value;
+      }
+      saveIntegrations({ ...all, [section]: entries });
     },
     redact: auth.redact,
     close() {

@@ -1,0 +1,305 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { workbench } from '../core/workbench.mjs';
+import { extensions } from '../engines/kodax/extensions.mjs';
+import { renderMarkdown } from '../desktop/markdown.mjs';
+
+async function fixture(t, runTurn, options = {}) {
+  const root = await mkdtemp(join(tmpdir(), 'kbot-daily-'));
+  const app = workbench({ root, engine: { runTurn, listProviders: () => [] }, ...options });
+  t.after(async () => {
+    app.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const connect = (name) =>
+    app.saveConnection({
+      name,
+      model: name,
+      protocol: 'openai',
+      baseUrl: 'http://localhost/v1',
+      apiKey: 'key-' + name,
+    });
+  return { app, root, connect };
+}
+
+test('消息只渲染受支持的 Markdown，原始 HTML 与链接保持惰性，代码块逐块可复制', () => {
+  const tick = String.fromCharCode(96),
+    fence = tick.repeat(3);
+  const html = renderMarkdown(
+    [
+      '# 标题',
+      '**粗体** *斜体* ' + tick + 'code' + tick,
+      '',
+      '- 一',
+      '- 二',
+      '',
+      '| a | b |',
+      '|---|---|',
+      '| 1 | 2 |',
+      '',
+      '<iframe src="/sample">',
+      '[网站](https://example.org)',
+      '![图片](https://example.org/img)',
+      '',
+      fence + 'html',
+      '<sample> &',
+      fence,
+    ].join('\n')
+  );
+  for (const tag of ['h1', 'strong', 'em', 'ul', 'table', 'code', 'pre'])
+    assert.ok(html.includes('<' + tag + '>'), tag);
+  assert.match(html, /&lt;iframe/);
+  assert.match(html, /&lt;sample&gt; &amp;/);
+  assert.match(html, /class="copy-code"/);
+  assert.doesNotMatch(html, /<(?:iframe|img|a)(?:\s|>)/i);
+});
+
+test('连接检查只发送一次；失败脱敏，独立裁判与执行连接分离，移除后回落', async (t) => {
+  const calls = [];
+  let fail = false;
+  const { root, app, connect } = await fixture(t, async (turn) => {
+    calls.push([turn.connection.model, !!turn.singleRequest]);
+    if (turn.singleRequest) {
+      assert.equal(turn.tools.length, 0);
+      assert.equal(turn.messages.length, 1);
+      if (fail) throw Error('拒绝 ' + turn.connection.apiKey);
+      return 'OK';
+    }
+    if (!turn.tools.length) return 'ALLOW';
+    return turn.tools
+      .find((x) => x.name === 'write_file')
+      .execute({ path: join(root, 'output.md'), content: 'ok' });
+  });
+  const actor = connect('actor'),
+    judge = connect('judge');
+  assert.match(await app.testConnection(actor), /已连接/);
+  fail = true;
+  await assert.rejects(app.testConnection(actor), { message: '拒绝 [已隐藏]' });
+  app.saveBot({ id: 'kbot', name: 'KBot', connection: actor, mode: 'auto[llm]' });
+  app.setJudge(judge);
+  await app.run({ chat: 'kbot', text: '写一份' });
+  assert.equal(app.snapshot().judgeConnection, judge);
+  app.removeConnection(judge);
+  await app.run({ chat: 'kbot', text: '再写一份' });
+  assert.deepEqual(calls, [
+    ['actor', true],
+    ['actor', true],
+    ['actor', false],
+    ['judge', false],
+    ['actor', false],
+    ['actor', false],
+  ]);
+});
+
+test('群成员与职责联动，私聊可归档恢复，清空只作用于所选对话', async (t) => {
+  const { app, connect } = await fixture(t, async () => '已收到');
+  connect('common');
+  const colleague = app.saveBot({ name: '编辑', mode: 'ask-on-write' });
+  const group = app.createGroup({ title: '协作', members: [colleague, 'kbot'] });
+  const duty = await app.createDuty({ chat: group, bot: colleague, goal: '跟进' });
+  await app.run({ chat: colleague, text: '私聊' });
+  await app.run({ chat: group, actor: colleague, text: '群消息' });
+  app.updateGroup({ id: group, title: '编辑群', members: ['kbot'] });
+  assert.deepEqual(app.snapshot().chats.find((c) => c.title === '编辑群').members, ['kbot']);
+  assert.equal(app.snapshot(group).duties[0].enabled, 0);
+  assert.throws(() => app.runDuty(duty), /成员关系/);
+  app.updateGroup({ id: group, title: '编辑群', members: ['kbot', colleague] });
+  assert.throws(() => app.archiveBot('kbot'), /不能归档/);
+  app.archiveBot(colleague);
+  assert.deepEqual(
+    app.snapshot().archived.map((x) => x.id),
+    [colleague]
+  );
+  assert.deepEqual(app.snapshot().chats.find((c) => c.id === group).members, ['kbot']);
+  app.restoreBot(colleague);
+  assert.equal(app.snapshot(colleague).messages.length, 2);
+  app.clearChat(colleague);
+  assert.equal(app.snapshot(colleague).messages.length, 0);
+  assert.equal(app.snapshot(group).messages.length, 2);
+  app.deleteGroup(group);
+  assert.ok(!app.snapshot().chats.some((c) => c.id === group));
+  assert.equal(app.snapshot(group).duties.length, 0);
+});
+
+test('手动试跑暂停的职责只执行一次，沿用原定期，删除后不再触发', async (t) => {
+  let count = 0,
+    now = Date.now();
+  const { app, connect } = await fixture(
+    t,
+    async () => {
+      count++;
+      return '[静默]';
+    },
+    { clock: () => now }
+  );
+  connect('routine');
+  const id = await app.createDuty({ bot: 'kbot', chat: 'kbot', goal: '检查新资料', seconds: 20 });
+  const due = app.snapshot().duties[0].due;
+  app.toggleDuty({ id, enabled: false });
+  await app.runDuty(id);
+  const d = app.snapshot().duties[0];
+  assert.equal(count, 1);
+  assert.equal(d.enabled, 0);
+  assert.equal(d.due, due);
+  assert.equal(d.state, '已暂停');
+  app.toggleDuty({ id, enabled: true });
+  app.deleteDuty(id);
+  now += 30000;
+  await app.tick();
+  assert.equal(count, 1);
+  assert.equal(app.snapshot().duties.length, 0);
+});
+
+test('MCP 请求头和子进程变量独立存储，更新保留掩码、换址须重填，删除清理凭据', async (t) => {
+  let resolved;
+  const extras = {
+    validate: extensions().validate,
+    tools: async ({ settings }) => {
+      resolved = settings;
+      return [];
+    },
+  };
+  const { root, app, connect } = await fixture(t, async () => '收到', { extras });
+  connect('local');
+  const remote = 'demo-header-secret',
+    local = 'demo-stdio-secret',
+    url = 'https://example.org/mcp';
+  app.changeIntegration({
+    section: 'servers',
+    name: 'docs',
+    value: { type: 'http', url, headers: { Authorization: 'Bearer ' + remote } },
+  });
+  app.changeIntegration({
+    section: 'servers',
+    name: 'fs',
+    value: { type: 'stdio', command: 'node', env: { MCP_TEST_KEY: local } },
+  });
+  const publicConfig = app.snapshot().integrations;
+  assert.deepEqual(publicConfig.servers.docs.headers, { Authorization: '' });
+  assert.deepEqual(publicConfig.servers.fs.env, { MCP_TEST_KEY: '' });
+  app.saveIntegrations(publicConfig);
+  assert.throws(
+    () =>
+      app.changeIntegration({
+        section: 'servers',
+        name: 'docs',
+        original: 'docs',
+        value: { ...publicConfig.servers.docs, url: url + '/new' },
+      }),
+    /重新填写/
+  );
+  await app.run({ chat: 'kbot', text: '查看' });
+  assert.equal(resolved.servers.docs.headers.Authorization, 'Bearer ' + remote);
+  assert.equal(resolved.servers.fs.env.MCP_TEST_KEY, local);
+  const saved = () => readFile(join(root, 'auth.json'), 'utf8');
+  const keys = await saved();
+  const db = new DatabaseSync(join(root, 'workbench.sqlite'), { readOnly: true });
+  try {
+    const sqlite = JSON.stringify(db.prepare('SELECT * FROM settings').all());
+    for (const secret of [remote, local]) {
+      assert.ok(keys.includes(secret));
+      assert.ok(!sqlite.includes(secret));
+      assert.ok(!JSON.stringify(app.snapshot()).includes(secret));
+      assert.equal(app.redact(secret), '[已隐藏]');
+    }
+  } finally {
+    db.close();
+  }
+  app.changeIntegration({ section: 'servers', name: 'docs', remove: true });
+  assert.ok(!(await saved()).includes(remote));
+  assert.ok((await saved()).includes(local));
+});
+
+test('查找资料直接读取，局部编辑须经写入许可；撤回不改文件', async (t) => {
+  let allow = false,
+    approvals = 0;
+  const { root, app, connect } = await fixture(
+    t,
+    async (turn) => {
+      const file = join(root, 'notes.md');
+      const use = (name, args) => turn.tools.find((t) => t.name === name).execute(args);
+      assert.match(await use('search_files', { path: root, query: 'notes.md' }), /notes\.md/);
+      return use('edit_file', { path: file, oldText: '旧段', newText: '新段' });
+    },
+    {
+      emit: (e) => {
+        if (e.type === 'approval_needed') {
+          approvals++;
+          queueMicrotask(() => app.decide({ id: e.id, chat: e.chat, allow }));
+        }
+      },
+    }
+  );
+  connect('tools');
+  const file = join(root, 'notes.md');
+  await writeFile(file, '旧段');
+  await app.run({ chat: 'kbot', text: '编辑' });
+  assert.equal(await readFile(file, 'utf8'), '旧段');
+  allow = true;
+  await app.run({ chat: 'kbot', text: '确认' });
+  assert.equal(await readFile(file, 'utf8'), '新段');
+  assert.equal(approvals, 2);
+});
+
+test('远端 MCP 的已存请求头随 SDK 请求送达，返回内容里的凭据被遮住', async (t) => {
+  const secret = 'sample-mcp-token',
+    headers = [];
+  const server = createServer(async (req, res) => {
+    if (req.method !== 'POST') {
+      res.writeHead(405).end();
+      return;
+    }
+    headers.push(req.headers.authorization);
+    const chunks = [];
+    for await (const part of req) chunks.push(part);
+    const message = JSON.parse(Buffer.concat(chunks));
+    if (message.id === undefined) {
+      res.writeHead(202).end();
+      return;
+    }
+    const result =
+      message.method === 'initialize'
+        ? {
+            protocolVersion: message.params.protocolVersion,
+            capabilities: { tools: {} },
+            serverInfo: { name: 'local', version: '1' },
+          }
+        : { tools: [{ name: 'lookup', description: secret, inputSchema: { type: 'object' } }] };
+    res
+      .writeHead(200, { 'Content-Type': 'application/json' })
+      .end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }));
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const extras = extensions();
+  t.after(async () => {
+    await extras.close();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  const { app, connect } = await fixture(
+    t,
+    (turn) => turn.tools.find((x) => x.name === 'list_mcp_tools').execute({ server: 'remote' }),
+    { extras }
+  );
+  connect('service');
+  app.changeIntegration({
+    section: 'servers',
+    name: 'remote',
+    value: {
+      type: 'streamable-http',
+      url: 'http://127.0.0.1:' + server.address().port + '/mcp',
+      headers: { Authorization: 'Bearer ' + secret },
+    },
+  });
+  const response = await app.run({ chat: 'kbot', text: '列出工具' });
+  assert.match(response, /lookup/);
+  assert.ok(!response.includes(secret));
+  assert.ok(headers.length >= 2);
+  assert.ok(headers.every((h) => h === 'Bearer ' + secret));
+});

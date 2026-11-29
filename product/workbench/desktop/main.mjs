@@ -123,6 +123,9 @@ async function start() {
     }
     if (op === 'pickFile')
       return (await dialog.showOpenDialog(win, { properties: ['openFile'] })).filePaths[0] ?? '';
+    if (op === 'pickFiles')
+      return (await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'] }))
+        .filePaths;
     if (op === 'openFile') {
       const state = await invoke('snapshot', args.chat);
       if (!state.files.some((x) => x.path === args.path)) throw Error('这份文件不在当前交付列表');

@@ -11,6 +11,7 @@ export function openStore(root) {
     PRAGMA foreign_keys=ON;
     CREATE TABLE IF NOT EXISTS connections(id TEXT PRIMARY KEY,name TEXT,provider TEXT,protocol TEXT,baseUrl TEXT,model TEXT);
     CREATE TABLE IF NOT EXISTS bots(id TEXT PRIMARY KEY,name TEXT NOT NULL,role TEXT,connection TEXT REFERENCES connections(id) ON DELETE SET NULL,mode TEXT,engine TEXT DEFAULT 'kodax',memory TEXT DEFAULT '');
+    CREATE TABLE IF NOT EXISTS archived_bots(id TEXT PRIMARY KEY REFERENCES bots(id));
     CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY,title TEXT,kind TEXT,members TEXT);
     CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY,chat TEXT REFERENCES chats(id),author TEXT,body TEXT,stamp INTEGER);
     CREATE TABLE IF NOT EXISTS delegations(id TEXT PRIMARY KEY,chat TEXT,owner TEXT,helper TEXT,goal TEXT,status TEXT,summary TEXT);
@@ -55,7 +56,10 @@ export function openStore(root) {
     if (
       !title?.trim() ||
       !ids.length ||
-      ids.some((id) => !one('SELECT id FROM bots WHERE id=?', id))
+      ids.some(
+        (id) =>
+          !one('SELECT id FROM bots WHERE id=? AND id NOT IN (SELECT id FROM archived_bots)', id)
+      )
     )
       throw Error('请选择有效成员和群名');
     const id = randomUUID();

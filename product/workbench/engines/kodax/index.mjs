@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createAgent, Runner } from '@kodax-ai/kodax/agent';
+import { commandFailureSummary } from '../../core/local-tools.mjs';
 import {
   classifyStopReason,
   createCustomProvider,
@@ -91,11 +92,18 @@ function toolFailure(error, name) {
   // Tool errors can contain paths, commands, remote responses and credentials.
   const code = error?.code;
   if (name === 'run_command' && Number.isSafeInteger(code) && code !== 0) {
-    return `命令执行失败（退出码 ${code}）。请检查命令与参数。`;
+    return [`命令执行失败（退出码 ${code}）。请检查命令与参数。`, commandFailureSummary(error)].filter(Boolean).join('\n');
   }
   switch (code) {
     case 'E_BOT_UNKNOWN': return '找不到指定同事。请用 list_bots 核对当前同事及 ID，或向用户确认人选。';
     case 'E_DELEGATION_CYCLE': return '这次委托会回到自己或已在同一委托链中的同事。请选链外同事，或由当前同事继续处理。';
+    case 'E_PRIVATE_PATH': return '该路径属于工作台私有设置。请选择用户提供的资料或工作文件。';
+    case 'E_WORKSPACE_PATH': return '相对路径只能访问当前工作目录。请核对相对路径，或请用户明确指定外部文件。';
+    case 'E_PATH_ALIAS': return '无法安全解析此路径。请使用目标文件或目录的普通路径。';
+    case 'E_TEXT_UTF8': return '文件不是有效的 UTF-8 文本。请选择 UTF-8 文本文件。';
+    case 'E_EDIT_NOT_FOUND': return '文件中找不到指定原文。请重新读取文件并核对要替换的文字。';
+    case 'E_EDIT_AMBIGUOUS': return '原文出现多次。请加入足够上下文来唯一定位要修改的位置。';
+    case 'E_EDIT_CHANGED': return '文件发生变化。请重新读取并核对后再修改。';
     case 'ENOENT': return '找不到指定路径或程序。请检查路径或程序名称。';
     case 'EISDIR':
     case 'ENOTDIR': return '目标类型不匹配。请确认应传入文件还是目录。';
@@ -112,14 +120,14 @@ function toolFailure(error, name) {
   }
 }
 
-export async function runTurn({ bot, connection, messages, tools = [], signal, onEvent }) {
+export async function runTurn({ bot, connection, messages, tools = [], signal, onEvent, singleRequest = false }) {
   signal?.throwIfAborted();
   const model = connection.model?.trim();
   const apiKey = connection.apiKey?.trim();
   if (!model || !apiKey) throw new Error('请填写模型和 API 密钥');
   const provider = resolveProvider(connection, model);
   const instructions = [`你是 ${bot.name}。`, bot.role].filter(Boolean).join('\n');
-  const definitions = tools.map(({ name, description, inputSchema, execute }) => ({
+  const definitions = (singleRequest ? [] : tools).map(({ name, description, inputSchema, execute }) => ({
     name,
     description,
     input_schema: inputSchema,
@@ -146,6 +154,7 @@ export async function runTurn({ bot, connection, messages, tools = [], signal, o
       const stream = await runWithProviderCredential(provider.name, apiKey, () => provider.stream(
         [...transcript], wireTools, instructions, false, {
           modelOverride: model,
+          ...(singleRequest ? { maxOutputTokensOverride: 128 } : {}),
           singleAttempt: true,
           env: {},
           fetch: (input, init) => globalThis.fetch(input, { ...init, redirect: 'error' }),
@@ -162,6 +171,7 @@ export async function runTurn({ bot, connection, messages, tools = [], signal, o
       });
       signal?.throwIfAborted();
 
+      if (singleRequest && stream.toolBlocks.length) throw new Error('连接测试收到意外的工具调用');
       const stop = classifyStopReason(stream.stopReason);
       if (stop === 'truncated') throw new Error('模型回复达到输出上限');
       if (stop === 'refused') throw new Error('模型拒绝回复');

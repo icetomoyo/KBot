@@ -199,7 +199,7 @@ main > header #head {
 .message.mine {
   text-align: right;
 }
-.message.mine span {
+.message.mine .message-body {
   display: inline-block;
   text-align: left;
   background: #edf1e6;
@@ -208,6 +208,65 @@ main > header #head {
 }
 .message.system {
   color: #855f44;
+}
+.message-body {
+  white-space: normal;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.message-body p,
+.message-body ol,
+.message-body ul {
+  margin: 0.35em 0;
+}
+.message-body :is(h1, h2, h3, h4, h5, h6) {
+  color: inherit;
+  margin: 0.7em 0 0.3em;
+  font-weight: 650;
+}
+.message-body table {
+  border-collapse: collapse;
+  margin: 0.6em 0;
+}
+.message-body th,
+.message-body td {
+  border: 1px solid #cbd1c4;
+  padding: 4px 8px;
+  text-align: left;
+}
+.message-body code {
+  background: #eef0e9;
+  border-radius: 4px;
+  padding: 0 0.18em;
+}
+.message-body .code-block {
+  margin: 0.6em 0;
+  padding: 8px;
+  background: #eef0e9;
+  border-radius: 8px;
+}
+.code-block pre {
+  overflow: auto;
+  margin: 0;
+  padding: 0.4em;
+  white-space: pre;
+}
+.copy-code {
+  display: block;
+  margin-left: auto;
+  font-size: 12px;
+}
+.link-label {
+  text-decoration: underline;
+}
+.secret-row {
+  display: grid;
+  grid-template-columns: 1fr 1.3fr auto;
+  gap: 5px;
+  margin: 0.4em 0;
+}
+.secret-row input {
+  min-width: 0;
 }
 .stream {
   border-left: 2px solid #abc197;

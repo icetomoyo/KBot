@@ -36,7 +36,8 @@ const server = createServer(async (req, res) => {
       ],
     });
   let out;
-  if (
+  if (latest.content === 'OK?' && !body.tools?.length) out = { content: 'OK' };
+  else if (
     history.some(
       (m) =>
         m.role === 'user' && typeof m.content === 'string' && m.content.includes('执行长期职责。')
@@ -76,7 +77,7 @@ const server = createServer(async (req, res) => {
         helperState === 'missing'
           ? { content: '需要补充发布版本。' }
           : tool('write_file', { path: release, content: '# 发布说明\n' + latest.content });
-    else out = { content: '发布说明已交付。' };
+    else out = { content: '# 发布说明已交付。\n\n    release.md' };
   }
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   const chunk = (delta, finish_reason) =>
@@ -144,22 +145,37 @@ async function open() {
       resolve(m);
     }
   };
-  const evaluate = async (expression) => {
+  const command = async (method, params) => {
     const id = ++sequence;
     const p = new Promise((resolve) => waiters.set(id, resolve));
-    socket.send(
-      JSON.stringify({
-        id,
-        method: 'Runtime.evaluate',
-        params: { expression, awaitPromise: true, returnByValue: true },
-      })
-    );
+    socket.send(JSON.stringify({ id, method, params }));
     const r = await p;
+    if (r.error) throw Error(r.error.message);
+    return r;
+  };
+  const evaluate = async (expression) => {
+    const r = await command('Runtime.evaluate', {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+    });
     if (r.result?.exceptionDetails)
       throw Error(
         r.result.exceptionDetails.exception?.description || r.result.exceptionDetails.text
       );
     return r.result?.result.value;
+  };
+  evaluate.dropFiles = async (files) => {
+    const { x, y } = await evaluate(
+      '(()=>{const b=document.querySelector("#input").getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}})()'
+    );
+    for (const type of ['dragEnter', 'dragOver', 'drop'])
+      await command('Input.dispatchDragEvent', {
+        type,
+        x,
+        y,
+        data: { items: [], files, dragOperationsMask: 1 },
+      });
   };
   await until(
     () => evaluate('document.querySelector("#head")?.innerText.includes("KBot")'),
@@ -207,6 +223,36 @@ try {
   };
   await addConnection('writer');
   await addConnection('publisher');
+  await click('services');
+  const beforeProbe = requests.length;
+  await btn('#panel button', '测试连接');
+  await until(
+    () => ev('document.querySelector("#notice").innerText.includes("已连接")'),
+    '连接测试未成功'
+  );
+  assert.equal(requests.length, beforeProbe + 1);
+  await click('extensions');
+  await btn('#panel button', '添加技能');
+  assert.ok(await ev('!!document.querySelector("#pick-skill")'));
+  await save({ name: '会议速记', path: notes });
+  await btn('#panel button', '编辑 会议速记');
+  assert.equal(await ev('document.querySelector("#form").elements.path.value'), notes);
+  await click('closeDialog');
+  await btn('#panel button', '添加MCP');
+  await ev(
+    'const tr=document.querySelector("#form").elements.transport;tr.value="http";tr.dispatchEvent(new Event("change"));document.querySelector("#add-secret").click();document.querySelector(".secret-name").value="Authorization";document.querySelector(".secret-value").value="Bearer local-mcp-demo"'
+  );
+  await save({ name: '资料查询', url: baseUrl });
+  await btn('#panel button', '编辑 资料查询');
+  assert.equal(await ev('document.querySelector(".secret-value").value'), '');
+  await click('closeDialog');
+  await btn('#panel button', '移除 资料查询');
+  await save({});
+  await click('dismiss');
+  const dropped = [notes, fileURLToPath(new URL('../package.json', import.meta.url))];
+  await ev.dropFiles(dropped);
+  assert.equal(await ev('document.querySelector("#input").value'), dropped.join('\n'));
+  await ev('document.querySelector("#input").value=""');
   const snapshot = () => ev('window.kbot.call("snapshot","kbot")');
   const addBot = async (name, model, mode) => {
     await click('add');
@@ -268,6 +314,13 @@ try {
     '原私聊未交付'
   );
   assert.match(await readFile(release, 'utf8'), /明细显示 v8/);
+  await until(
+    () =>
+      ev(
+        '!!document.querySelector("#thread .message-body h1") && document.querySelector("#thread .copy-code")?.nextElementSibling.textContent.trim()==="release.md"'
+      ),
+    '最终 Markdown 未渲染'
+  );
   const count = requests.length;
   await close();
   ev = await open();
@@ -345,6 +398,52 @@ try {
   await writeFile(notes, '缺负责人，已经暂停');
   await delay(3200);
   assert.equal(dutyChecks, 3);
+  await btn('#panel button', '立即试跑一次');
+  await until(
+    () => ev('document.querySelector("#notice").innerText.includes("试跑已完成")'),
+    '试跑未完成'
+  );
+  assert.equal(dutyChecks, 4);
+  await btn('#panel button', '删除职责');
+  await save({});
+  assert.equal(
+    (await ev('window.kbot.call("snapshot",' + JSON.stringify(ids.publisher) + ')')).duties.length,
+    0
+  );
+  // Exercise the copy button without replacing the operator's system clipboard.
+  assert.equal(await ev('typeof navigator.clipboard.writeText'), 'function');
+  await ev(
+    'navigator.clipboard.writeText=async value=>{window.copiedCode=value};document.querySelector("#thread .copy-code").click()'
+  );
+  assert.equal(await ev('window.copiedCode.trim()'), 'release.md');
+  await click('add');
+  await btn('#panel button', '创建群聊');
+  await ev('document.querySelectorAll("[name=member]").forEach(x=>x.checked=true)');
+  await save({ title: '协作群' });
+  await click('profile');
+  await btn('#panel button', '编辑群名与成员');
+  await ev('document.querySelector("[name=member]").checked=false');
+  await save({ title: '编辑部' });
+  assert.equal((await snapshot()).chats.find((c) => c.title === '编辑部').members.length, 2);
+  await btn('#panel button', '删除群聊');
+  await save({});
+  await btn('#people button', '发布专员');
+  await click('profile');
+  await btn('#panel button', '清空当前对话');
+  await save({});
+  assert.equal(
+    (await ev('window.kbot.call("snapshot",' + JSON.stringify(ids.publisher) + ')')).messages
+      .length,
+    0
+  );
+  await btn('#panel button', '归档同事');
+  await save({});
+  await click('add');
+  await btn('#panel button', '恢复 发布专员');
+  await until(
+    () => ev('document.querySelector("#people").innerText.includes("发布专员")'),
+    '恢复同事未生效'
+  );
   console.log(
     JSON.stringify({
       desktop: true,

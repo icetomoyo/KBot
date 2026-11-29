@@ -22,6 +22,7 @@ export function duties(
   let ticking = false;
   store.run("UPDATE duties SET state='待核对', enabled=0 WHERE state='执行中'");
   store.run("UPDATE duties SET state='待补查' WHERE enabled=1 AND state='巡查中'");
+  store.run("UPDATE duties SET state='已暂停' WHERE enabled=0 AND state='巡查中'");
   async function create({
     chat,
     bot,
@@ -120,5 +121,29 @@ export function duties(
     }
     await Promise.all(started);
   }
-  return { create, tick };
+  async function runNow(id) {
+    const duty = store.one('SELECT * FROM duties WHERE id=?', id);
+    if (!duty) throw Error('找不到职责');
+    if (busy(duty.chat) || !['就绪', '已暂停', '待补查'].includes(duty.state))
+      throw Error('请先结束当前工作，或核对上次结果');
+    store.run("UPDATE duties SET state='巡查中' WHERE id=?", id);
+    notify();
+    try {
+      await dispatch(duty);
+      store.run(
+        "UPDATE duties SET state=CASE WHEN enabled=1 THEN '就绪' ELSE '已暂停' END WHERE id=? AND state IN ('巡查中','执行中')",
+        id
+      );
+    } catch (error) {
+      if (!closing())
+        store.run(
+          "UPDATE duties SET enabled=0,state='待核对' WHERE id=? AND state IN ('巡查中','执行中')",
+          id
+        );
+      throw error;
+    } finally {
+      notify();
+    }
+  }
+  return { create, tick, runNow };
 }

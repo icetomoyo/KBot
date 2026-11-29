@@ -1,0 +1,81 @@
+export function chatManagement(s, active, changed) {
+  const chat = (id) => s.one('SELECT * FROM chats WHERE id=?', id);
+  function idle(id) {
+    if (active.has(id)) throw Error('请先停止本对话的工作，结束后再操作');
+  }
+  function clear(id) {
+    for (const table of ['messages', 'tool_notes', 'delegations', 'files', 'inflight'])
+      s.run('DELETE FROM ' + table + ' WHERE chat=?', id);
+  }
+  function updateGroup({ id, title, members }) {
+    const old = chat(id);
+    if (old?.kind !== 'group') throw Error('请选择群聊');
+    idle(id);
+    const ids = [...new Set(members)];
+    if (
+      !title?.trim() ||
+      !ids.length ||
+      ids.some(
+        (b) =>
+          !s.one('SELECT id FROM bots WHERE id=? AND id NOT IN (SELECT id FROM archived_bots)', b)
+      )
+    )
+      throw Error('请选择有效群成员和群名');
+    s.atomic(() => {
+      for (const removed of JSON.parse(old.members).filter((b) => !ids.includes(b))) {
+        s.run("UPDATE duties SET enabled=0,state='已暂停' WHERE chat=? AND bot=?", id, removed);
+        s.run('DELETE FROM suggestions WHERE chat=? AND bot=?', id, removed);
+      }
+      s.run('UPDATE chats SET title=?,members=? WHERE id=?', title.trim(), JSON.stringify(ids), id);
+    });
+    changed();
+    return id;
+  }
+  return {
+    updateGroup,
+    clearChat(id) {
+      if (!chat(id)) throw Error('找不到对话');
+      idle(id);
+      s.atomic(() => clear(id));
+      changed();
+    },
+    deleteGroup(id) {
+      if (chat(id)?.kind !== 'group') throw Error('只能删除群聊');
+      idle(id);
+      s.atomic(() => {
+        clear(id);
+        s.run('DELETE FROM suggestions WHERE chat=?', id);
+        s.run('DELETE FROM duties WHERE chat=?', id);
+        s.run('DELETE FROM chats WHERE id=?', id);
+      });
+      changed();
+    },
+    archiveBot(id) {
+      if (id === 'kbot') throw Error('常驻主 Bot 不能归档');
+      if (!s.one('SELECT id FROM bots WHERE id=?', id)) throw Error('找不到同事');
+      const groups = s
+        .all("SELECT * FROM chats WHERE kind='group'")
+        .filter((g) => JSON.parse(g.members).includes(id));
+      idle(id);
+      groups.forEach((g) => idle(g.id));
+      if ([...active.values()].some((a) => a.participants.has(id)))
+        throw Error('同事正在处理委托，请先结束当前工作');
+      s.atomic(() => {
+        s.run('INSERT OR IGNORE INTO archived_bots VALUES(?)', id);
+        for (const g of groups)
+          s.run(
+            'UPDATE chats SET members=? WHERE id=?',
+            JSON.stringify(JSON.parse(g.members).filter((b) => b !== id)),
+            g.id
+          );
+        s.run("UPDATE duties SET enabled=0,state='已暂停' WHERE bot=?", id);
+        s.run("DELETE FROM suggestions WHERE bot=? AND state='待决定'", id);
+      });
+      changed();
+    },
+    restoreBot(id) {
+      s.run('DELETE FROM archived_bots WHERE id=?', id);
+      changed();
+    },
+  };
+}
