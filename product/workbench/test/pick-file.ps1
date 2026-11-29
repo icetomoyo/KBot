@@ -27,6 +27,12 @@ public static IntPtr Descendant(IntPtr parent, int id, string cls) {
 }
 [DllImport("user32.dll", CharSet=CharSet.Unicode)]
 public static extern IntPtr SendMessage(IntPtr window, uint msg, IntPtr arg, string text);
+[DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")]
+public static extern IntPtr ReadText(IntPtr window, uint msg, IntPtr size, System.Text.StringBuilder text);
+[DllImport("user32.dll")]
+public static extern bool IsWindow(IntPtr window);
+[DllImport("user32.dll")]
+public static extern bool IsWindowEnabled(IntPtr window);
 [DllImport("user32.dll")]
 public static extern bool PostMessage(IntPtr window, uint msg, IntPtr arg, IntPtr source);
 '@
@@ -50,8 +56,16 @@ do {
         # notification. WM_COMMAND/IDOK confirms only the isolated instance's picker.
         [void][KBotTest.Picker]::SendMessage($edit, 12, [IntPtr]::Zero, '')
         [void][KBotTest.Picker]::SendMessage($edit, 194, [IntPtr]::Zero, $FilePath)
+        # The shell can still be populating this edit when its HWND first appears.
+        Start-Sleep -Milliseconds 180
+        $value = [System.Text.StringBuilder]::new($FilePath.Length + 2)
+        [void][KBotTest.Picker]::ReadText($edit, 13, [IntPtr]$value.Capacity, $value)
+        if ($value.ToString() -ne $FilePath -or ![KBotTest.Picker]::IsWindowEnabled($open)) { continue }
         if (![KBotTest.Picker]::PostMessage($window, 273, [IntPtr]1, $open)) { throw 'Cannot confirm file' }
-        return
+        for ($i = 0; $i -lt 15; $i++) {
+            if (![KBotTest.Picker]::IsWindow($window)) { return }
+            Start-Sleep -Milliseconds 60
+        }
     }
     Start-Sleep -Milliseconds 100
 } while ([DateTime]::UtcNow -lt $end)

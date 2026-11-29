@@ -1130,6 +1130,37 @@ aside > header {
 #decisions .card > strong {
   display: block;
 }
+#decisions:has(.creation-card) {
+  max-height: min(43vh, 360px);
+}
+.creation-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+.creation-heading small, .creation-card dt {
+  color: #596450;
+}
+.creation-card dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 9px 0 5px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.creation-card dd {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.creation-card .decision-actions {
+  position: sticky;
+  bottom: 0;
+  padding: 5px 0;
+  background: #f5f7ee;
+}
 #decisions details,
 #dutySummary {
   margin: 7px 0;

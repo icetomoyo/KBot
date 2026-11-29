@@ -63,6 +63,10 @@ const server = createServer(async (req, res) => {
     });
   let out;
   if (latest.content === 'OK?' && !body.tools?.length) out = { content: 'OK' };
+  else if (latest.role === 'user' && String(latest.content).startsWith('请创建同事：')) {
+    out = tool('create_bot', { name: latest.content.split('：')[1], role: '核对图片中的数字，向接单同事反馈结果。', connection: ids.visualService, model: 'vision-review' });
+  } else if (latest.role === 'tool' && history.at(-2)?.tool_calls?.[0]?.function?.name === 'create_bot')
+    out = { content: '已处理本次创建申请。' };
   else if (history.some((m) => JSON.stringify(m.content).includes('交换样图核验'))) {
     const image = history.flatMap((m) => Array.isArray(m.content) ? m.content : []).find((x) => x.type === 'image_url');
     swappedImages.push(image?.image_url?.url);
@@ -966,6 +970,43 @@ try {
   }
   assert.deepEqual(swappedImages, [expectedImage, expectedImage]);
   assert.deepEqual(textModelImageCounts, [0, 0, 0, 0, 0, 0]);
+  const invoke = (op, arg) => ev('window.kbot.call(' + JSON.stringify(op) + ',' + JSON.stringify(arg) + ')');
+  ids.visualService = await invoke('saveConnection', {
+    name: '本机视觉服务', protocol: 'openai', baseUrl, model: 'vision-review', imageInput: true, apiKey: 'fixture-visual-service',
+  });
+  const fields = ['职责', '核对图片中的数字，向接单同事反馈结果。', '供应商', '本机视觉服务', '模型', 'vision-review', '权限', '写入时询问'];
+  for (const [requester, name, allow] of [['kbot', '视觉助理', true], [ids.publisher, '文档核对员', false]]) {
+    const proposer = (await snapshot()).bots.find((b) => b.id === requester);
+    await invoke('saveBot', { ...proposer, mode: 'ask-on-write' });
+    if (requester === 'kbot') await click('primaryBot');
+    else await btn('#people button', proposer.name);
+    await until(() => ev('document.querySelector("#head").innerText.includes(' + JSON.stringify(proposer.name) + ') && !document.querySelector("#send").disabled'), '提议人的私聊未就绪');
+    await ev('document.getElementById("input").focus()');
+    await ev.typeText('请创建同事：' + name);
+    await until(() => ev('document.getElementById("input").textContent.includes(' + JSON.stringify(name) + ') && !document.getElementById("send").disabled'), '创建请求尚未就绪');
+    await click('send');
+    await until(() => ev('!!document.querySelector("#decisions .creation-card")'), '缺少创建确认卡');
+    assert.equal(await ev('document.querySelector(".creation-heading strong").textContent'), '创建' + name);
+    assert.equal(await ev('document.querySelector(".creation-heading small").textContent'), proposer.name + ' 提议');
+    assert.deepEqual(await ev('[...document.querySelectorAll(".creation-card dl > *")].map(e=>e.textContent)'), fields);
+    assert.ok(!(await snapshot()).bots.some((b) => b.name === name));
+    if (allow) {
+      assert.ok(await ev('document.querySelector("#primaryBot kbot-avatar").matches(\'[data-avatar-color="sky"][data-avatar-shape="cube"]\')'));
+      await ev.capture('create-colleague-primary');
+    } else {
+      await ev.screen(true);
+      assert.ok(await ev(`[...document.querySelectorAll('.creation-card dl > *, .creation-card button')].every(e=>{
+        const r=e.getBoundingClientRect(), p=document.getElementById('decisions').getBoundingClientRect();
+        return r.height>0 && r.top>=p.top && r.bottom<=p.bottom;
+      })`), '窄窗中的字段和按钮应直接可见');
+      await ev.capture('create-colleague-peer');
+    }
+    await btn('.creation-card button', allow ? '确认创建' : '拒绝');
+    await until(async () => !(await invoke('snapshot', requester)).busyChats.includes(requester), '创建决定未结算');
+    const result = (await snapshot()).bots.find((b) => b.name === name);
+    if (allow) assert.deepEqual([result.role, result.connection, result.model, result.mode], [fields[1], ids.visualService, 'vision-review', 'ask-on-write']);
+    else assert.equal(result, undefined);
+  }
   console.log(
     JSON.stringify({
       desktop: true,

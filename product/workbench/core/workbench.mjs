@@ -259,6 +259,19 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     changed();
     return c.id;
   }
+  function botCreation({ name, role, connection: selected, model }) {
+    const c = connection({ connection: selected }, true);
+    if ((selected || model) && (!c?.apiKey?.trim() || (model && !choices(c).models.includes(model))))
+      throw Object.assign(Error('连接或模型不可用'), { code: 'E_BOT_CONNECTION' });
+    const profile = {
+      name: clean(name), role: role || '', mode: 'ask-on-write',
+      connection: selected || (model ? c.id : null), model: model || null,
+    };
+    return {
+      profile, providerName: c?.name, effectiveModel: model || c?.model,
+      connectionId: c?.id, baseUrl: c?.baseUrl, protocol: c?.protocol,
+    };
+  }
   function saveBot(v) {
     if (
       !clean(v.name) ||
@@ -432,14 +445,11 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
         'write',
         '按用户需要创建一位有职责的同事',
         { name: '姓名', role: '职责', connection: '可用连接 ID', model: '该连接下的模型 ID' },
-        async ({ name, role, connection: selected, model }) => {
-          if (selected || model) {
-            const id = selected || connection({}, true)?.id;
-            if (!availableModels().some((c) => c.id === id && (!model || c.model === model)))
-              throw Object.assign(Error('连接或模型不可用'), { code: 'E_BOT_CONNECTION' });
-            selected = id;
-          }
-          return saveBot({ name, role, connection: selected, model, mode: 'ask-on-write' });
+        async (args, proposal) => {
+          // A default model or its endpoint can change while a user is reading the card.
+          if (JSON.stringify(botCreation(args)) !== JSON.stringify(proposal))
+            throw Object.assign(Error('创建同事的模型配置已变更'), { code: 'E_BOT_CONNECTION' });
+          return saveBot(proposal.profile);
         },
         ['name', 'role']
       ),
@@ -639,6 +649,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
             ? [args.server, args.tool, JSON.stringify(args.args ?? {})].filter(Boolean).join(' ')
             : '');
         const titles = {
+          create_bot: '创建同事',
           read_file: '读取文件',
           edit_file: '局部编辑文件',
           search_files: '搜索文件',
@@ -671,6 +682,15 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
           preview: safePreview.slice(0, 1200),
           truncated: safePreview.length > 1200,
         };
+        const proposal = t.name === 'create_bot' ? botCreation(args) : null;
+        if (proposal) {
+          const { profile, providerName, effectiveModel } = proposal;
+          detail.newBot = {
+            name: protectedOutput.redact(profile.name), role: protectedOutput.redact(profile.role),
+            provider: protectedOutput.redact(providerName), model: protectedOutput.redact(effectiveModel),
+            mode: profile.mode, defaultConnection: !profile.connection, defaultModel: !profile.model,
+          };
+        }
         if (ctx.denied.has(actionId) || !(await permit(t, args, ctx, b, label, detail))) {
           ctx.denied.add(actionId);
           remember(
@@ -694,7 +714,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
         let result;
         try {
           activity(ctx, b, label);
-          result = await t.execute(args);
+          result = proposal ? await t.execute(args, proposal) : await t.execute(args);
         } catch (error) {
           const detail = auth.redact(error.code ?? error.name ?? '失败');
           remember('失败 ' + label + ' · ' + detail);

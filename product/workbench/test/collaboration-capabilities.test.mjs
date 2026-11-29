@@ -47,6 +47,23 @@ test('普通同事发现可用模型，核准后创建，目录实时反映撤�
   assert.equal(await app.run({ chat: owner, text: '还有能看图的模型吗？' }), '请配置视觉模型');
 });
 
+test('创建卡展示继承配置，默认连接更改后不能用旧卡创建', async (t) => {
+  const { app, visual } = await setup(t, (turn) => call(turn, 'create_bot', { name: '核对员', role: '核对数字' }));
+  const feedback = app.run({ chat: 'kbot', text: '创建同事' });
+  while (!app.snapshot().pending.length)
+    await Promise.race([delay(10), feedback.then(() => { throw Error('默认配置缺少创建确认'); })]);
+  const pending = app.snapshot().pending[0];
+  assert.deepEqual(pending.detail.newBot, {
+    name: '核对员', role: '核对数字', provider: 'plain', model: 'plain', mode: 'ask-on-write',
+    defaultConnection: true, defaultModel: true,
+  });
+  assert.doesNotMatch(JSON.stringify(pending.detail), /fixture-secret|localhost/);
+  app.setDefaultConnection(visual);
+  app.decide({ chat: 'kbot', id: pending.id, allow: true });
+  await assert.rejects(feedback, { code: 'E_BOT_CONNECTION' });
+  assert.equal(app.snapshot().bots.length, 1);
+});
+
 test('无 @ 的混合群将实时名册交给模型，文本发言者不能向文本同事交付原图', async (t) => {
   let visualBot, textBot, routing = 0;
   const seen = [];

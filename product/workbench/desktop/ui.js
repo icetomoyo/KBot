@@ -70,7 +70,7 @@ function avatar(id, size = 32, status, historical = false) {
     size,
     form: 'solid',
     static: motion.matches || historical,
-    ...(id === 'kbot' ? { shape: 'cube', color: 'white', eyes: 'round' } : {}),
+    ...(id === 'kbot' ? { shape: 'cube', color: 'sky', eyes: 'round' } : {}),
     state:
       status ||
       (state.pending.some((p) => p.bot === id)
@@ -387,28 +387,50 @@ function render() {
   for (const p of state.pending) {
     const el = document.createElement('div');
     el.className = 'card';
-    const subject = document.createElement('strong');
-    const name = p.detail?.target?.split(/[\\/]/).pop();
-    subject.textContent =
-      byId(p.bot).name + ' 申请' + (p.detail?.action || '执行操作') + (name ? ' · ' + name : '');
-    el.append(subject);
-    const info = document.createElement('details'),
-      summary = document.createElement('summary');
-    summary.textContent = p.detail?.preview ? '查看位置和拟写内容' : '查看操作详情';
-    const path = document.createElement('p');
-    path.textContent = p.detail?.target || p.label;
-    info.append(summary, path);
-    if (p.detail?.preview) {
-      const preview = document.createElement('pre');
-      preview.textContent = p.detail.preview + (p.detail.truncated ? '\n…（仅展示开头）' : '');
-      info.append(preview);
-    }
     const buttons = document.createElement('div');
     buttons.className = 'decision-actions';
-    el.append(buttons, info);
+    const subject = document.createElement('strong');
+    const created = p.detail?.newBot;
+    if (created) {
+      el.classList.add('creation-card');
+      subject.textContent = '创建' + created.name;
+      const proposer = document.createElement('small');
+      proposer.textContent = byId(p.bot).name + ' 提议';
+      const heading = document.createElement('div');
+      heading.className = 'creation-heading';
+      heading.append(subject, proposer);
+      const fields = document.createElement('dl');
+      for (const [label, value] of [
+        ['职责', created.role || '未填写'],
+        ['供应商', (created.provider || '未配置') + (created.defaultConnection ? '（跟随工作台默认）' : '')],
+        ['模型', (created.model || '未配置') + (created.defaultModel ? '（跟随连接默认）' : '')],
+        ['权限', modeLabels[created.mode]],
+      ]) {
+        const dt = document.createElement('dt'), dd = document.createElement('dd');
+        dt.textContent = label;
+        dd.textContent = value;
+        fields.append(dt, dd);
+      }
+      el.append(heading, fields, buttons);
+    } else {
+      const name = p.detail?.target?.split(/[\\/]/).pop();
+      subject.textContent =
+        byId(p.bot).name + ' 申请' + (p.detail?.action || '执行操作') + (name ? ' · ' + name : '');
+      const info = document.createElement('details'), summary = document.createElement('summary');
+      summary.textContent = p.detail?.preview ? '查看位置和拟写内容' : '查看操作详情';
+      const path = document.createElement('p');
+      path.textContent = p.detail?.target || p.label;
+      info.append(summary, path);
+      if (p.detail?.preview) {
+        const preview = document.createElement('pre');
+        preview.textContent = p.detail.preview + (p.detail.truncated ? '\n…（仅展示开头）' : '');
+        info.append(preview);
+      }
+      el.append(subject, buttons, info);
+    }
     for (const allow of [false, true]) {
       const b = document.createElement('button');
-      b.textContent = allow ? '允许一次' : '拒绝';
+      b.textContent = allow ? (created ? '确认创建' : '允许一次') : '拒绝';
       b.onclick = action(() => call('decide', { id: p.id, chat: selected, allow }));
       buttons.append(b);
     }
