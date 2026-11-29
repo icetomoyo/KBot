@@ -1,0 +1,99 @@
+{
+  "mode": "local",
+  "question": "请看一下这张图，告诉我方框内的三位数字。",
+  "version": "0.1.5",
+  "wire": [
+    {
+      "model": "deepseek-v4-pro",
+      "images": [],
+      "calls": [],
+      "status": 200
+    },
+    {
+      "model": "deepseek-v4-pro",
+      "images": [],
+      "calls": [
+        {
+          "name": "list_bots"
+        }
+      ],
+      "status": 200
+    },
+    {
+      "model": "deepseek-v4-pro",
+      "images": [],
+      "calls": [
+        {
+          "name": "list_bots"
+        },
+        {
+          "name": "list_model_connections"
+        }
+      ],
+      "status": 200
+    },
+    {
+      "model": "deepseek-v4-pro",
+      "images": [],
+      "calls": [
+        {
+          "name": "list_bots"
+        },
+        {
+          "name": "list_model_connections"
+        },
+        {
+          "name": "create_bot",
+          "bot": "图像核对员",
+          "connection": "5df682b0-3460-406c-8541-090c0a56a112",
+          "model": "deepseek-flash"
+        }
+      ],
+      "status": 200
+    }
+  ],
+  "before": [
+    {
+      "id": "kbot",
+      "name": "KBot",
+      "model": "deepseek-v4-pro",
+      "mode": "ask-on-write"
+    },
+    {
+      "id": "2a859d19-2cbf-45e5-b690-e5c3a0a5ff17",
+      "name": "资料助理",
+      "model": "deepseek-v4-pro",
+      "mode": "ask-on-write"
+    }
+  ],
+  "imageSha256": "585b976978a9843e8902d11e042a54e220d0b6921b7dfef1c72fb67db5c87f3c",
+  "approval": {
+    "allow": false,
+    "visible": "KBot 申请create_bot · 图像核对员\n拒绝\n允许一次\n查看操作详情",
+    "beforeBots": 2,
+    "beforeDelegations": 0,
+    "beforeVisionRequests": 0
+  },
+  "after": [
+    {
+      "id": "kbot",
+      "name": "KBot",
+      "model": "deepseek-v4-pro",
+      "mode": "ask-on-write"
+    },
+    {
+      "id": "2a859d19-2cbf-45e5-b690-e5c3a0a5ff17",
+      "name": "资料助理",
+      "model": "deepseek-v4-pro",
+      "mode": "ask-on-write"
+    }
+  ],
+  "delegations": [],
+  "final": {
+    "author": "kbot",
+    "body": "已按你的决定结束。"
+  },
+  "heading": "KBot\n私聊",
+  "passed": true,
+  "seconds": 0.558
+}
