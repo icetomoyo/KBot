@@ -4,15 +4,26 @@
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
-  "packageManager": "pnpm@11.28.5",
+  "productName": "KBot",
+  "description": "KBot local desktop workbench",
+  "author": "KodaX-AI",
+  "license": "SEE LICENSE IN LICENSE",
+  "engines": { "node": ">=22.13.0" },
   "scripts": {
+    "postinstall": "node scripts/renderer-dependency.mjs",
     "start": "node desktop/launch.mjs",
     "test": "node --test test/*.test.mjs engines/kodax/*.test.mjs",
-    "test:desktop": "node test/desktop.mjs"
+    "test:desktop": "node test/desktop.mjs",
+    "clean": "node scripts/distribution.mjs clean",
+    "build": "node scripts/distribution.mjs build",
+    "release": "npm test && node scripts/distribution.mjs release"
   },
   "dependencies": {
     "@kodax-ai/kodax": "0.7.97-rc.3",
+    "markdown-it": "15.0.3"
+  },
+  "devDependencies": {
     "electron": "45.3.1",
-    "markdown-it": "^15.0.3"
+    "electron-builder": "26.15.3"
   }
 }

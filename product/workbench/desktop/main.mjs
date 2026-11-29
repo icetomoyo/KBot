@@ -75,7 +75,9 @@ async function start() {
     /* Keep the Host alive until the tray Quit action. */
   });
   await app.whenReady();
-  host = spawn(process.env.KBOT_WORKBENCH_NODE || 'node', [src('../host.mjs')], {
+  const runtime = app.isPackaged ? process.execPath : process.env.KBOT_WORKBENCH_NODE || 'node';
+  host = spawn(runtime, [src('../host.mjs')], {
+    env: app.isPackaged ? { ...process.env, ELECTRON_RUN_AS_NODE: '1' } : process.env,
     stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
     windowsHide: true,
   });

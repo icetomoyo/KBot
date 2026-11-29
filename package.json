@@ -1,0 +1,14 @@
+{
+  "name": "kbot-desktop-workspace",
+  "private": true,
+  "packageManager": "npm@10.9.8",
+  "workspaces": ["product/workbench"],
+  "scripts": {
+    "start": "npm start --workspace @kbot/workbench",
+    "test": "npm test --workspace @kbot/workbench",
+    "test:desktop": "npm run test:desktop --workspace @kbot/workbench",
+    "clean": "npm run clean --workspace @kbot/workbench",
+    "build": "npm run build --workspace @kbot/workbench",
+    "release": "npm run release --workspace @kbot/workbench"
+  }
+}

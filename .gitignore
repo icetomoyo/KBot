@@ -3,3 +3,5 @@
 product/.data/
 product/.checks/
 product/.reference/
+product/workbench/dist/
+product/workbench/desktop/vendor/

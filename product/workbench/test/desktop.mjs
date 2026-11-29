@@ -16,6 +16,22 @@ const notes = join(root, 'notes.txt'),
 await writeFile(notes, '负责人：图文专员；交付日：周五。');
 const ids = {},
   requests = [];
+const packagedExe = process.argv[2];
+const executable = packagedExe || electron;
+const appArgs = packagedExe ? [] : [fileURLToPath(new URL('..', import.meta.url))];
+const desktopEnv = { ...process.env, KBOT_WORKBENCH_HOME: root };
+if (packagedExe) {
+  delete desktopEnv.KBOT_WORKBENCH_NODE;
+  delete desktopEnv.NODE_PATH;
+  // A recipient may have neither Node nor a package manager on PATH.
+  if (process.platform === 'win32') {
+    for (const key of Object.keys(desktopEnv))
+      if (key.toUpperCase() === 'PATH') delete desktopEnv[key];
+    const system = join(process.env.SystemRoot, 'System32');
+    desktopEnv.Path = [system, join(system, 'WindowsPowerShell', 'v1.0')].join(';');
+  }
+} else desktopEnv.KBOT_WORKBENCH_NODE = process.execPath;
+delete desktopEnv.ELECTRON_RUN_AS_NODE;
 let dutyChecks = 0;
 let helperState = 'missing';
 const server = createServer(async (req, res) => {
@@ -109,16 +125,10 @@ let child,
   socket,
   logs = '';
 async function open() {
-  const env = { ...process.env, KBOT_WORKBENCH_NODE: process.execPath, KBOT_WORKBENCH_HOME: root };
-  delete env.ELECTRON_RUN_AS_NODE;
   child = spawn(
-    electron,
-    [
-      '--remote-debugging-address=127.0.0.1',
-      '--remote-debugging-port=0',
-      fileURLToPath(new URL('..', import.meta.url)),
-    ],
-    { env, stdio: ['ignore', 'pipe', 'pipe'] }
+    executable,
+    ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', ...appArgs],
+    { cwd: root, env: desktopEnv, stdio: ['ignore', 'pipe', 'pipe'] }
   );
   child.stdout.on('data', (d) => {
     logs = (logs + d).slice(-2200);
@@ -353,8 +363,9 @@ try {
       ),
     '巡查未结算'
   );
-  const second = spawn(electron, [fileURLToPath(new URL('..', import.meta.url))], {
-    env: { ...process.env, KBOT_WORKBENCH_HOME: root, KBOT_WORKBENCH_NODE: process.execPath },
+  const second = spawn(executable, appArgs, {
+    cwd: root,
+    env: desktopEnv,
     stdio: 'ignore',
   });
   await once(second, 'exit');

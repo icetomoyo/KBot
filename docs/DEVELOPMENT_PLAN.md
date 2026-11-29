@@ -1,6 +1,6 @@
 # 精简工作台实施与验收
 
-旧实现基线为 `55cc15ec`。新工作台从 `2a3d6108` 起可用 `pnpm --dir product/workbench start` 启动。两项桌面任务、后台巡查和冷重开已使用本机模型兼容端点验证。真实供应商任务和物理睡眠唤醒仍待实测。下列里程碑列出完整验收条件。[PRD](PRD.md) · [HLD](HLD.md) · [DD](DD.md) · [ADR 0016](adr/0016-clean-core.md)
+旧实现基线为 `55cc15ec`。新工作台从 `2a3d6108` 起提供；当前在仓库根目录运行 `npm ci` 后用 `npm start` 启动。两项桌面任务、后台巡查和冷重开已使用本机模型兼容端点验证。真实供应商任务和物理睡眠唤醒仍待实测。下列里程碑列出完整验收条件。[构建与发布](../product/workbench/README.md) · [PRD](PRD.md) · [HLD](HLD.md) · [DD](DD.md) · [ADR 0016](adr/0016-clean-core.md)
 
 ## M1 · 一台 PC、两个同事、两件不同的真实工作
 

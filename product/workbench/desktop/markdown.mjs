@@ -1,4 +1,4 @@
-import MarkdownIt from '../node_modules/markdown-it/dist/browser/markdown-it.esm.min.mjs';
+import MarkdownIt from './vendor/markdown-it.mjs';
 
 const md = new MarkdownIt({ html: false, linkify: false, breaks: true });
 // Links remain readable and inert. Remote images must not issue requests from a chat.
