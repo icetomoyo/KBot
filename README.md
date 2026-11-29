@@ -146,4 +146,4 @@ KBot is **source-available**, not open-source software. This repository is licen
 - **Free** for individual personal learning and non-commercial use.
 - **Commercial or organizational use** (companies, schools, institutions, etc.) requires written authorization from KodaX-AI. Please refer to [LICENSE](LICENSE) for full terms.
 - Copies previously distributed under the Apache-2.0 license text remain governed by Apache-2.0 for those copies.
-- Third-party and separately licensed components are listed in [NOTICE](NOTICE), including [**BotUI**](https://github.com/icetomoyo/BotUI) avatars (KodaX-AI BotUI License 1.0), RSIHarness runtime/kits (Apache-2.0), Node.js (MIT), and legacy third-party UI/motion assets preserved under `product/app/ui/vendor/` and `product/app/ui/bot-avatar/vendor/` (no rights granted by this repository).
+- Third-party and separately licensed components are listed in [NOTICE](NOTICE), including [**BotUI**](https://github.com/icetomoyo/BotUI) avatars (KodaX-AI BotUI License 1.0) and legacy RSIHarness modules (Apache-2.0).

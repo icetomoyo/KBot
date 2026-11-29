@@ -146,4 +146,4 @@ pnpm --dir product/app run dev
 - **个人学习、个人非商业使用免费**。
 - **公司、学校、机构等商业或组织内使用**，需要获得 KodaX-AI 的书面授权。详细条款以 [LICENSE](LICENSE) 原文为准。
 - 此前随 Apache-2.0 许可文本分发的副本，仍按 Apache-2.0 使用。
-- 第三方与单独授权组件见 [NOTICE](NOTICE)：包括 [**BotUI**](https://github.com/icetomoyo/BotUI) 头像组件（KodaX-AI BotUI License 1.0）、RSIHarness 运行时与套件（Apache-2.0）、Node.js（MIT），以及历史归档目录中从 Grok Bot 恢复的界面与动作引擎文件（`product/app/ui/vendor/`、`product/app/ui/bot-avatar/vendor/`，属于第三方，本仓库不授予任何权利）。
+- 第三方与单独授权组件见 [NOTICE](NOTICE)：包括 [**BotUI**](https://github.com/icetomoyo/BotUI) 头像组件（KodaX-AI BotUI License 1.0）及历史归档中的 RSIHarness 模块（Apache-2.0）。

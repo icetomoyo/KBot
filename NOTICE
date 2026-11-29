@@ -9,25 +9,15 @@ for those copies.
 
 The following components are not covered by KAI-FCL and keep their own terms:
 
-- @rsih/runtime (product/rsih-runtime-0.5.1.tgz) and the files adopted from
-  RSIHarness under product/app/upstream/: RSIHarness, Copyright 2026 icetomoyo
-  and The RSIHarness Authors, licensed under the Apache License, Version 2.0.
+- Bot avatars by BotUI. Copyright (c) 2026 Wei Zhang (icetomoyo) / KodaX-AI.
+  https://github.com/icetomoyo/BotUI
+  The packaged BotUI modules retain the LICENSE and NOTICE distributed in
+  product/workbench/desktop/bot-avatar/botui/ (and product/app/ui/bot-avatar/botui/).
+
+- Files adopted from RSIHarness under product/app/upstream/: RSIHarness,
+  Copyright 2026 icetomoyo and The RSIHarness Authors, licensed under the
+  Apache License, Version 2.0.
 
 - product/opt-in/memory-artifact-collaboration/: an RSIHarness memory-artifact
   kit, licensed under the Apache License, Version 2.0 (see the LICENSE file in
   that folder, whose hash is pinned by kit-manifest.json).
-
-- tools/node-v22.14.0-win-x64/: the Node.js runtime, licensed under the MIT
-  License and the third-party licenses listed in its own LICENSE file.
-
-- product/app/ui/vendor/ and product/app/ui/bot-avatar/vendor/ contain
-  presentation code, styles, icons, a font and a motion engine recovered from
-  the Grok Bot 0.79.3 desktop application. These files are third-party material.
-  They are not owned by KodaX-AI, are not licensed under KAI-FCL, and no rights
-  in them are granted by this repository. Their sources are recorded in each
-  folder's provenance.json.
-
-- Bot avatars by BotUI. Copyright (c) icetomoyo / KodaX-AI.
-  https://github.com/icetomoyo/BotUI
-  The packaged BotUI modules retain the LICENSE and NOTICE distributed in
-  product/app/ui/bot-avatar/botui/.

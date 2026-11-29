@@ -5,3 +5,21 @@ product/.checks/
 product/.reference/
 product/workbench/dist/
 product/workbench/desktop/vendor/
+
+# Local runtimes, archives, and temporary reverse-engineering/reference workspaces
+tools/downloads/
+tools/node-*/
+grokbot-replica/
+*.exe
+*.zip
+*.tgz
+
+# Local credentials and database profiles
+auth.json
+auth.json.tmp
+.env
+.env.*
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
