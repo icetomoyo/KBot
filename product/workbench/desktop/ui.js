@@ -86,7 +86,7 @@ function render() {
     btn.className = 'chat' + (g.id === selected ? ' current' : '');
     btn.append(chart(g, 30));
     const label = document.createElement('span');
-    label.textContent = g.title;
+    label.textContent = g.title + (state.waitingChats.includes(g.id) ? ' · 等你确认' : '');
     btn.append(label);
     btn.onclick = () => switchChat(g.id);
     $(g.kind === 'group' ? 'groups' : 'people').append(btn);
@@ -166,11 +166,11 @@ function render() {
   for (const p of state.pending) {
     const el = document.createElement('div');
     el.className = 'card';
-    el.textContent = byId(p.bot).name + ' 请求执行 · ' + p.label;
+    el.textContent = c.title + ' · ' + byId(p.bot).name + ' 请求执行 · ' + p.label;
     for (const allow of [false, true]) {
       const b = document.createElement('button');
       b.textContent = allow ? '允许一次' : '拒绝';
-      b.onclick = action(() => call('decide', { id: p.id, allow }));
+      b.onclick = action(() => call('decide', { id: p.id, chat: selected, allow }));
       el.append(b);
     }
     d.append(el);
@@ -191,6 +191,10 @@ function render() {
   if (panelMode) drawPanel();
 }
 window.kbot.on((e) => {
+  if (e.type === 'open_chat') {
+    switchChat(e.chat);
+    return;
+  }
   if (e.type === 'changed') {
     schedule();
     return;
@@ -200,6 +204,15 @@ window.kbot.on((e) => {
     return;
   }
   if (e.chat !== selected) return;
+  if (e.type === 'tool_preamble') {
+    const block = $('delta');
+    if (block) {
+      block.removeAttribute('id');
+      block.classList.remove('stream');
+      block.textContent = e.text;
+    }
+    return;
+  }
   if (e.type === 'activity') {
     $('activity').textContent = e.label;
     for (const a of avatars)

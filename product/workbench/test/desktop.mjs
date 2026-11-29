@@ -255,7 +255,7 @@ try {
     '文件未交付'
   );
   assert.match(await readFile(minutes, 'utf8'), /图文专员 · 周五/);
-  await addBot('发布专员', 'publisher', 'full-access');
+  ids.publisher = await addBot('发布专员', 'publisher', 'full-access');
   await send('请同事核对版本并起草说明');
   await until(
     () => ev('document.querySelector("#thread").innerText.includes("需要补充发布版本")'),
@@ -295,7 +295,9 @@ try {
   });
   await until(
     () =>
-      ev('window.kbot.call("snapshot",' + JSON.stringify(ids.writer) + ').then(x=>!x.live.length)'),
+      ev(
+        'window.kbot.call("snapshot",' + JSON.stringify(ids.publisher) + ').then(x=>!x.live.length)'
+      ),
     '巡查未结算'
   );
   const second = spawn(electron, [fileURLToPath(new URL('..', import.meta.url))], {
@@ -329,7 +331,10 @@ try {
   await writeFile(notes, '缺负责人，补充第二项。');
   await until(() => dutyChecks === 3, '文件二次变化未触发');
   await until(
-    () => ev('window.kbot.call("snapshot","kbot").then(x=>!x.live.length)'),
+    () =>
+      ev(
+        'window.kbot.call("snapshot",' + JSON.stringify(ids.publisher) + ').then(x=>!x.live.length)'
+      ),
     '第二次变更未结算'
   );
   assert.ok(

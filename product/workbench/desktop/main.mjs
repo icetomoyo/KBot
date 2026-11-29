@@ -3,6 +3,7 @@ import {
   BrowserWindow,
   Tray,
   Menu,
+  Notification,
   nativeImage,
   ipcMain,
   dialog,
@@ -29,6 +30,26 @@ async function start() {
     seq = 0,
     quitting = false;
   const requests = new Map();
+  const approvals = new Map();
+  async function openChat(chat) {
+    if (!win) await createWindow();
+    show();
+    win.webContents.send('event', { type: 'open_chat', chat });
+  }
+  function trayMenu() {
+    if (!tray) return;
+    tray.setToolTip(approvals.size ? 'KBot · ' + approvals.size + ' 项待确认' : 'KBot · 数字同事');
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        { label: '打开 KBot', click: show },
+        ...[...approvals.values()].map((a) => ({
+          label: '待确认 · ' + a.title + ' · ' + a.bot,
+          click: () => openChat(a.chat),
+        })),
+        { label: '退出 KBot', click: () => app.quit() },
+      ])
+    );
+  }
   function invoke(op, args) {
     return new Promise((ok, fail) => {
       if (!host?.connected) {
@@ -60,6 +81,22 @@ async function start() {
   });
   host.on('message', (m) => {
     if (m.event) {
+      const e = m.event;
+      if (e.type === 'approval_needed') {
+        approvals.set(e.id, e);
+        trayMenu();
+        if (!win?.isFocused() && Notification.isSupported()) {
+          const note = new Notification({
+            title: 'KBot · 等待确认',
+            body: e.title + ' 中的 ' + e.bot + ' 需要你的决定',
+          });
+          note.on('click', () => openChat(e.chat));
+          note.show();
+        }
+      } else if (e.type === 'approval_closed') {
+        approvals.delete(e.id);
+        trayMenu();
+      }
       win?.webContents.send('event', m.event);
       return;
     }
@@ -139,12 +176,7 @@ async function start() {
     }
   tray = new Tray(nativeImage.createFromBitmap(bitmap, { width: size, height: size }));
   tray.setToolTip('KBot · 数字同事');
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: '打开 KBot', click: show },
-      { label: '退出 KBot', click: () => app.quit() },
-    ])
-  );
+  trayMenu();
   tray.on('click', show);
   powerMonitor.on('resume', () => host?.connected && host.send({ op: 'wake' }));
   app.on('before-quit', () => {

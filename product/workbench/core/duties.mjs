@@ -11,9 +11,17 @@ const fingerprint = async (path) => {
     throw e;
   }
 };
-export function duties(store, dispatch, notify, clock = Date.now, busy = () => false) {
+export function duties(
+  store,
+  dispatch,
+  notify,
+  clock = Date.now,
+  busy = () => false,
+  closing = () => false
+) {
   let ticking = false;
   store.run("UPDATE duties SET state='待核对', enabled=0 WHERE state='执行中'");
+  store.run("UPDATE duties SET state='待补查' WHERE enabled=1 AND state='巡查中'");
   async function create({
     chat,
     bot,
@@ -57,7 +65,9 @@ export function duties(store, dispatch, notify, clock = Date.now, busy = () => f
     ticking = true;
     const started = [];
     try {
-      for (const d of store.all("SELECT * FROM duties WHERE enabled=1 AND state='就绪'")) {
+      for (const d of store.all(
+        "SELECT * FROM duties WHERE enabled=1 AND state IN ('就绪','待补查')"
+      )) {
         if (busy(d.chat)) continue;
         const now = clock();
         let marker = d.marker;
@@ -67,32 +77,39 @@ export function duties(store, dispatch, notify, clock = Date.now, busy = () => f
           } catch {
             continue;
           }
-          if (marker === d.marker) continue;
-        } else if (now < d.due) continue;
+          if (marker === d.marker && d.state !== '待补查') continue;
+        } else if (now < d.due && d.state !== '待补查') continue;
         const next =
           d.kind === 'timer'
-            ? d.due + (Math.floor((now - d.due) / d.period) + 1) * d.period
+            ? Math.max(d.due, d.due + (Math.floor((now - d.due) / d.period) + 1) * d.period)
             : now + d.period;
         const skip =
-          d.missed === 'skip' && (wake || (d.kind === 'timer' && now - d.due >= d.period));
+          d.state !== '待补查' &&
+          d.missed === 'skip' &&
+          (wake || (d.kind === 'timer' && now - d.due >= d.period));
         const result = store.run(
-          "UPDATE duties SET state=?,due=?,marker=? WHERE id=? AND enabled=1 AND state='就绪'",
-          skip ? '就绪' : '执行中',
+          'UPDATE duties SET state=?,due=?,marker=? WHERE id=? AND enabled=1 AND state=?',
+          skip ? '就绪' : '巡查中',
           next,
           marker,
-          d.id
+          d.id,
+          d.state
         );
         if (!result.changes || skip) continue;
         started.push(
           (async () => {
             try {
               await dispatch(d);
-              store.run("UPDATE duties SET state='就绪' WHERE id=? AND state='执行中'", d.id);
-            } catch {
               store.run(
-                "UPDATE duties SET state='待核对',enabled=0 WHERE id=? AND state='执行中'",
+                "UPDATE duties SET state='就绪' WHERE id=? AND state IN ('巡查中','执行中')",
                 d.id
               );
+            } catch {
+              if (!closing())
+                store.run(
+                  "UPDATE duties SET state='待核对',enabled=0 WHERE id=? AND state IN ('巡查中','执行中')",
+                  d.id
+                );
             }
             notify();
           })()

@@ -1,11 +1,16 @@
+import { createHash } from 'node:crypto';
 import { createAgent, Runner } from '@kodax-ai/kodax/agent';
 import {
   classifyStopReason,
   createCustomProvider,
   getProvider,
+  isProviderQuotaError,
   KODAX_PROVIDER_SNAPSHOTS,
   KodaXAnthropicCompatProvider,
+  KodaXContextOverflowError,
+  KodaXNetworkError,
   KodaXOpenAICompatProvider,
+  KodaXRateLimitError,
   runWithProviderCredential,
 } from '@kodax-ai/kodax/llm';
 
@@ -46,8 +51,10 @@ function resolveProvider(connection, model) {
     if (protocolOf(known) === protocol && defaultUrl && normalizeBaseUrl(defaultUrl) === baseUrl) return known;
   }
 
+  if (typeof connection.id !== 'string' || !connection.id) throw new Error('自定义模型连接缺少 ID');
+  const connectionHash = createHash('sha256').update(connection.id).digest('hex');
   return createCustomProvider({
-    name: 'kbot-workbench',
+    name: `kbot-workbench-${connectionHash}`,
     protocol,
     baseUrl,
     model,
@@ -56,6 +63,53 @@ function resolveProvider(connection, model) {
     reasoning: 'none',
     ...(protocol === 'openai' ? { maxOutputTokensField: 'max_tokens' } : {}),
   });
+}
+
+function modelFailure(error) {
+  const metadata = error?.metadata;
+  const candidate = metadata?.httpStatus ?? error?.status ?? error?.statusCode;
+  const status = Number.isInteger(candidate) && candidate >= 400 && candidate <= 599 ? candidate : undefined;
+  const prefix = status ? `模型请求失败（HTTP ${status}）` : '模型请求失败';
+  let reason;
+  if (error instanceof KodaXContextOverflowError) reason = '输入超出模型容量，请缩短对话或减少材料';
+  else if (status === 401) reason = '请检查此连接的 API 密钥是否有效';
+  else if (status === 403) reason = '请核对账号是否有权使用此服务和模型';
+  else if (status === 402 || isProviderQuotaError(error)) reason = '请在供应商处核对余额与模型配额';
+  else if (status === 429 || error instanceof KodaXRateLimitError) reason = '模型服务限流，请降低请求频率，稍后再试';
+  else if (metadata?.upstreamCode === 'model_not_found') reason = '请检查模型 ID 和账号的模型访问权限';
+  else if (status === 404) reason = '请检查模型 ID、服务地址和兼容协议';
+  else if (status === 413) reason = '请求过大，请减少材料或缩短对话';
+  else if (status >= 500) reason = '模型服务暂时不可用，请检查供应商状态';
+  else if (error instanceof KodaXNetworkError && error.isTimeout) reason = '连接超时，请检查网络和服务状态';
+  else if (error instanceof KodaXNetworkError || error?.cause?.code === 'ECONNREFUSED') reason = '请检查网络并确认服务正在运行';
+  else if (metadata?.stage === 'response_stream') reason = '回复流中断，请检查网络和服务状态后再决定是否重试';
+  else reason = '请检查模型服务地址、协议和连接设置';
+  return new Error(`${prefix}。${reason}。`);
+}
+
+function toolFailure(error, name) {
+  // Tool errors can contain paths, commands, remote responses and credentials.
+  const code = error?.code;
+  if (name === 'run_command' && Number.isSafeInteger(code) && code !== 0) {
+    return `命令执行失败（退出码 ${code}）。请检查命令与参数。`;
+  }
+  switch (code) {
+    case 'E_BOT_UNKNOWN': return '找不到指定同事。请用 list_bots 核对当前同事及 ID，或向用户确认人选。';
+    case 'E_DELEGATION_CYCLE': return '这次委托会回到自己或已在同一委托链中的同事。请选链外同事，或由当前同事继续处理。';
+    case 'ENOENT': return '找不到指定路径或程序。请检查路径或程序名称。';
+    case 'EISDIR':
+    case 'ENOTDIR': return '目标类型不匹配。请确认应传入文件还是目录。';
+    case 'EACCES':
+    case 'EPERM': return '权限不足。请检查此操作是否获准，以及系统是否允许访问。';
+    case 'ENOSPC': return '存储空间不足。请检查文件保存位置的剩余空间。';
+    case 'EROFS': return '目标位置是只读的。请检查文件或目录的写入权限。';
+    case 'ETIMEDOUT': return '工具执行超时。请检查目标服务，或缩小操作范围。';
+    case 'ERR_INVALID_ARG_TYPE':
+    case 'ERR_INVALID_ARG_VALUE':
+    case 'ERR_OUT_OF_RANGE': return '参数无效。请按工具定义检查参数类型和取值。';
+    case 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER': return '命令输出过长。请缩小读取范围或限制输出。';
+    default: return '工具执行失败。请检查参数和操作前提，需要补充信息时向用户说明。';
+  }
 }
 
 export async function runTurn({ bot, connection, messages, tools = [], signal, onEvent }) {
@@ -75,9 +129,9 @@ export async function runTurn({ bot, connection, messages, tools = [], signal, o
         const content = await execute(args);
         signal?.throwIfAborted();
         return { content };
-      } catch {
+      } catch (error) {
         signal?.throwIfAborted();
-        return { content: '工具执行失败', isError: true };
+        return { content: toolFailure(error, name), isError: true };
       }
     },
   }));
@@ -88,6 +142,7 @@ export async function runTurn({ bot, connection, messages, tools = [], signal, o
     abortSignal: signal,
     async llm(transcript) {
       signal?.throwIfAborted();
+      let streamedText = '';
       const stream = await runWithProviderCredential(provider.name, apiKey, () => provider.stream(
         [...transcript], wireTools, instructions, false, {
           modelOverride: model,
@@ -95,13 +150,15 @@ export async function runTurn({ bot, connection, messages, tools = [], signal, o
           env: {},
           fetch: (input, init) => globalThis.fetch(input, { ...init, redirect: 'error' }),
           onTextDelta(text) {
-            if (!signal?.aborted) onEvent?.({ type: 'text_delta', text });
+            if (!signal?.aborted && onEvent) {
+              streamedText += text;
+              onEvent({ type: 'text_delta', text });
+            }
           },
         }, signal,
       )).catch((error) => {
         signal?.throwIfAborted();
-        const status = error?.status;
-        throw new Error(Number.isInteger(status) ? `模型请求失败（HTTP ${status}）` : '模型请求失败');
+        throw modelFailure(error);
       });
       signal?.throwIfAborted();
 
@@ -113,6 +170,7 @@ export async function runTurn({ bot, connection, messages, tools = [], signal, o
       if (!stream.toolBlocks.length && (stop === 'tool' || !text.trim())) {
         throw new Error('模型未返回完整回复');
       }
+      if (stream.toolBlocks.length) onEvent?.({ type: 'tool_preamble', text: streamedText });
       return {
         text,
         toolCalls: stream.toolBlocks,

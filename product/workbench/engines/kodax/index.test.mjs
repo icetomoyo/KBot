@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
+import { KodaXOpenAICompatProvider } from '@kodax-ai/kodax/llm';
 import { listProviders, runTurn } from './index.mjs';
 
 const bot = { id: 'quality', name: '质量专员', role: '核对来源' };
@@ -75,16 +76,26 @@ for (const protocol of ['openai', 'anthropic']) {
         assert.equal(req.headers.authorization, `Bearer ${apiKey}`);
       }
       if (received.length === 1) {
-        for (const [index, name] of names.entries()) {
-          const id = `call_${index}`;
+        if (protocol === 'anthropic') {
+          send('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
+          send('content_block_delta', { index: 0, delta: { type: 'text_delta', text: '先读取' } });
+          send('content_block_delta', { index: 0, delta: { type: 'text_delta', text: '两份材料。' } });
+          send('content_block_stop', { index: 0 });
+        } else {
+          send(null, { content: '先读取' });
+          send(null, { content: '两份材料。' });
+        }
+        for (const [number, name] of names.entries()) {
+          const id = `call_${number}`;
           if (protocol === 'anthropic') {
+            const index = number + 1;
             send('content_block_start', { index, content_block: { type: 'tool_use', id, name, input: {} } });
             send('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: '{"ref":' } });
-            send('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: `"${index}"}` } });
+            send('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: `"${number}"}` } });
             send('content_block_stop', { index });
           } else {
-            send(null, { tool_calls: [{ index, id, type: 'function', function: { name, arguments: '{"ref":' } }] });
-            send(null, { tool_calls: [{ index, function: { arguments: `"${index}"}` } }] });
+            send(null, { tool_calls: [{ index: number, id, type: 'function', function: { name, arguments: '{"ref":' } }] });
+            send(null, { tool_calls: [{ index: number, function: { arguments: `"${number}"}` } }] });
           }
         }
         if (protocol === 'anthropic') {
@@ -123,16 +134,25 @@ for (const protocol of ['openai', 'anthropic']) {
       tools: names.map((name) => ({
         name, description: name, inputSchema,
         execute({ ref }) {
-          executed.push([name, ref]);
+          executed.push([name, ref, events.at(-1)?.type]);
           return `来源 ${ref}`;
         },
       })),
       signal: AbortSignal.timeout(5000),
-      onEvent(event) { events.push(event); releaseText(); },
+      onEvent(event) {
+        events.push(event);
+        if (event.type === 'text_delta' && event.text === '已核对') releaseText();
+      },
     });
     assert.equal(output, '已核对两项。');
-    assert.deepEqual(events, [{ type: 'text_delta', text: '已核对' }, { type: 'text_delta', text: '两项。' }]);
-    assert.deepEqual(executed.sort(), [['read_one', '0'], ['read_two', '1']]);
+    assert.deepEqual(events, [
+      { type: 'text_delta', text: '先读取' },
+      { type: 'text_delta', text: '两份材料。' },
+      { type: 'tool_preamble', text: '先读取两份材料。' },
+      { type: 'text_delta', text: '已核对' },
+      { type: 'text_delta', text: '两项。' },
+    ]);
+    assert.deepEqual(executed.sort(), [['read_one', '0', 'tool_preamble'], ['read_two', '1', 'tool_preamble']]);
     const [first, second] = received;
     assert.match(JSON.stringify(first.system ?? first.messages[0]), /质量专员.*核对来源/);
     const conversation = first.messages.filter(({ role }) => role !== 'system');
@@ -211,23 +231,109 @@ test('abort and truncated output do not finalize or issue another request', { ti
   assert.equal(requests, 2);
 });
 
-test('HTTP errors do not expose supplier error bodies or retry', { timeout: 10000 }, async (t) => {
+test('HTTP errors use SDK metadata for safe hints and never retry', { timeout: 10000 }, async (t) => {
   const apiKey = 'fixture-private-key';
+  const secretBody = 'private-supplier-response';
+  const cases = new Map([
+    ['invalid_api_key', [401, /HTTP 401.*检查.*API 密钥/]],
+    ['model_not_found', [404, /HTTP 404.*检查模型 ID/]],
+    ['rate_limit_exceeded', [429, /HTTP 429.*降低请求频率/]],
+    ['insufficient_quota', [429, /HTTP 429.*核对余额与模型配额/]],
+  ]);
   let requests = 0;
-  const baseUrl = await serve(t, (_req, res) => {
+  const baseUrl = await serve(t, (_req, res, { model }) => {
     requests++;
-    res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '0' });
-    res.end(JSON.stringify({ error: { message: `Rejected credential ${apiKey}` } }));
+    res.writeHead(cases.get(model)[0], { 'Content-Type': 'application/json', 'Retry-After': '0' });
+    res.end(JSON.stringify({ error: { code: model, message: `${secretBody} ${apiKey}` } }));
   });
   const logs = ['log', 'warn', 'error'].map((method) => t.mock.method(console, method, () => {}));
-  await assert.rejects(runTurn({
-    bot, connection: { id: 'custom', protocol: 'openai', baseUrl, model: 'fixture', apiKey },
-    messages: history, signal: AbortSignal.timeout(5000),
-  }), (error) => {
-    assert.match(error.message, /^模型请求失败/);
-    assert.ok(!JSON.stringify(error, Object.getOwnPropertyNames(error)).includes(apiKey));
-    return true;
+  for (const [model, [, hint]] of cases) {
+    await assert.rejects(runTurn({
+      bot, connection: { id: 'custom', protocol: 'openai', baseUrl, model, apiKey },
+      messages: history, signal: AbortSignal.timeout(5000),
+    }), (error) => {
+      assert.match(error.message, hint);
+      const details = JSON.stringify(error, Object.getOwnPropertyNames(error));
+      assert.ok(!details.includes(apiKey) && !details.includes(secretBody));
+      assert.equal(error.cause, undefined);
+      return true;
+    });
+  }
+  assert.equal(requests, cases.size);
+  const logged = logs.flatMap(({ mock }) => mock.calls.flatMap(({ arguments: args }) => args)).map(String).join(' ');
+  assert.ok(!logged.includes(apiKey) && !logged.includes(secretBody));
+});
+
+test('custom provider names are stable per connection and tool failures are safe to replay', { timeout: 10000 }, async (t) => {
+  const failures = [
+    { name: 'read', args: {}, hint: /找不到指定路径.*检查路径/ },
+    { name: 'delegate_to_bot', args: { botId: 'missing' }, hint: /找不到指定同事.*list_bots/ },
+    { name: 'delegate_to_bot', args: { botId: 'cycle' }, hint: /同一委托链.*选链外同事/ },
+    { name: 'run_command', args: { command: 'fixture-command' }, hint: /^命令执行失败（退出码 23）。请检查命令与参数。$/ },
+  ];
+  function fail(code) {
+    throw Object.assign(new Error('private-tool-error fixture-key-a'), {
+      code, cmd: 'private-command', stdout: 'private-output', stderr: 'private-stderr',
+    });
+  }
+  const observedNames = new Map();
+  const apiKeys = new Map([['Bearer fixture-key-a', 'a'], ['Bearer fixture-key-b', 'b']]);
+  const streams = KodaXOpenAICompatProvider.prototype.stream;
+  t.mock.method(KodaXOpenAICompatProvider.prototype, 'stream', function (...args) {
+    const content = args[0].find(({ role }) => role === 'user').content;
+    const label = typeof content === 'string' ? content : content[0].text;
+    const names = observedNames.get(label) ?? [];
+    names.push(this.name);
+    observedNames.set(label, names);
+    return streams.apply(this, args);
   });
-  assert.equal(requests, 1);
-  assert.ok(logs.every(({ mock }) => mock.calls.every(({ arguments: args }) => !args.map(String).join(' ').includes(apiKey))));
+  const baseUrl = await serve(t, (req, res, body) => {
+    const label = apiKeys.get(req.headers.authorization);
+    assert.ok(label);
+    assert.ok(body.messages.some(({ role, content }) => role === 'user' && content === label));
+    assert.equal(body.model, 'same-model');
+    const send = startSse(res, 'openai');
+    const previousTool = body.messages.at(-1);
+    if (label === 'a' && previousTool.role !== 'tool') {
+      send(null, { tool_calls: failures.map(({ name, args }, index) => ({
+        index, id: `call_${index}`, type: 'function', function: { name, arguments: JSON.stringify(args) },
+      })) });
+      send('tool_calls', {});
+    } else {
+      if (label === 'a') {
+        const replies = body.messages.filter(({ role }) => role === 'tool');
+        assert.equal(replies.length, failures.length);
+        for (const [index, { hint }] of failures.entries()) {
+          const reply = replies.find(({ tool_call_id }) => tool_call_id === `call_${index}`);
+          assert.match(reply?.content, hint);
+          assert.doesNotMatch(reply.content, /private-|fixture-key-a/);
+        }
+      }
+      send(null, { content: `处理 ${label}` });
+      send('stop', {});
+    }
+    res.end('data: [DONE]\n\n');
+  });
+  const events = [];
+  const outputs = await Promise.all(['a', 'b'].map((label) => runTurn({
+    bot, connection: { id: `profile/${label}`, protocol: 'openai', baseUrl, model: 'same-model', apiKey: `fixture-key-${label}` },
+    messages: [{ role: 'user', content: label }], signal: AbortSignal.timeout(5000),
+    ...(label === 'a' ? {
+      tools: [
+        { name: 'read', description: '读取', inputSchema: { type: 'object' }, execute: () => fail('ENOENT') },
+        { name: 'delegate_to_bot', description: '委托', inputSchema: { type: 'object', properties: { botId: { type: 'string' } } },
+          execute: ({ botId }) => fail(botId === 'missing' ? 'E_BOT_UNKNOWN' : 'E_DELEGATION_CYCLE') },
+        { name: 'run_command', description: '运行命令', inputSchema: { type: 'object', properties: { command: { type: 'string' } } },
+          execute: () => fail(23) },
+      ],
+      onEvent: (event) => events.push(event),
+    } : {}),
+  })));
+  assert.deepEqual(outputs, ['处理 a', '处理 b']);
+  assert.deepEqual(events, [{ type: 'tool_preamble', text: '' }, { type: 'text_delta', text: '处理 a' }]);
+  const [aFirst, aSecond] = observedNames.get('a');
+  const [bFirst] = observedNames.get('b');
+  assert.ok(aFirst && aSecond && bFirst);
+  assert.equal(aFirst, aSecond);
+  assert.notEqual(aFirst, bFirst);
 });

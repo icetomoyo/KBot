@@ -7,6 +7,7 @@ import { workbench } from '../core/workbench.mjs';
 import { extensions } from '../engines/kodax/extensions.mjs';
 import { fileURLToPath } from 'node:url';
 import { authStore } from '../core/auth-store.mjs';
+import { openStore } from '../core/store.mjs';
 
 const profile = () => mkdtemp(join(tmpdir(), 'kbot-workbench-test-'));
 const connect = (app, model) =>
@@ -18,6 +19,95 @@ const connect = (app, model) =>
     apiKey: 'secret-' + model,
   });
 const tool = (turn, name, args) => turn.tools.find((t) => t.name === name).execute(args);
+
+test('只读零次策略推理，重开后只有原同事取回拒写的目标与内容', async () => {
+  const root = await profile(),
+    file = join(root, 'draft.md');
+  let judges = 0,
+    phase = 0;
+  const engine = {
+    listProviders: () => [],
+    async runTurn(t) {
+      if (!t.tools.length) {
+        judges++;
+        return 'DENY';
+      }
+      if (phase) return JSON.stringify(t.messages);
+      await tool(t, 'read_memory', {});
+      assert.equal(judges, 0);
+      return tool(t, 'write_file', { path: file, content: 'draft-unique-40' });
+    },
+  };
+  let app = workbench({ root, engine });
+  connect(app, 'default');
+  const actor = app.saveBot({ name: '作者', mode: 'auto[llm]' });
+  const group = app.createGroup({ title: '讨论', members: [actor, 'kbot'] });
+  await app.run({ chat: group, actor, text: '拟稿' });
+  assert.equal(judges, 1);
+  app.close();
+  phase = 1;
+  app = workbench({ root, engine });
+  const other = await app.run({ chat: group, actor: 'kbot', text: '之前发生了什么' });
+  assert.doesNotMatch(other, /draft-unique-40/);
+  const recall = await app.run({ chat: group, actor, text: '刚才被拒绝的操作是什么' });
+  assert.match(recall, /draft-unique-40/);
+  assert.match(recall, /draft\.md/);
+  app.close();
+});
+
+test('重开补查中断的只读轮次，保留会话新要求；可能有副作用的轮次停下', async () => {
+  const root = await profile();
+  let dispatched = 0;
+  const engine = {
+    listProviders: () => [],
+    async runTurn(t) {
+      dispatched++;
+      assert.ok(t.messages.some((m) => m.content.includes('只看本月')));
+      return '[静默]';
+    },
+  };
+  let app = workbench({ root, engine });
+  connect(app, 'timer');
+  const create = (goal) =>
+    app.createDuty({ chat: 'kbot', bot: 'kbot', kind: 'timer', seconds: 3600, goal });
+  const read = await create('巡查'),
+    write = await create('交付');
+  app.close();
+  const store = openStore(root);
+  store.append('kbot', 'user', '改成只看本月');
+  store.run("UPDATE duties SET state='巡查中' WHERE id=?", read);
+  store.run("UPDATE duties SET state='执行中' WHERE id=?", write);
+  store.db.close();
+  app = workbench({ root, engine });
+  await app.tick({ wake: true });
+  await app.tick();
+  assert.equal(dispatched, 1);
+  assert.equal(app.snapshot().duties.find((d) => d.id === write).enabled, 0);
+  assert.equal(app.snapshot().duties.find((d) => d.id === read).state, '就绪');
+  app.close();
+});
+
+test('前置说明与最终回复分开显示并分别保留', async () => {
+  const root = await profile();
+  const engine = {
+    listProviders: () => [],
+    async runTurn(t) {
+      t.onEvent({ type: 'text_delta', text: '我先核对。' });
+      t.onEvent({ type: 'tool_preamble', text: '我先核对。' });
+      assert.equal(app.snapshot().live[0].text, '');
+      t.onEvent({ type: 'text_delta', text: '已核对。' });
+      return '已核对。';
+    },
+  };
+  const app = workbench({ root, engine });
+  connect(app, 'model');
+  await app.run({ chat: 'kbot', text: '核对' });
+  assert.deepEqual(
+    app.snapshot().messages.map((m) => m.body),
+    ['核对', '我先核对。', '已核对。']
+  );
+  app.close();
+});
 
 test('跨流式片段也遮住凭据', async () => {
   const store = authStore(await profile());
@@ -70,7 +160,12 @@ test('同事求助、返回补件问题、下一条消息继续、写入权限�
   const done = app.run({ chat: owner, actor: owner, text: '版本是 v7' });
   while (!app.snapshot(owner).pending.length) await new Promise((r) => setTimeout(r, 5));
   await assert.rejects(stat(dest));
-  app.decide({ id: app.snapshot(owner).pending[0].id, allow: true });
+  assert.equal(app.snapshot(helper).pending.length, 0);
+  assert.throws(
+    () => app.decide({ id: app.snapshot(owner).pending[0].id, chat: helper, allow: true }),
+    /原会话/
+  );
+  app.decide({ id: app.snapshot(owner).pending[0].id, chat: owner, allow: true });
   await done;
   assert.equal(await readFile(dest, 'utf8'), '已核对 v7');
   assert.ok(events.some((e) => e.type === 'activity' && e.label.includes('请教')));
@@ -95,13 +190,19 @@ test('长期职责合并、静默、文件变化、建议去重、撤销与重�
     listProviders: () => [],
     async runTurn(t) {
       visits++;
-      if (t.tools.some((x) => x.name === 'suggest') && suggest)
+      if (t.tools.some((x) => x.name === 'suggest') && suggest) {
         await tool(t, 'suggest', { topic: 'owner-missing', body: '负责人缺失，是否补查？' });
+        if (visits === 2) {
+          await tool(t, 'write_file', { path: join(root, 'progress.md'), content: '已核对' });
+          return '已核对本周数据';
+        }
+      }
       return '[静默]';
     },
   };
   let app = workbench({ root, engine, clock: () => now });
   connect(app, 'timer');
+  app.saveBot({ id: 'kbot', name: 'KBot', mode: 'full-access' });
   const timer = await app.createDuty({
     chat: 'kbot',
     bot: 'kbot',
@@ -131,6 +232,8 @@ test('长期职责合并、静默、文件变化、建议去重、撤销与重�
   await app.tick();
   assert.equal(visits, 2);
   assert.equal(app.snapshot().suggestions.length, 1);
+  assert.equal(app.snapshot().messages.at(-1).body, '已核对本周数据');
+  assert.equal(app.snapshot().files[0].path, join(root, 'progress.md'));
   app.suggestion({ ...app.snapshot().suggestions[0], choice: '忽略' });
   await writeFile(file, 'v3 larger update');
   await app.tick();
@@ -164,7 +267,7 @@ test('auto 判断不确定时在同一工具入口询问，拒绝不改文件', 
   });
   const done = app.run({ chat: id, actor: id, text: '检查' });
   while (!app.snapshot(id).pending.length) await new Promise((r) => setTimeout(r, 5));
-  app.decide({ id: app.snapshot(id).pending[0].id, allow: false });
+  app.decide({ id: app.snapshot(id).pending[0].id, chat: id, allow: false });
   assert.match(await done, /拒绝/);
   await assert.rejects(stat(file));
   verdict = 'ALLOW';
@@ -235,7 +338,7 @@ test('同档案组合技能、MCP、文件、命令、记忆与定时，并拦�
       }),
     ]);
     assert.match(pending.label, /alternate.*lookup_note/);
-    app.decide({ id: pending.id, allow: false });
+    app.decide({ id: pending.id, chat: 'kbot', allow: false });
     await first;
     await assert.rejects(stat(receipt));
     app.saveBot({ id: 'kbot', name: 'KBot', role: '助理', mode: 'full-access' });
@@ -252,10 +355,17 @@ test('群按职责选择两位发言人，讨论不执行工具', async () => {
   const root = await profile();
   let members;
   const seen = [];
+  let routes = 0,
+    malformed = false;
   const engine = {
     listProviders: () => [],
     async runTurn(t) {
-      if (t.bot.role.startsWith('为当前群')) return JSON.stringify({ members, discussion: true });
+      if (t.bot.role.startsWith('为当前群')) {
+        routes++;
+        return malformed
+          ? '我不确定'
+          : '分析完毕。\n' + JSON.stringify({ members, discussion: true }) + '\n以上。';
+      }
       assert.equal(t.tools.length, 0);
       seen.push(t.bot.id);
       return t.bot.id === members[0] ? '先听反馈。' : '补充同事的观点。';
@@ -268,5 +378,11 @@ test('群按职责选择两位发言人，讨论不执行工具', async () => {
   await app.run({ chat, text: '分别说说，先别开工' });
   assert.deepEqual(seen, members);
   assert.equal(app.snapshot(chat).messages.length, 3);
+  malformed = true;
+  await app.run({ chat, text: '@协调员 先讨论' });
+  assert.equal(seen.at(-1), members[1]);
+  assert.equal(routes, 1);
+  await app.run({ chat, text: '大家怎么看' });
+  assert.match(app.snapshot(chat).messages.at(-1).body, /@/);
   app.close();
 });
