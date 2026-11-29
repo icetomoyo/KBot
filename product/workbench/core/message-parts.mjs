@@ -6,6 +6,11 @@ export function messageParts(store) {
     .exec(`CREATE TABLE IF NOT EXISTS message_parts(seq INTEGER PRIMARY KEY REFERENCES messages(seq) ON DELETE CASCADE, layout TEXT);
     CREATE TABLE IF NOT EXISTS message_images(seq INTEGER REFERENCES messages(seq) ON DELETE CASCADE, pos INTEGER, bytes BLOB, PRIMARY KEY(seq,pos));
     CREATE TABLE IF NOT EXISTS image_recipients(seq INTEGER REFERENCES messages(seq) ON DELETE CASCADE, bot TEXT, PRIMARY KEY(seq,bot));`);
+  store.atomic(() => {
+    if (!store.all('PRAGMA table_info(message_images)').some((c) => c.name === 'ref'))
+      store.db.exec('ALTER TABLE message_images ADD COLUMN ref TEXT');
+    store.db.exec("UPDATE message_images SET ref='img:' || lower(hex(randomblob(16))) WHERE ref IS NULL; CREATE UNIQUE INDEX IF NOT EXISTS image_ref ON message_images(ref)");
+  });
   function prepare(parts, skills) {
     if (!Array.isArray(parts) || parts.length > 180) throw Error('消息引用过多');
     let total = 0;
@@ -69,10 +74,27 @@ export function messageParts(store) {
         .all('SELECT bytes FROM message_images WHERE seq=? ORDER BY pos', seq)
         .map((r) => ({ type: 'image', bytes: r.bytes }));
     },
+    refs(seq, bot) {
+      return store.all('SELECT i.ref FROM message_images i JOIN image_recipients r ON r.seq=i.seq WHERE i.seq=? AND r.bot=? ORDER BY i.pos', seq, bot).map((r) => r.ref);
+    },
+    resolveRefs(chat, actor, refs, delegated) {
+      const invalid = () => Object.assign(Error('无效或未经交付的图片引用'), { code: 'E_IMAGE_REF' });
+      if (!Array.isArray(refs) || refs.length > 8 || new Set(refs).size !== refs.length) throw invalid();
+      let total = 0;
+      return refs.map((ref) => {
+        if (typeof ref !== 'string' || !/^img:[a-f0-9]{32}$/.test(ref) || (delegated && !delegated.includes(ref))) throw invalid();
+        const row = store.one(
+          'SELECT i.bytes FROM message_images i JOIN messages m ON m.seq=i.seq WHERE i.ref=? AND m.chat=? AND (? OR EXISTS(SELECT 1 FROM image_recipients r WHERE r.seq=i.seq AND r.bot=?))',
+          ref, chat, delegated ? 1 : 0, actor
+        );
+        if (!row || (total += row.bytes.length) > 12 * 1024 * 1024) throw invalid();
+        return { type: 'image', bytes: row.bytes };
+      });
+    },
     save(seq, { layout, images }) {
       store.run('INSERT INTO message_parts VALUES(?,?)', seq, JSON.stringify(layout));
       for (const { pos, bytes } of images)
-        store.run('INSERT INTO message_images VALUES(?,?,?)', seq, pos, bytes);
+        store.run("INSERT INTO message_images(seq,pos,bytes,ref) VALUES(?,?,?,'img:' || lower(hex(randomblob(16))))", seq, pos, bytes);
     },
     list(chat) {
       return store

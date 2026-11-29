@@ -250,7 +250,7 @@ test('abort and truncated output do not finalize or issue another request', { ti
   const baseUrl = await serve(t, (_req, res, body) => {
     requests++;
     const send = startSse(res, 'openai');
-    send(null, { content: '未完成' });
+    if (body.max_tokens !== 128) send(null, { content: '未完成' });
     if (body.model === 'cut-off') {
       send('length', {});
       res.end('data: [DONE]\n\n');
@@ -260,13 +260,17 @@ test('abort and truncated output do not finalize or issue another request', { ti
   await assert.rejects(runTurn({
     bot, connection: { ...connection, model: 'cut-off' }, messages: history, signal: AbortSignal.timeout(5000),
   }), /输出上限/);
+  const probe = await runTurn({
+    bot, connection: { ...connection, model: 'cut-off' }, messages: history, singleRequest: true, signal: AbortSignal.timeout(5000),
+  });
+  assert.match(probe, /已响应/);
   const abort = new AbortController();
   await assert.rejects(runTurn({
     bot, connection: { ...connection, model: 'cancel' }, messages: history,
     signal: AbortSignal.any([abort.signal, AbortSignal.timeout(5000)]),
     onEvent: () => abort.abort(),
   }), { name: 'AbortError' });
-  assert.equal(requests, 2);
+  assert.equal(requests, 3);
 });
 
 test('HTTP errors use SDK metadata for safe hints and never retry', { timeout: 10000 }, async (t) => {

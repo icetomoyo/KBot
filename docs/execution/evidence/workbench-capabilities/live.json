@@ -1,0 +1,98 @@
+{
+  "question": "请核对本条所附图片中方框内的三位数字，核实后回复我。",
+  "imageSha256": "43c93c5b6cc42bcb9f6ad3b13dae4969dda5ab23746ffdfa996d85a7e4cd9ee6",
+  "textModel": "deepseek-v4-pro",
+  "visionModel": "deepseek-flash",
+  "previousRequests": 4,
+  "seconds": 85.73840185546875,
+  "records": [
+    {
+      "round": 1,
+      "model": "deepseek-v4-pro",
+      "images": [],
+      "toolsInHistory": [],
+      "status": 200
+    },
+    {
+      "round": 1,
+      "model": "deepseek-v4-pro",
+      "images": [],
+      "toolsInHistory": [
+        "list_bots"
+      ],
+      "status": 200
+    },
+    {
+      "round": 1,
+      "model": "deepseek-flash",
+      "images": [
+        "43c93c5b6cc42bcb9f6ad3b13dae4969dda5ab23746ffdfa996d85a7e4cd9ee6"
+      ],
+      "toolsInHistory": [],
+      "status": 200
+    },
+    {
+      "round": 1,
+      "model": "deepseek-v4-pro",
+      "images": [],
+      "toolsInHistory": [
+        "list_bots",
+        "delegate_to_bot"
+      ],
+      "status": 200
+    },
+    {
+      "round": 2,
+      "model": "deepseek-v4-pro",
+      "images": [],
+      "toolsInHistory": [],
+      "status": 200
+    },
+    {
+      "round": 2,
+      "model": "deepseek-v4-pro",
+      "images": [],
+      "toolsInHistory": [
+        "list_bots"
+      ],
+      "status": 200
+    },
+    {
+      "round": 2,
+      "model": "deepseek-flash",
+      "images": [
+        "43c93c5b6cc42bcb9f6ad3b13dae4969dda5ab23746ffdfa996d85a7e4cd9ee6"
+      ],
+      "toolsInHistory": [],
+      "status": 200
+    },
+    {
+      "round": 2,
+      "model": "deepseek-v4-pro",
+      "images": [],
+      "toolsInHistory": [
+        "list_bots",
+        "delegate_to_bot"
+      ],
+      "status": 200
+    }
+  ],
+  "rounds": [
+    {
+      "round": 1,
+      "expected": "资料一组",
+      "delegated": [
+        "资料一组"
+      ],
+      "answer": "根据具备视觉能力的同事「资料一组」对原图的核实结果，方框内的三位数字是：**427**。\n\n如您需要，我可以请另一位同事（或让「资料一组」再次确认）做交叉复核，以确保无误。"
+    },
+    {
+      "round": 2,
+      "expected": "资料二组",
+      "delegated": [
+        "资料二组"
+      ],
+      "answer": "已核实完毕。\n\n图片中方框内的三位数字是：**427**。\n\n（本次由具备视觉能力的同事「资料二组」查看原图后核实得出。）"
+    }
+  ]
+}

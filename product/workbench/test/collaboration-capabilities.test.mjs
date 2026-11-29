@@ -1,0 +1,81 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { workbench } from '../core/workbench.mjs';
+
+const image = { kind: 'image', value: 'sample.png', thumb: 'data:image/jpeg;base64,/9j/2Q==',
+  data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6hhQAAAAASUVORK5CYII=' };
+const call = (turn, name, args = {}) => turn.tools.find((t) => t.name === name).execute(args);
+async function setup(t, runTurn) {
+  const root = await mkdtemp(join(tmpdir(), 'kbot-capabilities-'));
+  const engine = { listProviders: () => [], supportsImages: (c) => c.imageInput, runTurn };
+  const app = workbench({ root, engine });
+  t.after(() => app.close());
+  const add = (model, imageInput) => app.saveConnection({ name: model, model, protocol: 'openai',
+    baseUrl: 'http://localhost:19000', apiKey: 'fixture-secret-' + model, imageInput });
+  const text = add('plain', false), visual = add('multimodal', true);
+  return { app, text, visual };
+}
+
+test('普通同事发现可用模型，核准后创建，目录实时反映撤钥', async (t) => {
+  let phase = 'create';
+  const { app, visual } = await setup(t, async (turn) => {
+    const roster = JSON.parse(await call(turn, 'list_bots'));
+    const models = JSON.parse(await call(turn, 'list_model_connections'));
+    assert.doesNotMatch(JSON.stringify({ roster, models }), /fixture-secret|localhost|private-folder/);
+    const entry = models.find((c) => c.imageInput);
+    if (phase === 'revoked') {
+      assert.equal(entry, undefined);
+      assert.equal(roster.find((b) => b.name === '插画核对').configured, false);
+      return '请配置视觉模型';
+    }
+    assert.deepEqual(entry, { id: visual, provider: 'custom', model: 'multimodal', imageInput: true });
+    return call(turn, 'create_bot', { name: '插画核对', role: '核对插画', connection: entry.id, model: entry.model });
+  });
+  const owner = app.saveBot({ name: '接单同事', role: '资料在 C:\\private-folder', mode: 'ask-on-write' });
+  const run = app.run({ chat: owner, text: '找一位可以审图的同事' });
+  while (!app.snapshot(owner).pending.length) await Promise.race([delay(10), run.then(() => { throw Error('创建前缺少授权'); })]);
+  assert.equal(app.snapshot().bots.length, 2);
+  app.decide({ chat: owner, id: app.snapshot(owner).pending[0].id, allow: true });
+  const created = await run;
+  assert.equal(app.snapshot().bots.find((b) => b.id === created).connection, visual);
+  app.removeKey(visual);
+  phase = 'revoked';
+  assert.equal(await app.run({ chat: owner, text: '还有能看图的模型吗？' }), '请配置视觉模型');
+});
+
+test('无 @ 的混合群将实时名册交给模型，文本发言者不能向文本同事交付原图', async (t) => {
+  let visualBot, textBot, routing = 0;
+  const seen = [];
+  const { app, visual } = await setup(t, async (turn) => {
+    if (!turn.tools.length) {
+      routing++;
+      const { roster, hasImages } = JSON.parse(turn.messages[0].content);
+      assert.ok(hasImages);
+      assert.deepEqual(roster.map((b) => b.capabilities.imageInput), [false, false, true]);
+      return JSON.stringify({ members: ['kbot', visualBot], discussion: false });
+    }
+    seen.push(turn.bot.id);
+    if (turn.bot.id === 'kbot') {
+      const text = turn.messages.at(-1).content;
+      const [ref] = text.match(/img:[a-f0-9]{32}/);
+      await assert.rejects(call(turn, 'delegate_to_bot', { botId: textBot, goal: '读图', imageRefs: [ref] }), { code: 'E_BOT_VISION' });
+      return '我负责汇总';
+    }
+    assert.ok(turn.messages.some((m) => Array.isArray(m.content) && m.content.some((part) => part.type === 'image')));
+    return '我收到原图';
+  });
+  textBot = app.saveBot({ name: '文本', mode: 'ask-on-write' });
+  visualBot = app.saveBot({ name: '图文', mode: 'ask-on-write', connection: visual });
+  const chat = app.createGroup({ title: '讨论', members: ['kbot', textBot, visualBot] });
+  app.submit({ chat, parts: ['请讨论这一页', image] });
+  while (app.snapshot(chat).busyChats.length) await delay(5);
+  const state = app.snapshot(chat);
+  assert.equal(state.messages.at(-1).body, '我收到原图');
+  assert.deepEqual(seen, ['kbot', visualBot]);
+  assert.equal(routing, 1);
+  assert.deepEqual(state.delegations, []);
+});

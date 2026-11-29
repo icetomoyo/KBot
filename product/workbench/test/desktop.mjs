@@ -34,6 +34,9 @@ if (packagedExe) {
 delete desktopEnv.ELECTRON_RUN_AS_NODE;
 let dutyChecks = 0;
 let receivedImage;
+const swapQuestion = '请独立核对本条附件里的版本。';
+const swappedImages = [];
+const textModelImageCounts = [];
 let reviewReads = 0,
   reviewImages = 0,
   skillReads = 0,
@@ -60,6 +63,21 @@ const server = createServer(async (req, res) => {
     });
   let out;
   if (latest.content === 'OK?' && !body.tools?.length) out = { content: 'OK' };
+  else if (history.some((m) => JSON.stringify(m.content).includes('交换样图核验'))) {
+    const image = history.flatMap((m) => Array.isArray(m.content) ? m.content : []).find((x) => x.type === 'image_url');
+    swappedImages.push(image?.image_url?.url);
+    out = { content: image ? '图上是 v8' : '没有收到原图' };
+  } else if (history.some((m) => m.role === 'user' && String(m.content).includes(swapQuestion))) {
+    textModelImageCounts.push(history.flatMap((m) => Array.isArray(m.content) ? m.content : [])
+      .filter((block) => block.type === 'image_url').length);
+    const lastTool = history.at(-2)?.tool_calls?.[0]?.function?.name;
+    if (latest.role !== 'tool') out = tool('list_bots', {});
+    else if (lastTool === 'list_bots') {
+      const target = JSON.parse(latest.content).find((b) => b.configured && b.capabilities.imageInput);
+      const reference = history.findLast((m) => m.role === 'user' && String(m.content).includes(swapQuestion)).content.match(/img:[a-f0-9]{32}/)[0];
+      out = tool('delegate_to_bot', { botId: target.id, goal: '交换样图核验', imageRefs: [reference] });
+    } else out = { content: latest.content };
+  }
   else if (
     history.some(
       (m) =>
@@ -504,10 +522,16 @@ try {
     '未观察到写入决定'
   );
   await ev('document.querySelector("#decisions details").open=true');
+  await ev.screen(true);
+  assert.ok(await ev(`[...document.querySelectorAll('#decisions .decision-actions button')].every(b => {
+    const rect=b.getBoundingClientRect(), panel=document.querySelector('#decisions').getBoundingClientRect();
+    return rect.top >= panel.top && rect.bottom <= panel.bottom && rect.height > 0;
+  })`), '展开详情后确认按钮应可见');
   assert.ok(
     await ev('document.querySelector("#decisions pre").innerText.includes("图文专员 · 周五")')
   );
   await ev.capture('write-confirmation');
+  await ev.screen(false);
   assert.equal(await ev('document.querySelector("#activity").textContent'), '');
   await btn('#decisions button', '拒绝');
   await idle();
@@ -707,11 +731,7 @@ try {
       ),
     '发送前缺少视觉能力提示'
   );
-  await click('send');
-  await until(
-    () => ev('document.querySelector("#notice").textContent.includes("未配置图片输入")'),
-    '文本模型没有在发送前拦截'
-  );
+  assert.equal(await ev('document.querySelector("#send").disabled'), false);
   assert.equal(await ev('document.querySelectorAll("#input .ref-chip").length'), 3);
   await ev('document.querySelector("#speaker").value=""');
   await until(() => ev('!document.querySelector("#send").disabled'), '草稿未恢复发送');
@@ -913,9 +933,43 @@ try {
     () => ev('document.querySelector("#people").innerText.includes("发布专员")'),
     '恢复同事未生效'
   );
+  await click('primaryBot');
+  const textId = (await snapshot()).connections.find((c) => c.model === 'publisher').id;
+  const swapRecipients = [];
+  for (const visual of [ids.writer, ids.publisher]) {
+    const requestStart = requests.length;
+    const bots = (await snapshot()).bots;
+    for (const bot of bots) {
+      const input = { ...bot, connection: bot.id === visual ? writerId : textId, model: null };
+      await ev('window.kbot.call("saveBot",' + JSON.stringify(input) + ')');
+    }
+    await ev('window.kbot.call("clearChat","kbot")');
+    await ev(`(async () => {
+      const input = document.getElementById('input');
+      input.focus();
+      input.textContent = ${JSON.stringify(swapQuestion)};
+      const range = document.createRange(); range.selectNodeContents(input); range.collapse(false);
+      getSelection().removeAllRanges(); getSelection().addRange(range);
+      const transfer = new DataTransfer();
+      const bytes = Uint8Array.from(atob(${JSON.stringify(expectedImage.split(',')[1])}), c => c.charCodeAt(0));
+      transfer.items.add(new File([bytes], 'sample.png', {type:'image/png'}));
+      input.dispatchEvent(new ClipboardEvent('paste', {bubbles:true,cancelable:true,clipboardData:transfer}));
+    })()`);
+    await until(() => ev('!!document.querySelector("#input .ref-image") && !document.querySelector("#send").disabled'), '主 Bot 没有接收图片');
+    await click('send');
+    await until(async () => (await snapshot()).messages.at(-1)?.body === '图上是 v8', '主 Bot 没有回报图片内容');
+    const latest = await snapshot();
+    assert.equal(latest.messages.at(-1).author, 'kbot');
+    assert.deepEqual(latest.delegations.map((d) => d.helper), [visual]);
+    assert.deepEqual(requests.slice(requestStart), ['publisher', 'publisher', 'writer', 'publisher']);
+    swapRecipients.push(bots.find((b) => b.id === visual).name);
+  }
+  assert.deepEqual(swappedImages, [expectedImage, expectedImage]);
+  assert.deepEqual(textModelImageCounts, [0, 0, 0, 0, 0, 0]);
   console.log(
     JSON.stringify({
       desktop: true,
+      swapRecipients,
       root,
       minutes,
       release,

@@ -405,7 +405,7 @@ function render() {
     }
     const buttons = document.createElement('div');
     buttons.className = 'decision-actions';
-    el.append(info, buttons);
+    el.append(buttons, info);
     for (const allow of [false, true]) {
       const b = document.createElement('button');
       b.textContent = allow ? '允许一次' : '拒绝';

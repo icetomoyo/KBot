@@ -105,13 +105,14 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     auth.protect(apiKey);
     return { ...c, apiKey };
   }
-  function connection(b) {
+  function connection(b, optional = false) {
     const c = s.one(
       'SELECT * FROM connections WHERE id=COALESCE(?,(SELECT id FROM connections ' +
         defaultOrder +
         ' LIMIT 1))',
-      b.connection
+      b.connection ?? null
     );
+    if (!c && optional) return null;
     if (!c) throw Error('请先在「软件设置 → 模型连接」中添加连接，再在 Bot 资料中选择模型');
     return withCredential({
       ...c,
@@ -123,6 +124,29 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       credentialSource: credentialSource(c.id),
     });
   }
+  function publicBot(b) {
+    const c = connection(b, true);
+    const safe = publicText;
+    return { id: b.id, name: safe(b.name), role: safe(b.role), provider: c && safe(c.provider),
+      model: c && safe(c.model), configured: !!c?.apiKey?.trim(), permissionMode: b.mode,
+      capabilities: { imageInput: !!(c && engine.supportsImages?.(c)) } };
+  }
+  function publicText(value) {
+    return auth.redact(value)
+      .replace(/(?:[a-z]:[\\/]|\\\\|(?:^|\s)\/(?!\/))[^\r\n，。；]*/gi, '[本机路径]')
+      .replaceAll(root, '[本机目录]');
+  }
+  function availableModels() {
+    const providers = engine.listProviders();
+    return s.all('SELECT * FROM connections ORDER BY rowid').flatMap((c) => {
+      const current = connection({ connection: c.id });
+      if (!current.apiKey?.trim()) return [];
+      return choices(c, providers).models.map((model) => ({
+        id: c.id, provider: publicText(c.provider), model: publicText(model),
+        imageInput: !!engine.supportsImages?.({ ...current, model }),
+      }));
+    });
+  }
   const transcript = (id, actor, vision = false) => {
     const imageSeq = vision ? parts.latest(id, actor) : null;
     return s
@@ -130,15 +154,19 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
         'SELECT seq,author,body FROM (SELECT * FROM messages WHERE chat=? ORDER BY seq DESC LIMIT 80) ORDER BY seq',
         id
       )
-      .map((m) => ({
-        role: m.author === actor ? 'assistant' : 'user',
-        content:
-          m.seq === imageSeq
-            ? [{ type: 'text', text: m.body }, ...parts.blocks(m.seq)]
-            : m.author === actor || m.author === 'user'
-              ? m.body
-              : '[' + (bot(m.author)?.name ?? '同事') + '] ' + m.body,
-      }));
+      .map((m) => {
+        const refs = m.author === 'user' ? parts.refs(m.seq, actor) : [];
+        const body = refs.length ? m.body + '\n[工作台附件：原图已经保存在此会话，可按下列顺序将引用直接传入 delegate_to_bot.imageRefs。文件名是显示名称，请勿在磁盘中搜索。]\n' + refs.join(' ') : m.body;
+        return {
+          role: m.author === actor ? 'assistant' : 'user',
+          content:
+            m.seq === imageSeq
+              ? [{ type: 'text', text: body }, ...parts.blocks(m.seq)]
+              : m.author === actor || m.author === 'user'
+                ? body
+                : '[' + (bot(m.author)?.name ?? '同事') + '] ' + m.body,
+        };
+      });
   };
   function connectionDraft(v) {
     let useEnvironment = false;
@@ -393,17 +421,27 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       redact: protectedOutput.redact,
     });
     built.push(
-      mk('list_bots', 'internal', '列出可协助的具名同事及职责', {}, async () =>
+      mk('list_bots', 'internal', '查询同事当前职责、模型、就绪状态、权限和能力', {}, async () =>
         JSON.stringify(
-          s.all('SELECT id,name,role FROM bots WHERE id NOT IN (SELECT id FROM archived_bots)')
+          s.all('SELECT * FROM bots WHERE id NOT IN (SELECT id FROM archived_bots)').map(publicBot)
         )
       ),
+      mk('list_model_connections', 'internal', '查询工作台已配置凭据的连接、可选模型及能力，供创建同事时选用', {}, async () => JSON.stringify(availableModels())),
       mk(
         'create_bot',
         'write',
         '按用户需要创建一位有职责的同事',
-        { name: '姓名', role: '职责' },
-        async (a) => saveBot({ ...a, mode: 'ask-on-write' })
+        { name: '姓名', role: '职责', connection: '可用连接 ID', model: '该连接下的模型 ID' },
+        async ({ name, role, connection: selected, model }) => {
+          if (selected || model) {
+            const id = selected || connection({}, true)?.id;
+            if (!availableModels().some((c) => c.id === id && (!model || c.model === model)))
+              throw Object.assign(Error('连接或模型不可用'), { code: 'E_BOT_CONNECTION' });
+            selected = id;
+          }
+          return saveBot({ name, role, connection: selected, model, mode: 'ask-on-write' });
+        },
+        ['name', 'role']
       ),
       mk(
         'rename_bot',
@@ -455,12 +493,20 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
         'delegate_to_bot',
         'internal',
         '向同事求助并取得答复；如缺资料会直接返回问题。可并行委托不同同事。',
-        { botId: '同事 ID', goal: '子任务与必须遵守的限制', material: '只提供完成此事所需的材料' },
+        { botId: '同事 ID', goal: '子任务与必须遵守的限制', material: '只提供完成此事所需的材料',
+          imageRefs: { type: 'array', items: { type: 'string' }, description: '本会话交给你的原图引用，按需传给能看图的同事' } },
         async (a) => {
           const h = bot(a.botId);
           if (!h) throw Object.assign(Error('同事不存在'), { code: 'E_BOT_UNKNOWN' });
           if (ctx.chain.includes(h.id))
             throw Object.assign(Error('委托循环'), { code: 'E_DELEGATION_CYCLE' });
+          const target = publicBot(h);
+          if (!target.configured) throw Object.assign(Error('同事连接未就绪'), { code: 'E_BOT_CONNECTION' });
+          const refs = a.imageRefs === undefined ? [] : a.imageRefs;
+          const images = parts.resolveRefs(ctx.chat, b.id, refs, ctx.imageRefs);
+          if (images.length && !target.capabilities.imageInput)
+            throw Object.assign(Error('同事的模型不能接收原图'), { code: 'E_BOT_VISION' });
+          const task = '来自 ' + b.name + ' 的委托。缺资料时直接提出具体问题。\n' + a.goal + '\n' + (a.material || '');
           const id = randomUUID();
           s.run(
             'INSERT INTO delegations VALUES(?,?,?,?,?,?,?)',
@@ -475,16 +521,10 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
           ctx.links.delegations.add(id);
           activity(ctx, b, '正在请教 ' + h.name, 'delegating');
           try {
-            const reply = await execute({ ...ctx, chain: [...ctx.chain, h.id], nested: true }, h, [
+            const reply = await execute({ ...ctx, chain: [...ctx.chain, h.id], nested: true, imageRefs: refs }, h, [
               {
                 role: 'user',
-                content:
-                  '来自 ' +
-                  b.name +
-                  ' 的委托。缺资料时直接提出具体问题。\n' +
-                  a.goal +
-                  '\n' +
-                  (a.material || ''),
+                content: images.length ? [{ type: 'text', text: task + '\n本条附件引用：' + refs.join(' ') }, ...images] : task,
               },
             ]);
             s.run('UPDATE delegations SET status=?,summary=? WHERE id=?', '已回复', reply, id);
@@ -682,6 +722,8 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     }));
     const prompt = [
       b.role,
+      '当前模型：' + connection(b).model + '；图片输入：' + (engine.supportsImages?.(connection(b)) ? '支持' : '仅接收附件引用，图片理解需有视觉能力的同事协助') + '。',
+      '你可以自己工作，也可以按需要用 list_bots 查询同事当前职责、模型、可用状态和能力，再决定是否委托。只有收到原图才可自行判断图中内容；只有引用时可通过 delegate_to_bot 的 imageRefs 交给合适的同事。按用户指定的分享范围办。没有合适同事时，可用 list_model_connections 查模型，再提议或创建合适的同事；无可用模型时请用户配置。',
       '本机时间 ' + new Date(clock()).toString(),
       '你是 ' +
         b.name +
@@ -798,7 +840,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       let responders = [b],
         discussion = false;
       if (route) {
-        const roster = members.map((id) => ({ id, name: bot(id).name, role: bot(id).role }));
+        const roster = members.map((id) => publicBot(bot(id)));
         const addressed = mentionedMembers(address, roster);
         if (addressed.length) {
           responders = addressed.map(bot);
@@ -809,11 +851,11 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
             raw = await engine.runTurn({
               bot: {
                 ...b,
-                role: '为当前群选择适合发言的成员。只输出 JSON {"members":["成员ID"],"discussion":true}。普通讨论或先别开工用 true，明确委托做事用 false。通知可无人回应。按需要选一位或多位，避免重复。',
+                role: '为当前群选择适合发言的成员。只输出 JSON {"members":["成员ID"],"discussion":true}。普通讨论或先别开工用 true，明确委托做事用 false。通知可无人回应。根据任务和实时职责、就绪状态及能力选择，需直接看图时优先选择有图片输入能力的同事，其他人可参与文字讨论。',
               },
               connection: connection(b),
               messages: [
-                { role: 'user', content: JSON.stringify({ roster, messages: messages.slice(-6) }) },
+                { role: 'user', content: JSON.stringify({ roster, hasImages: !!prepared?.images.length, messages: messages.slice(-6) }) },
               ],
               tools: [],
               signal: controller.signal,
@@ -964,10 +1006,6 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     if (active.has(c.id)) throw Error('请等待当前工作或先停止');
     const address = prepared?.address ?? v.text;
     connection(initialResponder(c, members, v.actor, address));
-    if (prepared?.images.length) {
-      const issue = imageInputIssue({ chat: v.chat, actor: v.actor, address });
-      if (issue) throw Error(issue);
-    }
     void run({ ...v, prepared }).catch(() => {});
     return true;
   }
@@ -979,10 +1017,10 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       actor && members.includes(actor) ? [actor] : mentionedMembers(address, members.map(bot));
     const candidates = c.kind === 'direct' ? members : named.length ? named : members;
     for (const member of candidates)
-      if (!engine.supportsImages?.(connection(bot(member))))
+      if (!publicBot(bot(member)).capabilities.imageInput)
         return (
           bot(member).name +
-          ' 的当前模型未配置图片输入。请选择视觉模型、@ 支持图片的同事，或移除图片。'
+          ' 使用文本模型，可以照常发送，由同事协助看图或给出建议。'
         );
     return '';
   }

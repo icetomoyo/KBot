@@ -117,6 +117,9 @@ function toolFailure(error, name) {
   }
   switch (code) {
     case 'E_BOT_UNKNOWN': return '找不到指定同事。请用 list_bots 核对当前同事及 ID，或向用户确认人选。';
+    case 'E_IMAGE_REF': return '图片引用无效、已清除或不属于本次会话中交给你的附件。请使用消息所附的原始引用。';
+    case 'E_BOT_VISION': return '目标同事当前模型不支持图片输入。请用 list_bots 查找已配置且能接收图片的同事，或调整方案。';
+    case 'E_BOT_CONNECTION': return '所选连接或模型当前不可用。请用 list_bots 或 list_model_connections 核对最新配置。';
     case 'E_DELEGATION_CYCLE': return '这次委托会回到自己或已在同一委托链中的同事。请选链外同事，或由当前同事继续处理。';
     case 'E_PRIVATE_PATH': return '该路径属于工作台私有设置。请选择用户提供的资料或工作文件。';
     case 'E_WORKSPACE_PATH': return '相对路径只能访问当前工作目录。请核对相对路径，或请用户明确指定外部文件。';
@@ -219,6 +222,8 @@ async function runSdk({ bot, connection, messages, tools = [], signal, onEvent, 
 
       if (singleRequest && stream.toolBlocks.length) throw new Error('连接测试收到意外的工具调用');
       const stop = classifyStopReason(stream.stopReason);
+      if (singleRequest && stop === 'truncated')
+        return { text: '服务已响应，连接探测达到输出上限', toolCalls: [], stopReason: 'end_turn' };
       if (stop === 'truncated') throw new Error('模型回复达到输出上限');
       if (stop === 'refused') throw new Error('模型拒绝回复');
       if (stop !== 'end' && stop !== 'tool') throw new Error('模型回复未正常结束');
