@@ -1,18 +1,8 @@
-# Fixed delivery bytes must survive checkout under Windows autocrlf.
-product/** text eol=lf
-product/rsih-runtime-0.5.1.tgz -text
-product/app/upstream/** -text whitespace=cr-at-eol
-product/app/core-lock.json -text whitespace=cr-at-eol
-product/app/pnpm-lock.yaml -text whitespace=cr-at-eol
-product/app/pnpm-workspace.yaml -text whitespace=cr-at-eol
-product/opt-in/** -text whitespace=cr-at-eol
-product/upstream-*.json -text whitespace=cr-at-eol
-product/app/ui/vendor/grok.css -text
-product/app/ui/vendor/*.woff2 -text
-product/desktop/assets/*.png -text
-# Preserve original string-literal trailing spaces in adopted sources and bundle.
-product/app/ui/bot-avatar/vendor/** -text whitespace=cr-at-eol,-blank-at-eol
-product/app/ui/bot-avatar/botui/** -text whitespace=cr-at-eol,-blank-at-eol
+# Preserve consistent line endings and binary assets across Windows/macOS/Linux.
+product/workbench/** text eol=lf
+product/workbench/desktop/bot-avatar/botui/** -text whitespace=cr-at-eol,-blank-at-eol
 docs/execution/evidence/** -text whitespace=cr-at-eol
-
-docs/history/rsih-838/product/** -text
+*.png -text
+*.jpg -text
+*.jpeg -text
+*.webp -text

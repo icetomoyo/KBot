@@ -2,7 +2,7 @@
 
 ## 源码与数据
 
-新实现放在 `product/workbench/`，内部以 `core/`、`engines/kodax/`、`desktop/` 分开产品逻辑、SDK 接入和桌面。可提取纯 UI、BotUI、窗口和托盘代码。构建及依赖检查应能单独运行该目录，不能导入旧 `product/app/src` 或加载旧专用视图。Windows 默认新数据根建议为 `%LOCALAPPDATA%/KBot/workbench/`，其中保存新 SQLite 数据库与 `bots/<botId>/workspace/`。测试可覆盖为隔离目录。启动只打开新根，不查找、修改或迁移旧档案。
+工作台实现位于 `product/workbench/`，内部以 `core/`、`engines/kodax/`、`desktop/` 分开产品逻辑、SDK 接入和桌面。构建及依赖检查独立运行。Windows 默认数据根为 `%LOCALAPPDATA%/KBot/workbench/`，其中保存 SQLite 数据库、`auth.json` 与 `bots/<botId>/workspace/`。测试可通过 `KBOT_WORKBENCH_HOME` 覆盖为隔离目录。
 
 最小持久化关系如下，按首个使用场景落表即可。
 

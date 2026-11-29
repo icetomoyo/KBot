@@ -1,15 +1,9 @@
-# Local dependencies and isolated product/test state
+# Dependencies and build outputs
 **/node_modules/
-product/.data/
-product/.checks/
-product/.reference/
 product/workbench/dist/
 product/workbench/desktop/vendor/
 
-# Local runtimes, archives, and temporary reverse-engineering/reference workspaces
-tools/downloads/
-tools/node-*/
-grokbot-replica/
+# Local binaries and archives
 *.exe
 *.zip
 *.tgz

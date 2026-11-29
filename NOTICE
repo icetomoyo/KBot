@@ -12,12 +12,4 @@ The following components are not covered by KAI-FCL and keep their own terms:
 - Bot avatars by BotUI. Copyright (c) 2026 Wei Zhang (icetomoyo) / KodaX-AI.
   https://github.com/icetomoyo/BotUI
   The packaged BotUI modules retain the LICENSE and NOTICE distributed in
-  product/workbench/desktop/bot-avatar/botui/ (and product/app/ui/bot-avatar/botui/).
-
-- Files adopted from RSIHarness under product/app/upstream/: RSIHarness,
-  Copyright 2026 icetomoyo and The RSIHarness Authors, licensed under the
-  Apache License, Version 2.0.
-
-- product/opt-in/memory-artifact-collaboration/: an RSIHarness memory-artifact
-  kit, licensed under the Apache License, Version 2.0 (see the LICENSE file in
-  that folder, whose hash is pinned by kit-manifest.json).
+  product/workbench/desktop/bot-avatar/botui/.

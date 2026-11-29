@@ -122,21 +122,6 @@ Local profile data is stored at `%LOCALAPPDATA%\KBot\workbench` (`workbench.sqli
 - **Implementation & Verification**: [Development Plan](docs/DEVELOPMENT_PLAN.md) · [Workbench Release Guide](product/workbench/README.md)
 - **Live Verification Evidence**: [Capability-Aware Image Delegation](docs/execution/evidence/workbench-capabilities/README.md) · [Autonomous Vision Colleague Creation](docs/execution/evidence/workbench-create-vision/README.md)
 
-<details>
-<summary><b>Historical Baseline &amp; Legacy Verification Entry</b></summary>
-
-The previous prototype baseline (`product/app`, `product/desktop`, `product/preview`) is preserved in the repository for reference and reproducibility (see [ADR 0016](docs/adr/0016-clean-core.md) and [KodaX migration notes](docs/execution/kodax-migration.md)). The RSIH edition has moved to its standalone repository (`RSIBot`).
-
-```powershell
-pnpm --dir product/app install --frozen-lockfile
-pnpm --dir product/app run verify
-$env:KBOT_HOME = Join-Path $env:LOCALAPPDATA 'KBot-KodaX/dev-profile'
-$env:KBOT_MODE = 'deterministic'
-pnpm --dir product/app run dev
-```
-
-</details>
-
 ---
 
 ## License & Third-Party Notices
@@ -146,4 +131,4 @@ KBot is **source-available**, not open-source software. This repository is licen
 - **Free** for individual personal learning and non-commercial use.
 - **Commercial or organizational use** (companies, schools, institutions, etc.) requires written authorization from KodaX-AI. Please refer to [LICENSE](LICENSE) for full terms.
 - Copies previously distributed under the Apache-2.0 license text remain governed by Apache-2.0 for those copies.
-- Third-party and separately licensed components are listed in [NOTICE](NOTICE), including [**BotUI**](https://github.com/icetomoyo/BotUI) avatars (KodaX-AI BotUI License 1.0) and legacy RSIHarness modules (Apache-2.0).
+- Separately licensed components are listed in [NOTICE](NOTICE), including [**BotUI**](https://github.com/icetomoyo/BotUI) avatars (KodaX-AI BotUI License 1.0).

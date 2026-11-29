@@ -122,21 +122,6 @@ npm start
 - **实施与发布说明**：[开发与验收计划](docs/DEVELOPMENT_PLAN.md) · [工作台构建与使用指南](product/workbench/README.md)
 - **真实模型验收记录**：[团队能力感知与图片委托](docs/execution/evidence/workbench-capabilities/README.md) · [主 Bot 自主拉起视觉专员](docs/execution/evidence/workbench-create-vision/README.md)
 
-<details>
-<summary><b>历史验证基线与旧版入口</b></summary>
-
-早期原型实现（`product/app`、`product/desktop`、`product/preview`）保留在仓库中作为历史基线与复现参照（见 [ADR 0016](docs/adr/0016-clean-core.md) 及 [底座切换验收](docs/execution/kodax-migration.md)）。RSIH 版本已独立迁移至 `RSIBot` 仓库。
-
-```powershell
-pnpm --dir product/app install --frozen-lockfile
-pnpm --dir product/app run verify
-$env:KBOT_HOME = Join-Path $env:LOCALAPPDATA 'KBot-KodaX/dev-profile'
-$env:KBOT_MODE = 'deterministic'
-pnpm --dir product/app run dev
-```
-
-</details>
-
 ---
 
 ## 许可与第三方声明
@@ -146,4 +131,4 @@ pnpm --dir product/app run dev
 - **个人学习、个人非商业使用免费**。
 - **公司、学校、机构等商业或组织内使用**，需要获得 KodaX-AI 的书面授权。详细条款以 [LICENSE](LICENSE) 原文为准。
 - 此前随 Apache-2.0 许可文本分发的副本，仍按 Apache-2.0 使用。
-- 第三方与单独授权组件见 [NOTICE](NOTICE)：包括 [**BotUI**](https://github.com/icetomoyo/BotUI) 头像组件（KodaX-AI BotUI License 1.0）及历史归档中的 RSIHarness 模块（Apache-2.0）。
+- 单独授权组件见 [NOTICE](NOTICE)，包括 [**BotUI**](https://github.com/icetomoyo/BotUI) 头像组件（KodaX-AI BotUI License 1.0）。

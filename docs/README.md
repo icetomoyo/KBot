@@ -1,7 +1,10 @@
-# KBot 当前设计
+# KBot 设计入口
 
-当前产品目标为统一的本机数字同事工作台。精简内核和首个可运行版本按以下文档实施。
+KBot 是长期运行在用户本机 PC 上的个人数字同事工作台。精简内核、桌面交互与发布验收均按以下文档实施：
 
-[产品需求](PRD.md) · [高层设计](HLD.md) · [详细设计](DD.md) · [架构决定 0016](adr/0016-clean-core.md) · [实施与验收](DEVELOPMENT_PLAN.md)
-
-旧 KodaX 桌面基线为 `55cc15ec`，可用 `git show 55cc15ec:docs/PRD.md` 查阅当时的设计。目录 `dd/` 的 01–04 和 `execution/` 保留旧版契约与实测记录。更早的 RSIH 设计见 [历史索引](history/rsih-838/README.md)。
+- [产品需求（PRD）](PRD.md)
+- [高层设计（HLD）](HLD.md)
+- [详细设计（DD）](DD.md)
+- [架构决定（ADR）](adr/README.md)
+- [实施与验收计划](DEVELOPMENT_PLAN.md)
+- [桌面工作台构建与使用指南](../product/workbench/README.md)
