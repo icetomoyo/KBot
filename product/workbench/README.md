@@ -26,6 +26,12 @@ npm run release
 
 首次打开点「添加模型连接」，或在左下角打开「软件设置 → 模型连接」。找到 DeepSeek、Zhipu Coding Plan 等供应商卡片，点「添加密钥」，在卡片内输入并保存 API Key。卡片支持更新、测试和移除密钥。如已在启动环境设置了对应环境变量，可显式选用该来源。地址、协议、默认模型和可选模型来自当前 KodaX SDK。自己的代理或其他兼容端点使用「添加自定义供应商」。
 
-在右侧「Bot 资料与设置」选择供应商和模型，保存后应用于这位 Bot 的所有私聊、群聊和长期职责。输入框下方显示发言 Bot 的模型，点击会打开其资料栏。未单独指定的 Bot 跟随软件设置中的默认连接。群聊使用发言成员自己的模型。
+在右侧「Bot 资料与设置」选择供应商和模型，保存后应用于这位 Bot 的所有私聊、群聊和长期职责。输入框下方的「Bot 模型 · 模型名」打开这位 Bot 的资料栏。未单独指定的 Bot 跟随软件设置中的默认连接。群聊自动选择发言人时，实际发言的成员使用自己的模型。
+
+私聊时可以把工作交给任意一位同事。输入框上方会显示接单同事正在做什么、正在请教谁。需要补充资料时，在同一私聊继续回复。交付文件挂在对应回复下，点击 Markdown 或文本文件可直接阅读磁盘正文。「查看协作过程」可展开同事的反馈。
+
+需要另一位同事复核时，打开双方所在的群，输入「@同事名 请复核这份文件」，点「引用本机文件」选取交付文件，再发送。也可以将文件拖入输入框。选择文件只把路径插入草稿，发送后 Bot 可以按其工具权限读取，读取内容可能随请求发给这位 Bot 使用的模型服务。
+
+0.1.3 的 Windows 便携包在同一测试档案验证了这条路径。发布专员收到 v8 补件，生成 Markdown，图文专员从群里读取同一文件并回复 v8。验收使用 KodaX Runner 和本机回环模型。可查看[窄窗资料编辑](../../docs/assets/kbot-design/space-workbench/0.1.3/narrow-profile.png)、[实时协作](../../docs/assets/kbot-design/space-workbench/0.1.3/active-delegation.png)、[写入确认](../../docs/assets/kbot-design/space-workbench/0.1.3/write-confirmation.png)、[补件与交付](../../docs/assets/kbot-design/space-workbench/0.1.3/conversation.png)、[打开文件](../../docs/assets/kbot-design/space-workbench/0.1.3/opened-delivery.png)、[群内复核](../../docs/assets/kbot-design/space-workbench/0.1.3/group-review.png)及[实际交付文件](../../docs/assets/kbot-design/space-workbench/0.1.3/release.md)。
 
 新档案默认在 `%LOCALAPPDATA%\KBot\workbench`。需要独立验证时，在启动前将 `KBOT_WORKBENCH_HOME` 指向测试目录。

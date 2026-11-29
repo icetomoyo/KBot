@@ -47,7 +47,7 @@
           aria-label="消息"
         ></textarea>
         <div class="bar">
-          <button id="attach" title="插入本机文件路径">＋ 文件</button>
+          <button id="attach" title="选择本机文件，将路径插入消息。发送后 Bot 可按权限读取。">引用本机文件</button>
           <button id="modelChip" title="设置此 Bot 的模型"></button>
           <select id="speaker" aria-label="接单同事"></select>
           <button id="stop" hidden>停止</button
@@ -60,7 +60,7 @@
       <header>
         <b id="panelTitle"></b><button id="dismiss" aria-label="关闭资料栏">×</button>
       </header>
-      <div id="panel"></div>
+      <div id="panel"></div><footer id="profileActions" hidden><button type="button" id="discardProfile">放弃修改</button><button type="submit" form="botForm" id="saveProfile" class="primary" disabled>保存更改</button></footer>
     </aside>
     <nav id="settingsNav" hidden aria-label="软件设置">
       <button id="returnChat">←　返回工作台</button>
@@ -83,6 +83,8 @@
         <div id="settingsBody"></div>
       </div>
     </main>
+    <dialog id="delivery"><header><strong id="deliveryName"></strong><button id="closeDelivery" aria-label="关闭文件">×</button></header>
+      <article id="deliveryBody" class="message-body"></article><footer><button id="openOriginal">用系统应用打开</button></footer></dialog>
     <dialog id="modal">
       <form id="form">
         <header>

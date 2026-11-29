@@ -272,6 +272,15 @@ main > header #head {
   border-left: 2px solid #abc197;
   padding-left: 12px;
 }
+.stream:empty {
+  display: none;
+}
+.stream:not(:empty)::before {
+  content: attr(data-author);
+  display: block;
+  font-size: 12px;
+  color: #526343;
+}
 #composer {
   margin: 8px auto 20px;
   width: 90%;
@@ -1047,4 +1056,136 @@ label textarea {
   .provider-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+aside:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+aside > header {
+  flex: none;
+}
+#panel {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+#profileActions {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 16px;
+  background: #f8f8f3;
+  border-top: 1px solid #deddd5;
+}
+.text-link {
+  color: #536c4a;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+#activity:not(:empty) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  color: #536448;
+}
+#activity:not(:empty)::before,
+.chat-busy::after {
+  content: '';
+  width: 12px;
+  height: 12px;
+  flex: none;
+  border-radius: 50%;
+  background: conic-gradient(from 25deg, transparent, #b98b42 80%, transparent);
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), black calc(100% - 1.5px));
+  animation: busy-turn 0.92s linear infinite;
+}
+.chat-busy::after {
+  margin-left: auto;
+  width: 10px;
+  height: 10px;
+}
+#activity[data-phase='streaming']::before {
+  background: #709369;
+  width: 6px;
+  height: 6px;
+  mask: none;
+  animation: none;
+}
+@keyframes busy-turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #activity:not(:empty)::before,
+  .chat-busy::after {
+    animation: none;
+  }
+}
+#decisions .card > strong {
+  display: block;
+}
+#decisions details,
+#dutySummary {
+  margin: 7px 0;
+  color: #52604c;
+  font-size: 13px;
+}
+#decisions summary,
+.worklog summary,
+.older-files summary {
+  cursor: pointer;
+}
+#decisions pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 130px;
+  overflow: auto;
+  background: #fcfcf8;
+  padding: 8px;
+}
+.decision-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.decision-actions button {
+  margin: 0;
+}
+.decision-actions button:last-child {
+  background: #e7ecdf;
+}
+#delivery {
+  width: min(740px, 92vw);
+}
+#delivery header {
+  position: sticky;
+  top: 0;
+  background: white;
+}
+#deliveryBody {
+  padding: 10px 2px 20px;
+  white-space: pre-wrap;
+}
+#deliveryBody h1 {
+  font-size: 23px;
+}
+#delivery footer {
+  margin: 0;
+}
+.message .worklog,
+.message .file {
+  margin-left: 36px;
+}
+.worklog > div {
+  white-space: normal;
+}
+.older-files {
+  font-size: 13px;
+  color: #656c5d;
 }

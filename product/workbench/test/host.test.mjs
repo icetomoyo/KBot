@@ -176,6 +176,16 @@ test('同事求助、返回补件问题、下一条消息继续、写入权限�
   const reopened = workbench({ root, engine });
   assert.equal(reopened.snapshot(owner).messages.length, 4);
   assert.equal(reopened.snapshot(owner).files[0].path, dest);
+  const snapshot = reopened.snapshot(owner);
+  assert.equal(
+    snapshot.replyLinks.find((l) => l.kind === 'files' && l.ref === dest)?.seq,
+    snapshot.messages.at(-1).seq
+  );
+  assert.deepEqual(await reopened.previewDelivery({ chat: owner, path: dest }), {
+    text: '已核对 v7',
+    more: false,
+  });
+  await assert.rejects(reopened.previewDelivery({ chat: helper, path: dest }), /当前会话/);
   reopened.close();
 });
 

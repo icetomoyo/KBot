@@ -33,7 +33,11 @@ if (packagedExe) {
 } else desktopEnv.KBOT_WORKBENCH_NODE = process.execPath;
 delete desktopEnv.ELECTRON_RUN_AS_NODE;
 let dutyChecks = 0;
-let helperState = 'missing';
+let reviewReads = 0,
+  finishFirstConsult;
+const firstConsult = new Promise((resolve) => {
+  finishFirstConsult = resolve;
+});
 const server = createServer(async (req, res) => {
   const chunks = [];
   for await (const c of req) chunks.push(c);
@@ -68,13 +72,30 @@ const server = createServer(async (req, res) => {
     ) {
       out = tool('suggest', { topic: 'missing-owner', body: '记录缺负责人，需要补查负责人吗？' });
     } else out = { content: '[静默]' };
+  } else if (
+    body.model === 'writer' &&
+    history.some((m) => m.role === 'user' && String(m.content).includes('@图文专员 请复核发布说明'))
+  ) {
+    if (latest.role !== 'tool')
+      out = tool('read_file', { path: String(latest.content).split('\n').at(-1).trim() });
+    else {
+      reviewReads++;
+      const version = String(latest.content).match(/明细显示 (v\d+)/)?.[1];
+      out = {
+        content: version
+          ? '已复核发布说明，文件正文中的版本是 ' + version + '。'
+          : '缺少版本依据。',
+      };
+    }
   } else if (body.model === 'writer') {
-    if (
-      history[0]?.content?.includes('发布专员') ||
-      history.some((m) => m.role === 'user' && String(m.content).includes('来自 发布专员'))
-    )
-      out = { content: helperState === 'missing' ? '需要补充发布版本。' : '明细显示 v8。' };
-    else if (latest.role !== 'tool') out = tool('read_file', { path: notes });
+    const delegated = history.find(
+      (m) => m.role === 'user' && String(m.content).includes('来自 发布专员')
+    );
+    if (delegated) {
+      await firstConsult;
+      const version = String(delegated.content).match(/明细 (v\d+)/)?.[1];
+      out = { content: version ? '明细显示 ' + version + '。' : '需要补充发布版本。' };
+    } else if (latest.role !== 'tool') out = tool('read_file', { path: notes });
     else if (history.at(-2)?.tool_calls?.[0]?.function?.name === 'read_file')
       out = tool('write_file', { path: minutes, content: '# 行动项\n图文专员 · 周五' });
     else
@@ -82,18 +103,25 @@ const server = createServer(async (req, res) => {
         content: String(latest.content).includes('拒绝') ? '已保留原文件。' : '已交付行动项。',
       };
   } else {
+    const version = history
+      .filter((m) => m.role === 'user')
+      .map((m) => String(m.content))
+      .join(' ')
+      .match(/补充明细，版本 (v\d+)/)?.[1];
     if (latest.role !== 'tool')
       out = tool('delegate_to_bot', {
         botId: ids.writer,
         goal: '请核对发布版本',
-        material: helperState === 'missing' ? '' : '明细 v8',
+        material: version ? '明细 ' + version : '',
       });
     else if (history.at(-2)?.tool_calls?.[0]?.function?.name === 'delegate_to_bot')
-      out =
-        helperState === 'missing'
-          ? { content: '需要补充发布版本。' }
-          : tool('write_file', { path: release, content: '# 发布说明\n' + latest.content });
-    else out = { content: '# 发布说明已交付。\n\n    release.md' };
+      out = String(latest.content).includes('需要补充')
+        ? { content: '需要补充发布版本。' }
+        : tool('write_file', { path: release, content: '# 发布说明\n' + latest.content });
+    else
+      out = {
+        content: '# 发布说明已交付。\n已根据补件确认版本为 ' + version + '。\n\n    release.md',
+      };
   }
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   const chunk = (delta, finish_reason) =>
@@ -159,7 +187,16 @@ async function open() {
     const id = ++sequence;
     const p = new Promise((resolve) => waiters.set(id, resolve));
     socket.send(JSON.stringify({ id, method, params }));
-    const r = await p;
+    let timer;
+    const r = await Promise.race([
+      p,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Error('桌面操作超时 ' + method)), 12000);
+      }),
+    ]).finally(() => {
+      clearTimeout(timer);
+      waiters.delete(id);
+    });
     if (r.error) throw Error(r.error.message);
     return r;
   };
@@ -175,7 +212,20 @@ async function open() {
       );
     return r.result?.result.value;
   };
-  evaluate.typeText = (text) => command('Input.insertText', {text});
+  evaluate.screen = async (narrow) => {
+    await command('Emulation.setDeviceMetricsOverride', {
+      width: narrow ? 726 : 1280,
+      height: narrow ? 623 : 820,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await until(async () => (await evaluate('innerWidth<=960')) === narrow, '窗口未切换宽度');
+  };
+  evaluate.reduced = (value) =>
+    command('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value }],
+    });
+  evaluate.typeText = (text) => command('Input.insertText', { text });
   evaluate.escape = async () => {
     for (const type of ['keyDown', 'keyUp'])
       await command('Input.dispatchKeyEvent', {
@@ -245,7 +295,7 @@ try {
         JSON.stringify(values) +
         ').forEach(([k,v])=>document.querySelector("#form").elements.namedItem(k).value=v); document.querySelector("#save").click()'
     );
-    await until(() => ev('!document.querySelector("dialog").open'), '表单保存失败');
+    await until(() => ev('!document.querySelector("#modal").open'), '表单保存失败');
   };
   await ev.capture('first-run');
   assert.equal(
@@ -274,7 +324,9 @@ try {
       '!document.querySelector("#connectionForm [name=baseUrl]") && document.querySelector("#connectionForm select[name=model]").length>=2'
     )
   );
-  assert.ok(await ev('document.activeElement.matches("article[data-provider=deepseek] input[name=apiKey]")'));
+  assert.ok(
+    await ev('document.activeElement.matches("article[data-provider=deepseek] input[name=apiKey]")')
+  );
   await ev.typeText('test-only-not-a-real-key');
   await click('saveConnection');
   await until(() => ev('document.querySelector("#software").hidden'), '未从内置配置回到原私聊');
@@ -290,7 +342,10 @@ try {
   await ev('document.querySelector("#botForm").requestSubmit()');
   await until(
     () =>
-      ev('document.querySelector("#modelChip").textContent===' + JSON.stringify(preset.models[1])),
+      ev(
+        'document.querySelector("#modelChip").textContent===' +
+          JSON.stringify('Bot 模型 · ' + preset.models[1])
+      ),
     '未应用内置模型'
   );
   assert.equal((await snapshot()).connections.length, 1);
@@ -334,7 +389,7 @@ try {
   await until(
     () =>
       ev(
-        'document.querySelector("#software").hidden && document.querySelector("#modelChip").textContent==="writer"'
+        'document.querySelector("#software").hidden && document.querySelector("#modelChip").textContent==="Bot 模型 · writer"'
       ),
     '首次设置没有返回原私聊'
   );
@@ -405,6 +460,12 @@ try {
     () => ev('document.querySelector("#decisions").innerText.includes("允许一次")'),
     '未观察到写入决定'
   );
+  await ev('document.querySelector("#decisions details").open=true');
+  assert.ok(
+    await ev('document.querySelector("#decisions pre").innerText.includes("图文专员 · 周五")')
+  );
+  await ev.capture('write-confirmation');
+  assert.equal(await ev('document.querySelector("#activity").textContent'), '');
   await btn('#decisions button', '拒绝');
   await idle();
   await assert.rejects(stat(minutes));
@@ -420,12 +481,72 @@ try {
   );
   assert.match(await readFile(minutes, 'utf8'), /图文专员 · 周五/);
   ids.publisher = await addBot('发布专员', 'publisher', 'full-access');
+  await ev.screen(true);
+  await click('profile');
+  await ev('const role=document.querySelector("#botForm [name=role]");role.focus();role.select()');
+  await ev.typeText('委托同事核对补件，向用户交付发布说明。');
+  await until(
+    () =>
+      ev(
+        'document.querySelector("#workspace").inert && document.querySelector("#saveProfile").getBoundingClientRect().bottom<=innerHeight+1'
+      ),
+    '窄窗资料面板未就绪'
+  ).catch(async (error) => {
+    throw Error(
+      error.message +
+        JSON.stringify(
+          await ev(
+            '[innerWidth,innerHeight,document.querySelector("#workspace").inert,document.querySelector("#saveProfile").getBoundingClientRect().bottom]'
+          )
+        )
+    );
+  });
+  await ev.capture('narrow-profile');
+  await ev.escape();
+  await click('profile');
+  assert.ok(
+    await ev('document.querySelector("#botForm [name=role]").value.includes("向用户交付")')
+  );
+  await click('saveProfile');
+  await until(
+    async () =>
+      (await snapshot()).bots.find((b) => b.id === ids.publisher).role.includes('向用户交付'),
+    '专员资料未保存'
+  );
+  await click('dismiss');
+  await ev.screen(false);
   await send('请同事核对版本并起草说明');
+  try {
+    await until(
+      () =>
+        ev(
+          'document.querySelector("#activity").textContent.includes("发布专员 · 正在请教 图文专员")'
+        ),
+      '接单人缺少协作进展'
+    );
+    assert.match(
+      await ev('getComputedStyle(document.querySelector("#activity"),"::before").animationName'),
+      /busy-turn|none/
+    );
+    await ev.reduced('reduce');
+    assert.equal(
+      await ev('getComputedStyle(document.querySelector("#activity"),"::before").animationName'),
+      'none'
+    );
+    await ev.reduced('no-preference');
+    assert.equal(
+      await ev('getComputedStyle(document.querySelector("#activity"),"::before").animationName'),
+      'busy-turn'
+    );
+    await ev.capture('active-delegation');
+  } finally {
+    finishFirstConsult();
+  }
   await until(
     () => ev('document.querySelector("#thread").innerText.includes("需要补充发布版本")'),
     '原私聊没有收到补件问题'
   );
-  helperState = 'ready';
+  await idle();
   await send('补充明细，版本 v8');
   await until(
     () => ev('document.querySelector("#thread").innerText.includes("release.md")'),
@@ -439,11 +560,80 @@ try {
       ),
     '最终 Markdown 未渲染'
   );
+  const privateState = await ev(
+    'window.kbot.call("snapshot",' + JSON.stringify(ids.publisher) + ')'
+  );
+  const reply = privateState.messages.at(-1);
+  assert.equal(reply.author, ids.publisher);
+  assert.ok(privateState.replyLinks.some((x) => x.seq === reply.seq && x.ref === release));
+  assert.ok(!privateState.messages.some((x) => x.author === ids.writer));
   await ev.capture('conversation');
+  await btn('#thread .message .file', 'release.md');
+  await until(
+    () =>
+      ev(
+        'document.querySelector("#delivery").open && document.querySelector("#deliveryBody").textContent.includes("明细显示 v8")'
+      ),
+    '未打开真实交付文件'
+  );
+  await ev.capture('opened-delivery');
+  await click('closeDelivery');
   await click('profile');
   await ev.capture('bot-settings');
   await ev.escape();
   assert.equal(await ev('document.querySelector("aside").hidden'), true);
+  await click('addGroup');
+  await ev('document.querySelectorAll("[name=member]").forEach(x=>x.checked=true)');
+  await save({ title: '协作群' });
+  await until(
+    () => ev('document.querySelector("#head").innerText.includes("协作群")'),
+    '委托群未打开'
+  );
+  const groupStart = requests.length;
+  await ev('document.querySelector("#input").focus()');
+  await ev.typeText('@图文专员 请复核发布说明中的版本');
+  if (process.platform === 'win32') {
+    await click('attach');
+    const pickerScript = fileURLToPath(new URL('./pick-file.ps1', import.meta.url));
+    await promisify(execFile)(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        pickerScript,
+        String(child.pid),
+        release,
+      ],
+      { windowsHide: true, timeout: 15000 }
+    );
+  } else await ev.dropFiles([release]);
+  await until(
+    () => ev('document.querySelector("#input").value.endsWith(' + JSON.stringify(release) + ')'),
+    '所选交付文件的路径未插入'
+  ).catch(async (error) => {
+    throw Error(
+      error.message +
+        ' ' +
+        (await ev(
+          'JSON.stringify([document.querySelector("#input").value,document.querySelector("#notice").innerText])'
+        ))
+    );
+  });
+  assert.equal(requests.length, groupStart);
+  await click('send');
+  await until(
+    () => ev('document.querySelector("#thread").innerText.includes("文件正文中的版本是 v8")'),
+    '原群没有收到具名复核'
+  );
+  const groupId = (await snapshot()).chats.find((c) => c.title === '协作群').id;
+  const groupState = await ev('window.kbot.call("snapshot",' + JSON.stringify(groupId) + ')');
+  assert.equal(groupState.messages.at(-1).author, ids.writer);
+  assert.deepEqual(requests.slice(groupStart), ['writer', 'writer']);
+  assert.equal(reviewReads, 1);
+  await ev.capture('group-review');
   const count = requests.length;
   await close();
   ev = await open();
@@ -456,7 +646,12 @@ try {
   await click('profile');
   await btn('#panel button', '长期职责');
   await btn('#panel button', '添加职责');
-  await save({ goal: '跟进发布记录', kind: 'watch', path: notes, seconds: '30', missed: 'merge' });
+  assert.equal(await ev('document.querySelector("#watchFields").hidden'), true);
+  await ev(
+    'const kind=document.querySelector("#form").elements.kind;kind.value="watch";kind.dispatchEvent(new Event("change",{bubbles:true}))'
+  );
+  assert.equal(await ev('document.querySelector("#timerFields").hidden'), true);
+  await save({ goal: '跟进发布记录', kind: 'watch', path: notes });
   await click('settings');
   await click('background');
   await until(() => ev('document.visibilityState==="hidden"'), '窗口没有进入后台');
@@ -543,9 +738,11 @@ try {
     'navigator.clipboard.writeText=async value=>{window.copiedCode=value};document.querySelector("#thread .copy-code").click()'
   );
   assert.equal(await ev('window.copiedCode.trim()'), 'release.md');
-  await click('addGroup');
-  await ev('document.querySelectorAll("[name=member]").forEach(x=>x.checked=true)');
-  await save({ title: '协作群' });
+  await btn('#groups button', '协作群');
+  await until(
+    () => ev('document.querySelector("#head").innerText.includes("协作群")'),
+    '群聊未打开'
+  );
   assert.ok(await ev('document.querySelectorAll("#head .member").length===3'));
   await btn('#head .member[title^=发布专员]', '');
   assert.equal(
@@ -599,6 +796,9 @@ try {
       minutes,
       release,
       interactiveLocalRequests: count,
+      groupReviewer: groupState.messages.at(-1).author,
+      reviewReads,
+      openedDelivery: release,
       paidRequests: 0,
       coldRestart: true,
       backgroundDutyChecks: dutyChecks,

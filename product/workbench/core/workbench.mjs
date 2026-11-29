@@ -35,12 +35,23 @@ function mentionedMembers(text, roster) {
 export function workbench({ root, engine, emit = () => {}, extras, clock = Date.now }) {
   const s = openStore(root),
     auth = authStore(root);
+  const privatePaths = [
+    'auth.json',
+    'auth.json.tmp',
+    'workbench.sqlite',
+    'workbench.sqlite-wal',
+    'workbench.sqlite-shm',
+    'mcp-cache',
+  ].map((f) => join(root, f));
   const pending = new Map(),
     active = new Map(),
     live = new Map();
   let closed = false;
   s.db.exec(
     'CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY,v TEXT); CREATE TABLE IF NOT EXISTS suggestions(duty TEXT,topic TEXT,chat TEXT,bot TEXT,body TEXT,state TEXT,PRIMARY KEY(duty,topic)); CREATE TABLE IF NOT EXISTS files(chat TEXT,path TEXT,PRIMARY KEY(chat,path));'
+  );
+  s.db.exec(
+    'CREATE TABLE IF NOT EXISTS reply_links(seq INTEGER REFERENCES messages(seq) ON DELETE CASCADE,kind TEXT,ref TEXT,PRIMARY KEY(seq,kind,ref))'
   );
   s.run("UPDATE delegations SET status='中断' WHERE status='进行中'");
   s.db.exec('CREATE TABLE IF NOT EXISTS inflight(chat TEXT PRIMARY KEY,bot TEXT,action TEXT)');
@@ -243,7 +254,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     changed();
     return v.id;
   }
-  function approve(ctx, b, label) {
+  function approve(ctx, b, label, detail) {
     return new Promise((resolve, reject) => {
       const id = randomUUID(),
         signal = ctx.signal;
@@ -261,7 +272,15 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
         changed();
         reject(Error('已取消'));
       }
-      pending.set(id, { id, chat: ctx.chat, bot: b.id, chain: ctx.chain, label, settle: finish });
+      pending.set(id, {
+        id,
+        chat: ctx.chat,
+        bot: b.id,
+        chain: ctx.chain,
+        label,
+        detail,
+        settle: finish,
+      });
       event({
         type: 'approval_needed',
         id,
@@ -273,13 +292,21 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       changed();
     });
   }
-  function activity(ctx, b, label) {
+  function activity(ctx, b, label, phase = 'tool') {
     if (ctx.silent) return;
-    const e = { type: 'activity', chat: ctx.chat, bot: b.id, label: auth.redact(label) };
-    live.set(ctx.chat, { ...live.get(ctx.chat), label: e.label });
+    const owner = bot(ctx.chain[0]);
+    if (ctx.nested && phase !== 'waiting') phase = 'delegating';
+    const e = {
+      type: 'activity',
+      chat: ctx.chat,
+      bot: owner.id,
+      phase,
+      label: auth.redact(ctx.nested ? '正在请教 ' + b.name : label),
+    };
+    live.set(ctx.chat, { ...live.get(ctx.chat), label: e.label, phase });
     event(e);
   }
-  async function permit(t, args, ctx, b, label) {
+  async function permit(t, args, ctx, b, label, detail) {
     ctx.signal.throwIfAborted();
     const participants = ctx.chain.map((id) => bot(id).mode);
     const mode =
@@ -317,15 +344,15 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
         });
         ctx.signal.throwIfAborted();
         if (ctx.chain.some((id, i) => bot(id).mode !== participants[i]))
-          return permit(t, args, ctx, b, label);
+          return permit(t, args, ctx, b, label, detail);
         if (verdict.trim() === 'DENY') return false;
         if (verdict.trim() === 'ALLOW') return true;
       } catch {
         ctx.signal.throwIfAborted();
       }
     }
-    activity(ctx, b, '等待你确认 · ' + label);
-    return approve(ctx, b, label);
+    activity(ctx, b, '等待你确认', 'waiting');
+    return approve(ctx, b, label, detail);
   }
   const mk = (name, effect, description, fields, execute, required) => ({
     name,
@@ -344,14 +371,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     const built = localTools({
       workspace,
       skills: settings.skills,
-      privatePaths: [
-        'auth.json',
-        'auth.json.tmp',
-        'workbench.sqlite',
-        'workbench.sqlite-wal',
-        'workbench.sqlite-shm',
-        'mcp-cache',
-      ].map((f) => join(root, f)),
+      privatePaths,
       signal: ctx.signal,
       redact: protectedOutput.redact,
     });
@@ -435,7 +455,8 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
             '进行中',
             ''
           );
-          activity(ctx, b, '正在请教 ' + h.name);
+          ctx.links.delegations.add(id);
+          activity(ctx, b, '正在请教 ' + h.name, 'delegating');
           try {
             const reply = await execute({ ...ctx, chain: [...ctx.chain, h.id], nested: true }, h, [
               {
@@ -579,9 +600,21 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
         const label = protectedOutput
           .redact((titles[t.name] || t.name) + ' ' + String(target))
           .slice(0, 400);
-        activity(ctx, b, label);
         const actionId = JSON.stringify([b.id, t.name, args]);
-        if (ctx.denied.has(actionId) || !(await permit(t, args, ctx, b, label))) {
+        const preview =
+          t.name === 'write_file'
+            ? args.content
+            : t.name === 'edit_file'
+              ? '原文：' + args.oldText + '\n替换为：' + args.newText
+              : '';
+        const safePreview = protectedOutput.redact(preview);
+        const detail = {
+          action: titles[t.name] || t.name,
+          target: protectedOutput.redact(target).slice(0, 4096),
+          preview: safePreview.slice(0, 1200),
+          truncated: safePreview.length > 1200,
+        };
+        if (ctx.denied.has(actionId) || !(await permit(t, args, ctx, b, label, detail))) {
           ctx.denied.add(actionId);
           remember(
             '未执行（拒绝） ' +
@@ -603,6 +636,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
         }
         let result;
         try {
+          activity(ctx, b, label);
           result = await t.execute(args);
         } catch (error) {
           const detail = auth.redact(error.code ?? error.name ?? '失败');
@@ -612,6 +646,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
         }
         if (t.name === 'write_file' || t.name === 'edit_file') {
           s.run('INSERT OR IGNORE INTO files VALUES(?,?)', ctx.chat, result);
+          ctx.links.files.add(result);
           changed();
         }
         const summary =
@@ -636,16 +671,24 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
         '，工作目录 ' +
         workspace +
         '。以用户目标为准，使用工具实际完成工作。被委托时只回给委托人。缺资料时说清问题等待补件；有结果就交付。不要虚构操作。',
-      ctx.nested ? '请遵守原委托中传递的约束。' : '',
+      ctx.nested
+        ? '请遵守原委托中传递的约束。'
+        : chat(ctx.chat)?.kind === 'group'
+          ? '你在群内以自己具名身份发言，围绕被点名的问题核实后回答。'
+          : '你是这次私聊的接单人，请用自己的身份向用户说明所缺材料、同事核实的结果和实际交付。',
       b.memory ? '本人长期记忆：' + b.memory : '',
     ]
       .filter(Boolean)
       .join('\n');
-    activity(ctx, b, '正在思考 · ' + b.name);
+    activity(ctx, b, '正在思考', 'thinking');
     const stream = protectedOutput.stream((text) => {
       if (ctx.nested || ctx.silent || ctx.signal.aborted) return;
       const entry = live.get(ctx.chat);
-      if (entry) entry.text += text;
+      if (entry) {
+        entry.text += text;
+        entry.phase = 'streaming';
+        entry.label = '正在回复';
+      }
       event({ type: 'text_delta', chat: ctx.chat, bot: b.id, text });
     });
     const answer = await engine.runTurn({
@@ -682,20 +725,36 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     if (!clean(answer)) throw Error('模型没有返回正文');
     return protectedOutput.redact(answer);
   }
+  function initialResponder(c, members, actor, text) {
+    if (actor || c.kind !== 'group') return bot(actor || members[0]);
+    const roster = members.map(bot);
+    const [mentioned] = mentionedMembers(text, roster);
+    if (mentioned) return bot(mentioned);
+    // An unconfigured group member can still listen while another member handles routing.
+    return (
+      roster.find((b) => {
+        try {
+          return Boolean(connection(b).apiKey);
+        } catch {
+          return false;
+        }
+      }) || roster[0]
+    );
+  }
   async function run({ chat: id, actor, text, scheduled }) {
     const c = chat(id);
     if (!c) throw Error('找不到对话');
     const members = JSON.parse(c.members),
       route = c.kind === 'group' && !actor;
     if (!members.length) throw Error('请先添加群成员');
-    const b = bot(actor || members[0]);
+    const b = initialResponder(c, members, actor, text);
     actor = b?.id;
     if (!b || !c || !JSON.parse(c.members).includes(actor)) throw Error('请选择此对话的一位成员');
     if (active.has(id)) throw Error('本对话有工作正在进行');
     connection(b);
     const controller = new AbortController();
     active.set(id, { controller, duty: scheduled?.id, participants: new Set([actor]) });
-    live.set(id, { chat: id, bot: actor, label: '正在连接', text: '' });
+    live.set(id, { chat: id, bot: actor, label: '正在连接', phase: 'connecting', text: '' });
     try {
       if (!scheduled)
         s.atomic(() => {
@@ -761,10 +820,12 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
           entry.bot = member.id;
           entry.text = '';
         }
+        const links = { files: new Set(), delegations: new Set() };
         reply = await execute(
           {
             chat: id,
             goal: text,
+            links,
             chain: [member.id],
             denied: new Set(),
             signal: controller.signal,
@@ -775,7 +836,13 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
           member,
           route ? transcript(id, member.id) : messages
         );
-        if (!scheduled || reply.trim() !== quiet) s.append(id, member.id, reply);
+        if (!scheduled || reply.trim() !== quiet)
+          s.atomic(() => {
+            const seq = s.append(id, member.id, reply).lastInsertRowid;
+            for (const [kind, refs] of Object.entries(links))
+              for (const ref of refs)
+                s.run('INSERT INTO reply_links VALUES(?,?,?)', seq, kind, ref);
+          });
         changed();
       }
       return reply;
@@ -833,16 +900,19 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
         .map((c) => ({ ...c, members: JSON.parse(c.members) })),
       messages: s.all('SELECT * FROM messages WHERE chat=? ORDER BY seq', id),
       delegations: s.all(
-        'SELECT owner,helper,status FROM (SELECT rowid AS n,owner,helper,status FROM delegations WHERE chat=? ORDER BY rowid DESC LIMIT 4) ORDER BY n',
+        'SELECT id,owner,helper,status,substr(summary,1,280) AS summary FROM delegations WHERE chat=? ORDER BY rowid',
         id
       ),
-      connections: s
-        .all('SELECT * FROM connections ' + defaultOrder)
-        .map((c) => ({
-          ...choices(c, providers),
-          credentialSource: credentialSource(c.id),
-          maskedKey: auth.get(c.id) ? '••••••••' : '',
-        })),
+      replyLinks: s.all(
+        'SELECT l.* FROM reply_links l JOIN messages m ON l.seq=m.seq WHERE m.chat=? ORDER BY m.seq',
+        id
+      ),
+      busyChats: [...live.keys()],
+      connections: s.all('SELECT * FROM connections ' + defaultOrder).map((c) => ({
+        ...choices(c, providers),
+        credentialSource: credentialSource(c.id),
+        maskedKey: auth.get(c.id) ? '••••••••' : '',
+      })),
       providers,
       pending: [...pending.values()]
         .filter((p) => p.chat === id)
@@ -864,7 +934,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     if (!members.length || !bot(v.actor || members[0])) throw Error('请先选择有效的同事');
     if (v.actor && !members.includes(v.actor)) throw Error('请选择群内同事');
     if (active.has(c.id)) throw Error('请等待当前工作或先停止');
-    connection(bot(v.actor || members[0]));
+    connection(initialResponder(c, members, v.actor, v.text));
     void run(v).catch(() => {});
     return true;
   }
@@ -877,6 +947,18 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
   return {
     ...management,
     snapshot,
+    async previewDelivery({ chat, path }) {
+      if (
+        !s.one('SELECT 1 FROM files WHERE chat=? AND path=?', chat, path) ||
+        !/\.(md|txt)$/i.test(path)
+      )
+        throw Error('请选择当前会话的文本交付文件');
+      const read = localTools({ workspace: root, privatePaths, redact: auth.redact }).find(
+        (t) => t.name === 'read_file'
+      );
+      const data = JSON.parse(await read.execute({ path }));
+      return { text: auth.redact(data.text), more: data.next !== null };
+    },
     saveConnection,
     saveBot,
     submit,

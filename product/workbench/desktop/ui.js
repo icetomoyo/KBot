@@ -15,7 +15,18 @@ let state,
   timer,
   noticeTimer,
   avatars = [];
-const drafts = new Map();
+const drafts = new Map(),
+  profileDrafts = new Map();
+const narrow = matchMedia('(max-width: 960px)');
+const motion = matchMedia('(prefers-reduced-motion: reduce)');
+const expandedLogs = new Set();
+let delivery, sendingChat;
+function showActivity(label, phase = '') {
+  const el = $('activity');
+  el.textContent = label;
+  el.dataset.phase = phase;
+}
+
 let inspecting,
   collapsed = false,
   drawerOpener;
@@ -47,6 +58,7 @@ function avatar(id, size = 32, status) {
     identity: id,
     size,
     form: 'solid',
+    static: motion.matches,
     ...(id === 'kbot' ? { shape: 'cube', color: 'white', eyes: 'round' } : {}),
     state:
       status ||
@@ -119,6 +131,8 @@ function render() {
     const label = document.createElement('span');
     label.textContent = g.title + (state.waitingChats.includes(g.id) ? ' · 等你确认' : '');
     btn.append(label);
+    if (state.busyChats.includes(g.id) && !state.waitingChats.includes(g.id))
+      btn.classList.add('chat-busy');
     btn.onclick = () => switchChat(g.id);
     $(g.kind === 'group' ? 'groups' : 'people').append(btn);
   }
@@ -146,12 +160,15 @@ function render() {
   $('speaker').dataset.chat = selected;
   $('speaker').hidden = c.kind !== 'group';
   $('speaker').innerHTML =
-    (c.kind === 'group' ? '<option value="">按讨论选择发言人</option>' : '') +
+    (c.kind === 'group' ? '<option value="">自动选择发言人</option>' : '') +
     c.members
       .map((id) => '<option value="' + esc(id) + '">' + esc(byId(id)?.name) + '</option>')
       .join('');
   if (same && c.members.includes(speaker)) $('speaker').value = speaker;
   updateModelChip();
+  $('input').placeholder =
+    c.kind === 'group' ? '发到' + c.title + '，输入 @ 指定同事…' : '给' + c.title + '发消息…';
+  $('modelChip').hidden = c.kind === 'group' && !$('speaker').value;
   const live = state.live.find((l) => l.chat === selected);
   const thread = $('thread'),
     bottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
@@ -174,11 +191,19 @@ function render() {
   const receiver = byId($('speaker').value || c.members[0]);
   const service =
     state.connections.find((x) => x.id === receiver?.connection) || state.connections[0];
+  const usable = (c) =>
+    c &&
+    (c.maskedKey ||
+      (c.credentialSource === 'env' &&
+        state.providers.find((p) => p.id === c.builtin)?.environmentAvailable));
   const ready =
-    service &&
-    (service.maskedKey ||
-      (service.credentialSource === 'env' &&
-        state.providers.find((p) => p.id === service.builtin)?.environmentAvailable));
+    c.kind === 'group' && !$('speaker').value
+      ? c.members.some((id) =>
+          usable(
+            state.connections.find((x) => x.id === byId(id)?.connection) || state.connections[0]
+          )
+        )
+      : usable(service);
   if (!ready && c.members.length && !live) {
     const intro = document.createElement('div');
     intro.className = 'intro setup';
@@ -206,50 +231,102 @@ function render() {
     p.textContent = !c.members.length
       ? '在右侧「资料」中添加群成员后即可发言。'
       : state.connections.length
-        ? '从一句委托开始。'
+        ? c.kind === 'group'
+          ? '直接发起讨论，或 @ 一位同事接手。'
+          : '当前使用 ' + service.name + ' / ' + (receiver.model || service.model)
         : '在「模型服务」中连接你的第一个模型。';
     box.append(p);
+    if (c.kind === 'direct' && ready) {
+      const link = document.createElement('button');
+      link.className = 'text-link';
+      link.textContent = '查看 Bot 资料';
+      link.onclick = () => panel('profile', c.id);
+      box.append(link);
+    }
     thread.append(box);
   }
   if (live) {
     const block = document.createElement('div');
     block.id = 'delta';
     block.className = 'message stream';
+    block.dataset.author = byId(live.bot)?.name || '';
     block.textContent = live.text;
     thread.append(block);
   }
-  if (state.delegations.length) {
-    const log = document.createElement('details');
-    log.className = 'worklog';
-    const summary = document.createElement('summary');
-    summary.textContent = '最近的协作';
-    log.append(summary);
-    log.open = true;
-    for (const { owner, helper, status } of state.delegations) {
-      const row = document.createElement('div');
-      const label = document.createElement('span');
-      label.textContent = (byId(owner)?.name || '同事') + ' 请教 ' + (byId(helper)?.name || '同事');
-      const result = document.createElement('small');
-      result.textContent = status;
-      row.append(avatar(helper, 24), label, result);
-      log.append(row);
-    }
-    thread.append(log);
+  const messages = new Map(
+    [...thread.querySelectorAll('.message:not(.stream)')].map((el, i) => [
+      state.messages[i]?.seq,
+      el,
+    ])
+  );
+  const helpers = new Map(state.delegations.map((d) => [d.id, d])),
+    linkedFiles = new Set();
+  const byReply = new Map();
+  for (const link of state.replyLinks) {
+    if (!byReply.has(link.seq)) byReply.set(link.seq, []);
+    byReply.get(link.seq).push(link);
   }
-  for (const f of state.files) {
-    const btn = document.createElement('button');
-    btn.className = 'file';
-    btn.title = f.path;
-    const name = document.createElement('b');
-    name.textContent = f.path.split(/[\\/]/).pop();
-    const hint = document.createElement('small');
-    hint.textContent = '本机文件　↗ 打开';
-    btn.append(name, hint);
-    btn.onclick = action(() => call('openFile', { chat: selected, path: f.path }));
-    thread.append(btn);
+  for (const [seq, links] of byReply) {
+    const el = messages.get(seq);
+    if (!el) continue;
+    const work = links
+      .filter((l) => l.kind === 'delegations')
+      .map((l) => helpers.get(l.ref))
+      .filter(Boolean);
+    if (c.kind === 'direct' && work.length) {
+      const details = document.createElement('details'),
+        summary = document.createElement('summary');
+      details.className = 'worklog';
+      summary.textContent =
+        '查看协作过程 · ' +
+        [...new Set(work.map((d) => byId(d.helper)?.name || '同事'))].join('、');
+      details.append(summary);
+      details.open = expandedLogs.has(seq);
+      details.ontoggle = () => {
+        if (details.isConnected) {
+          if (details.open) expandedLogs.add(seq);
+          else expandedLogs.delete(seq);
+        }
+      };
+      for (const d of work) {
+        const row = document.createElement('div');
+        row.textContent =
+          (byId(d.owner)?.name || '同事') +
+          ' 请教 ' +
+          (byId(d.helper)?.name || '同事') +
+          ' · ' +
+          (d.summary || d.status);
+        details.append(row);
+      }
+      el.append(details);
+    }
+    for (const link of links.filter((l) => l.kind === 'files')) {
+      el.append(fileCard(link.ref, c.id));
+      linkedFiles.add(link.ref);
+    }
+  }
+  const older = state.files.filter((f) => !linkedFiles.has(f.path));
+  if (older.length) {
+    const history = document.createElement('details');
+    history.className = 'older-files';
+    const title = document.createElement('summary');
+    title.textContent = '会话中的其他文件 · ' + older.length;
+    history.append(title, ...older.map((f) => fileCard(f.path, c.id)));
+    thread.append(history);
   }
   if (bottom) thread.scrollTop = thread.scrollHeight;
-  $('activity').textContent = live?.label || '';
+  const waiting = state.pending.length > 0;
+  showActivity(
+    waiting
+      ? ''
+      : live
+        ? (byId(live.bot)?.name || c.title) + ' · ' + live.label
+        : sendingChat === selected
+          ? '正在发送'
+          : '',
+    live?.phase || (sendingChat === selected ? 'connecting' : '')
+  );
+
   $('send').disabled = !!live || !c.members.length || !ready;
   $('stop').hidden = !live;
   const d = $('decisions');
@@ -257,12 +334,30 @@ function render() {
   for (const p of state.pending) {
     const el = document.createElement('div');
     el.className = 'card';
-    el.textContent = c.title + ' · ' + byId(p.bot).name + ' 请求执行 · ' + p.label;
+    const subject = document.createElement('strong');
+    const name = p.detail?.target?.split(/[\\/]/).pop();
+    subject.textContent =
+      byId(p.bot).name + ' 申请' + (p.detail?.action || '执行操作') + (name ? ' · ' + name : '');
+    el.append(subject);
+    const info = document.createElement('details'),
+      summary = document.createElement('summary');
+    summary.textContent = p.detail?.preview ? '查看位置和拟写内容' : '查看操作详情';
+    const path = document.createElement('p');
+    path.textContent = p.detail?.target || p.label;
+    info.append(summary, path);
+    if (p.detail?.preview) {
+      const preview = document.createElement('pre');
+      preview.textContent = p.detail.preview + (p.detail.truncated ? '\n…（仅展示开头）' : '');
+      info.append(preview);
+    }
+    const buttons = document.createElement('div');
+    buttons.className = 'decision-actions';
+    el.append(info, buttons);
     for (const allow of [false, true]) {
       const b = document.createElement('button');
       b.textContent = allow ? '允许一次' : '拒绝';
       b.onclick = action(() => call('decide', { id: p.id, chat: selected, allow }));
-      el.append(b);
+      buttons.append(b);
     }
     d.append(el);
   }
@@ -282,6 +377,37 @@ function render() {
   if (panelMode && !settings.isOpen() && !$('botForm')) drawPanel();
   settings.refreshExtensions();
 }
+function fileCard(path, chat) {
+  const btn = document.createElement('button');
+  btn.className = 'file';
+  btn.title = path;
+  const name = document.createElement('b');
+  name.textContent = path.split(/[\\/]/).pop();
+  const hint = document.createElement('small');
+  hint.textContent = '本机文件　↗ 打开';
+  btn.append(name, hint);
+  btn.onclick = action(async () => {
+    if (!/\.(md|txt)$/i.test(path)) {
+      await call('openFile', { chat, path });
+      return;
+    }
+    const data = await call('previewDelivery', { chat, path });
+    delivery = { chat, path };
+    $('deliveryName').textContent = name.textContent;
+    if (/\.md$/i.test(path)) $('deliveryBody').innerHTML = renderMarkdown(data.text);
+    else $('deliveryBody').textContent = data.text;
+    if (data.more)
+      $('deliveryBody').append(document.createTextNode('… 文件较长，可用系统应用查看全文。'));
+    $('delivery').showModal();
+  });
+  return btn;
+}
+$('closeDelivery').onclick = () => $('delivery').close();
+$('openOriginal').onclick = action(() => call('openFile', delivery));
+$('delivery').onclose = () => {
+  $('deliveryBody').replaceChildren();
+  delivery = null;
+};
 window.kbot.on((e) => {
   if (e.type === 'open_chat') {
     switchChat(e.chat);
@@ -306,7 +432,8 @@ window.kbot.on((e) => {
     return;
   }
   if (e.type === 'activity') {
-    $('activity').textContent = e.label;
+    if (e.phase === 'waiting' || state.pending.length) showActivity('');
+    else showActivity((byId(e.bot)?.name || current().title) + ' · ' + e.label, e.phase);
     for (const a of avatars)
       if (a.dataset.bot === e.bot)
         a.update({
@@ -325,17 +452,30 @@ window.kbot.on((e) => {
       el.className = 'message stream';
       $('thread').append(el);
     }
+    const t = $('thread'),
+      nearBottom = t.scrollHeight - t.scrollTop - t.clientHeight < 80;
+    el.dataset.author = byId(e.bot)?.name || '';
+    showActivity((byId(e.bot)?.name || current().title) + ' · 正在回复', 'streaming');
     el.append(document.createTextNode(e.text));
-    $('thread').scrollTop = $('thread').scrollHeight;
+    if (nearBottom) t.scrollTop = t.scrollHeight;
   }
 });
 const send = action(async () => {
   const text = $('input').value.trim();
   if (!text || $('send').disabled) return;
-  await call('submit', { chat: selected, actor: $('speaker').value || undefined, text });
-  $('input').value = '';
-  drafts.delete(selected);
-  schedule();
+  const chat = selected;
+  if (sendingChat === chat) return;
+  sendingChat = chat;
+  $('send').disabled = true;
+  showActivity('正在发送', 'connecting');
+  try {
+    await call('submit', { chat, actor: $('speaker').value || undefined, text });
+    if (selected === chat && $('input').value.trim() === text) $('input').value = '';
+    drafts.delete(chat);
+  } finally {
+    sendingChat = null;
+    schedule();
+  }
 });
 $('send').onclick = send;
 $('thread').addEventListener(
@@ -405,6 +545,7 @@ const area = (title, name, value = '') =>
   esc(value) +
   '</textarea></label>';
 function modal(title, html, submit, label = '保存') {
+  $('fields').onchange = $('fields').oninput = null;
   $('dialogTitle').textContent = title;
   $('fields').innerHTML = html;
   $('formError').textContent = '';
@@ -511,15 +652,63 @@ function dutyEditor() {
         'bot',
         c.members.map((id) => option(id, byId(id).name, inspecting)).join('')
       ) +
-      select('触发', 'kind', option('timer', '按间隔') + option('watch', '文件变化')) +
-      field('间隔秒数', 'seconds', 3600, 'number') +
-      field('首次执行（本机时间，可留空）', 'firstAt', '', 'datetime-local') +
-      field('观察文件的绝对路径', 'path') +
-      '<button type="button" id="pick-duty">选择文件</button>' +
-      select('错过时', 'missed', option('merge', '合并补查一次') + option('skip', '跳过')),
-    (v) => call('createDuty', { ...v, seconds: Number(v.seconds), chat: selected })
+      select('触发方式', 'kind', option('timer', '定时执行') + option('watch', '文件变化时')) +
+      '<div id="timerFields"><div class="pair">' +
+      field('每隔', 'interval', 1, 'number') +
+      select(
+        '单位',
+        'unit',
+        option('60', '分钟') +
+          option('3600', '小时', '3600') +
+          option('86400', '天') +
+          option('1', '秒')
+      ) +
+      '</div>' +
+      field('首次执行（可选）', 'firstAt', '', 'datetime-local') +
+      select('错过时', 'missed', option('merge', '合并补查一次') + option('skip', '跳过')) +
+      '</div>' +
+      '<div id="watchFields">' +
+      field('观察文件', 'path') +
+      '<button type="button" id="pick-duty">选择文件</button></div>' +
+      '<p id="dutySummary" role="status"></p>',
+    (v) =>
+      call('createDuty', {
+        ...v,
+        chat: selected,
+        seconds: v.kind === 'timer' ? Number(v.interval) * Number(v.unit) : 3600,
+        path: v.kind === 'watch' ? v.path : '',
+        firstAt: v.kind === 'timer' ? v.firstAt : '',
+        missed: v.kind === 'timer' ? v.missed : 'merge',
+      })
   );
-  bindPicker('pick-duty', 'path');
+  const f = $('form').elements;
+  function summarize() {
+    const timer = f.kind.value === 'timer';
+    $('timerFields').hidden = !timer;
+    $('watchFields').hidden = timer;
+    $('dutySummary').textContent =
+      byId(f.bot.value).name +
+      ' 将' +
+      (timer
+        ? '每 ' +
+          f.interval.value +
+          ' ' +
+          f.unit.selectedOptions[0].textContent +
+          ' 执行一次，错过时' +
+          f.missed.selectedOptions[0].textContent
+        : '在 ' + (f.path.value || '所选文件') + ' 发生变化时检查') +
+      '。';
+  }
+  $('fields').oninput = summarize;
+  $('fields').onchange = summarize;
+  $('pick-duty').onclick = action(async () => {
+    const path = await call('pickFile');
+    if (path) {
+      f.path.value = path;
+      summarize();
+    }
+  });
+  summarize();
 }
 function bindPicker(id, name) {
   $(id).onclick = action(async () => {
@@ -535,15 +724,40 @@ function updateModelChip() {
     id = c.kind === 'group' ? $('speaker').value : c.id;
   const model =
     state.connections.find((x) => x.id === byId(id)?.connection) || state.connections[0];
-  $('modelChip').textContent = !id ? '按成员模型' : byId(id)?.model || model?.model || '选择模型';
-  $('modelChip').title = !id ? '查看群成员与各自的模型' : '设置 ' + byId(id).name + ' 的模型';
+  const modelName = byId(id)?.model || model?.model;
+  $('modelChip').textContent = !id
+    ? '按成员模型'
+    : modelName
+      ? 'Bot 模型 · ' + modelName
+      : '设置 Bot 模型';
+  $('modelChip').title = !id
+    ? '查看群成员与各自的模型'
+    : '打开「' + byId(id).name + '」的资料，设置这位 Bot 使用的模型';
 }
+function drawerFocus() {
+  const overlay =
+    narrow.matches && !document.querySelector('aside').hidden && !$('workspace').hidden;
+  $('workspace').inert = overlay;
+  $('sidebar').inert = overlay;
+  if (
+    overlay &&
+    !document.querySelector('aside').contains(document.activeElement) &&
+    !$('modal').open &&
+    !$('delivery').open
+  )
+    $('dismiss').focus();
+}
+narrow.addEventListener('change', drawerFocus);
+motion.addEventListener('change', () => {
+  if (state) render();
+});
 function clearDrawer() {
   avatars = avatars.filter((a) => {
     if (!$('panel').contains(a)) return true;
     a.dispose();
     return false;
   });
+  $('profileActions').hidden = true;
   $('panel').replaceChildren();
 }
 function panel(mode, id) {
@@ -552,10 +766,12 @@ function panel(mode, id) {
   inspecting = id || (current()?.kind === 'direct' ? selected : undefined);
   clearDrawer();
   document.querySelector('aside').hidden = !mode;
+  drawerFocus();
   if (mode) {
     drawPanel();
     $('dismiss').focus();
   } else if (drawerOpener?.isConnected) drawerOpener.focus();
+  else $('profile').focus();
 }
 function controls(p) {
   return {
@@ -611,31 +827,76 @@ function drawPanel() {
     if (b) {
       const form = document.createElement('form');
       form.id = 'botForm';
+      const saved = {
+        name: b.name,
+        role: b.role || '',
+        connection: b.connection || '',
+        model: b.model || '',
+        mode: b.mode,
+      };
+      const values = { ...saved, ...profileDrafts.get(b.id) };
       p.append(form);
       form.innerHTML =
         '<section><h3>Bot 资料</h3>' +
-        field('名字', 'name', b.name) +
-        area('职责', 'role', b.role) +
+        field('名字', 'name', values.name) +
+        area('职责', 'role', values.role) +
         '</section><section><h3>模型与权限</h3>' +
         '<p class="bot-model-note">此设置用于这位 Bot 的所有私聊、群聊和长期职责。</p>' +
-        botModelFields(b) +
+        botModelFields(values) +
         '<button type="button" id="manageModels">管理模型连接　↗</button>' +
         select(
           '工具权限',
           'mode',
           Object.entries(modeLabels)
-            .map(([id, label]) => option(id, label, b.mode))
+            .map(([id, label]) => option(id, label, values.mode))
             .join('')
         ) +
-        '</section><div class="actions"><button class="primary">保存 Bot 设置</button></div>';
-      bindBotModelFields(form, b.model);
-      $('manageModels').onclick = () => settings.open();
+        '</section>';
+      bindBotModelFields(form, values.model);
+      $('profileActions').hidden = false;
+      const read = () => ({
+        ...Object.fromEntries(new FormData(form)),
+        model: form.elements.model.disabled ? '' : form.elements.model.value,
+      });
+      function dirty() {
+        const actual = read(),
+          diff = Object.fromEntries(
+            Object.keys(saved)
+              .filter((k) => saved[k] !== actual[k])
+              .map((k) => [k, actual[k]])
+          );
+        const changed = Object.keys(diff).length > 0;
+        if (changed) profileDrafts.set(b.id, diff);
+        else profileDrafts.delete(b.id);
+        $('saveProfile').disabled = !changed;
+        $('discardProfile').hidden = !changed;
+      }
+      form.oninput = form.onchange = dirty;
+      dirty();
+      $('discardProfile').onclick = () => {
+        profileDrafts.delete(b.id);
+        drawPanel();
+        $('dismiss').focus();
+      };
+      $('manageModels').onclick = () => {
+        dirty();
+        settings.open();
+      };
       form.onsubmit = action(async (e) => {
         e.preventDefault();
-        await call('saveBot', { ...Object.fromEntries(new FormData(form)), id: b.id });
-        await refresh();
-        drawPanel();
-        notice('已保存 ' + byId(b.id).name + ' 的设置');
+        dirty();
+        if (!profileDrafts.has(b.id)) return;
+        $('saveProfile').disabled = true;
+        try {
+          await call('saveBot', { ...read(), id: b.id });
+          profileDrafts.delete(b.id);
+          await refresh();
+          if (panelMode === 'profile' && inspecting === b.id) drawPanel();
+          notice('已保存 ' + byId(b.id).name + ' 的设置');
+        } catch (err) {
+          dirty();
+          throw err;
+        }
       });
       if (c.kind === 'direct' && b.id !== 'kbot')
         button('归档同事', () =>
@@ -706,6 +967,7 @@ const settings = softwareSettings({
   onClose: () => {
     $('sidebar').hidden = collapsed;
     document.querySelector('aside').hidden = !panelMode;
+    drawerFocus();
     const picker = $('botForm')?.elements.connection;
     if (picker) {
       const before = picker.value;
@@ -735,7 +997,26 @@ $('collapse').onclick = $('expand').onclick = () => {
   $(collapsed ? 'expand' : 'collapse').focus();
 };
 document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape' || $('modal').open) return;
+  const aside = document.querySelector('aside');
+  if (
+    e.key === 'Tab' &&
+    narrow.matches &&
+    !aside.hidden &&
+    !$('modal').open &&
+    !$('delivery').open
+  ) {
+    const stops = [...aside.querySelectorAll('button,input,select,textarea,summary')].filter(
+      (x) => !x.disabled && x.getClientRects().length
+    );
+    if (e.shiftKey && document.activeElement === stops[0]) {
+      e.preventDefault();
+      stops.at(-1)?.focus();
+    } else if (!e.shiftKey && document.activeElement === stops.at(-1)) {
+      e.preventDefault();
+      stops[0]?.focus();
+    }
+  }
+  if (e.key !== 'Escape' || $('modal').open || $('delivery').open) return;
   if (settings.isOpen()) settings.close();
   else if (panelMode) panel('');
 });
