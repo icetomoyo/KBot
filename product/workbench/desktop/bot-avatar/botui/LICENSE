@@ -1,0 +1,202 @@
+KodaX-AI BotUI License (KAI-BUL) 1.0
+
+Copyright (c) 2026 Wei Zhang (张伟), also known as icetomoyo
+<icetomoyo@gmail.com> <icetomoyo@163.com>
+
+All rights reserved except as expressly granted in this License.
+
+This License is derived from the KodaX-AI Fair Core License (KAI-FCL) 1.0 and
+adapted for BotUI. It is a source-available license. It is not an open-source
+license.
+
+This License applies to every version of BotUI, including copies published
+before this LICENSE file was added. Those earlier copies were published
+without any license and granted no rights of use.
+
+1. Definitions
+
+"Software" means BotUI, including its source code, documentation, examples,
+packages, and the avatar designs, shapes, expressions, and motion it contains,
+as distributed by KodaX-AI under this License.
+
+"Output" means any image, SVG markup, animation, or other rendering produced by
+the Software or copied from it.
+
+"KodaX-AI" means Wei Zhang (张伟), who publishes under the names icetomoyo and
+KodaX-AI, as the copyright owner and licensor of the Software, together with
+that person's successors and assigns and any legal entity to which the rights
+in the Software are transferred.
+
+"You" means the individual or legal entity exercising permissions under this
+License.
+
+"Community Use" means use by an individual for personal learning, individual
+non-commercial work, classroom instruction, non-production research, or
+developing and testing changes for contribution to public open-source
+projects.
+
+"Commercial or Organizational Use" means any use by or for a company, school,
+lab, institution, government agency, or other organization, including use that
+is purely internal, and any use in or for a product, service, or activity that
+is sold, monetized, or carried out for business purposes. Use by an individual
+on behalf of, at the direction of, or for the benefit of an employer, client,
+or other organization, and use in work done for payment, is Commercial or
+Organizational Use. Any use that is not Community Use is Commercial or
+Organizational Use.
+
+"Attribution Notice" means the following text, or a translation of it that
+keeps the names unchanged:
+
+    Bot avatars by BotUI. Copyright (c) icetomoyo / KodaX-AI.
+    https://github.com/icetomoyo/BotUI
+
+"Watermark" means the visible "KodaX-AI" mark and the embedded copyright
+metadata that the unmodified Software adds to its Output, at the sizes,
+positions, and legibility at which the unmodified Software renders them with
+its default settings.
+
+"Customer Agreement" means a written agreement with KodaX-AI that grants
+rights beyond this License.
+
+2. Conditions That Apply to Every Use
+
+Every permission in this License is conditional on all of the following:
+
+(a) You keep this LICENSE file, the NOTICE file, and all copyright, license,
+    and attribution notices in every copy of the Software or substantial
+    portion of it, including the copyright metadata embedded in Output.
+
+(b) Every product, service, website, or document in which You use the Software
+    or its Output displays the Attribution Notice where a user can reasonably
+    find it, such as an "About" page, a credits or license list, or the
+    documentation.
+
+(c) You do not present the Software, its Output, or the avatar designs as Your
+    own original work, and You do not imply endorsement by KodaX-AI.
+
+3. Community Grant
+
+Subject to Section 2, KodaX-AI grants You a limited, non-exclusive,
+non-transferable, no-charge license to download, run, inspect, modify, and
+copy the Software, and to use its Output, solely for Community Use. For
+Community Use You may turn the visible "KodaX-AI" mark off using the option the
+Software provides.
+
+4. Commercial and Organizational Grant
+
+Subject to Section 2, KodaX-AI grants You a limited, non-exclusive,
+non-transferable, no-charge license to download, run, inspect, modify, and
+copy the Software, to include it in Your own products and services, and to use
+its Output, for Commercial or Organizational Use, on the further condition
+that the Watermark is kept:
+
+(a) the Watermark stays enabled wherever the Software or its Output is used;
+
+(b) You do not remove, disable, hide, cover, crop out, shrink, recolor to
+    reduce legibility, or otherwise defeat the Watermark, whether by option,
+    by modifying the Software, by styling, by post-processing Output, or by
+    any other means; and
+
+(c) modified versions of the Software render the Watermark at least as
+    visibly as the unmodified Software does.
+
+Commercial or Organizational Use without the Watermark requires a Customer
+Agreement.
+
+5. Distribution
+
+You may deliver the Software to end users as part of Your own product or
+service where that is necessary for the product or service to work, for
+example as scripts loaded by a web page.
+
+You may publish or share copies of the Software, modified or not, only under
+this License, with Section 2(a) satisfied, with the Watermark function intact
+and enabled by default, and with a clear statement of any changes You made.
+
+6. Restrictions
+
+Except as expressly allowed by this License or a Customer Agreement, You must
+not:
+
+- use the Software or its Output for Commercial or Organizational Use without
+  the Watermark;
+- sell, rent, lease, or sublicense the Software, or offer it as a standalone
+  avatar library, asset pack, or avatar generation service;
+- remove or alter copyright, license, attribution, trademark, or third-party
+  notices;
+- use the Software or its Output to train, fine-tune, or evaluate a model, or
+  to build a dataset, for the purpose of generating similar avatars;
+- use KodaX-AI names, logos, product names, or trademarks except as required by
+  this License or to describe the origin of the Software accurately;
+- violate applicable law or use the Software to infringe third-party rights.
+
+7. Contributions
+
+You may submit changes, patches, issues, and documentation improvements to
+KodaX-AI. Unless a separate written contribution agreement says otherwise, You
+grant KodaX-AI a perpetual, worldwide, irrevocable, royalty-free license to
+use, reproduce, modify, distribute, sublicense, and otherwise exploit
+contributions You submit for inclusion in the Software, and You represent that
+You have the right to grant that license.
+
+8. Separate Agreements
+
+If You have a Customer Agreement with KodaX-AI, that Customer Agreement
+controls for the uses it covers. This License controls only where the Customer
+Agreement does not grant additional rights or impose different obligations.
+
+9. Ownership
+
+KodaX-AI and its licensors retain all right, title, and interest in and to the
+Software, including the avatar designs. No rights are granted except those
+expressly stated in this License or a Customer Agreement.
+
+10. Termination
+
+Your rights under this License terminate automatically if You violate this
+License and do not cure the violation within 30 days after receiving notice
+from KodaX-AI. Rights terminate immediately for intentional removal or defeat
+of the Watermark in Commercial or Organizational Use, or for removal of
+copyright or attribution notices. After termination, You must stop using and
+distributing the Software and its Output, and You must delete copies not
+otherwise authorized by a Customer Agreement.
+
+11. Disclaimer of Warranty
+
+THE SOFTWARE IS PROVIDED "AS IS" AND "AS AVAILABLE", WITHOUT WARRANTIES OR
+CONDITIONS OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE, NON-INFRINGEMENT,
+SECURITY, ACCURACY, OR AVAILABILITY.
+
+12. Limitation of Liability
+
+TO THE MAXIMUM EXTENT PERMITTED BY LAW, KODAX-AI AND ITS CONTRIBUTORS WILL NOT
+BE LIABLE FOR ANY INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL, EXEMPLARY, OR
+PUNITIVE DAMAGES, OR FOR LOST PROFITS, LOST REVENUE, LOST DATA, BUSINESS
+INTERRUPTION, GOODWILL LOSS, OR PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES,
+ARISING OUT OF OR RELATING TO THE SOFTWARE OR THIS LICENSE, EVEN IF ADVISED OF
+THE POSSIBILITY OF SUCH DAMAGES.
+
+13. License Versions
+
+KodaX-AI may publish revised versions of this License. Each copy of the
+Software is governed by the version of this License that KodaX-AI distributed
+with that copy.
+
+14. General
+
+No rights are granted by implication, estoppel, or otherwise. This License
+grants no patent or trademark rights except as needed to exercise the
+permissions expressly stated in it. If any provision of this License is held
+unenforceable, that provision is enforced to the maximum extent permitted and
+the remaining provisions stay in effect. A failure or delay by KodaX-AI in
+enforcing any provision is not a waiver of it. You may not assign or transfer
+this License without KodaX-AI's prior written consent.
+
+15. Contact
+
+For use without the Watermark, other commercial terms, or questions about this
+License, contact:
+
+Wei Zhang (张伟), also known as icetomoyo
+<icetomoyo@gmail.com> <icetomoyo@163.com>

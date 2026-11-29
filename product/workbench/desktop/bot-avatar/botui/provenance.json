@@ -1,0 +1,23 @@
+{
+  "package": "@kodax-ai/botui",
+  "version": "0.1.2",
+  "tarball": "https://registry.npmjs.org/@kodax-ai/botui/-/botui-0.1.2.tgz",
+  "integrity": "sha512-Wu9H5kbzXzhq0E1E9mau1ljfMlxwfAYPBNAX7IM78d1QbFtftuiG1E+KnnkskRzFT9iXxCvLaYpRDGEM+2y64g==",
+  "source": "npm tarball, integrity checked by scripts/sync-botui.mjs; files copied unmodified",
+  "files": {
+    "core/core.js": "1d348eaecefeadd1bece43062101909d49b4ae27167b0444eb176cbc67b5008b",
+    "core/registry.js": "c9044f148171b4a209d5ab7ddec0399716da722c4df040b3fa03e50a016fbfc8",
+    "core/states.js": "08a9b76651a953b1e3feba4219d621c057794fcc2295b87f8ee17b060fbe098b",
+    "themes/solids/index.js": "100bbd4118056e9f93d874c77530ffb03b12a8590cebc877ce1d002cbdddf76d",
+    "themes/solids/avatar.js": "08cc411f634114cbaa68899d9c458c31da462ce10ac7b6e222f7074f46e0802b",
+    "themes/solids/face.js": "6bab3e046699a9f9851f86540320ea29d9ba4edf3a687b7c8e52be6bfd9727b0",
+    "themes/solids/geometry.js": "17a9b9842c132f3e695256db91a07d86d678684c866cb3eba3241d5b5fcf66e8",
+    "themes/solids/motion.js": "45aa95b43b7cbebb831c863392ef1eb57f43a403ff174cb73097aa0910fe94c7",
+    "themes/solids/symbols.js": "0fd3384a8c12b898b65f79d9d3fe70205bfbe4816c97a9b560ec9305dfdd6904",
+    "themes/matrix/index.js": "cbb0750d006e9ea3c664438c730fcf326751553331ad51e1e896bc69b35032a7",
+    "themes/matrix/avatar.js": "d2c64bc3ae821a11835587310def874662c432dd837901395d6ddd877e32104b",
+    "themes/matrix/engine.js": "8193b3c69ef18c81f597987c00ae7c459e5b2b5c04507daf6cc7a207234d4285",
+    "LICENSE": "8606ec2f7b23438f96532967f0f31e0b31dba769d5ccb11c47b3739b2e8c6f5f",
+    "NOTICE": "2560996a26b90778b41915435cefa2b5b0519329c039aa417ee78632f1e799e1"
+  }
+}

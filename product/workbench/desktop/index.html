@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'"
+    />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>KBot · 数字同事工作台</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <nav>
+      <header>
+        <strong class="brand"><i>k</i>KBot</strong
+        ><button id="add" title="添加同事或群聊" aria-label="添加同事或群聊">＋</button>
+      </header>
+      <div class="side-scroll">
+        <h3>同事</h3>
+        <div id="people"></div>
+        <h3>群聊</h3>
+        <div id="groups"></div>
+      </div>
+      <footer>
+        <button id="services">⚙　模型服务</button><button id="extensions">工具与技能</button
+        ><button id="background">后台运行</button>
+      </footer>
+    </nav>
+    <main>
+      <header>
+        <div id="head"></div>
+        <div><button id="jobs">长期职责</button> <button id="profile">资料</button></div>
+      </header>
+      <section id="thread" aria-live="polite"></section>
+      <section id="decisions"></section>
+      <section id="composer">
+        <div id="activity" role="status"></div>
+        <textarea
+          id="input"
+          rows="2"
+          placeholder="把事情交给这位同事…"
+          aria-label="消息"
+        ></textarea>
+        <div class="bar">
+          <button id="attach" title="插入本机文件路径">＋ 文件</button
+          ><select id="speaker" aria-label="接单同事"></select
+          ><button id="stop" hidden>停止</button><button class="primary" id="send">发送 ↑</button>
+        </div>
+      </section>
+    </main>
+    <aside hidden>
+      <header>
+        <b id="panelTitle"></b><button id="dismiss" aria-label="关闭资料栏">×</button>
+      </header>
+      <div id="panel"></div>
+    </aside>
+    <dialog id="modal">
+      <form id="form">
+        <header>
+          <b id="dialogTitle"></b
+          ><button id="closeDialog" type="button" aria-label="关闭">×</button>
+        </header>
+        <div id="fields"></div>
+        <p class="error" id="formError"></p>
+        <button class="primary" id="save">保存</button>
+      </form>
+    </dialog>
+    <div id="notice" role="alert" hidden></div>
+    <script type="module" src="ui.js"></script>
+  </body>
+</html>

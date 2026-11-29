@@ -1,0 +1,48 @@
+import { homedir } from 'node:os';
+import { resolve, join } from 'node:path';
+import { workbench } from './core/workbench.mjs';
+import * as engine from './engines/kodax/index.mjs';
+import { extensions } from './engines/kodax/extensions.mjs';
+const root = resolve(
+  process.env.KBOT_WORKBENCH_HOME ||
+    join(process.env.LOCALAPPDATA || homedir(), 'KBot', 'workbench')
+);
+const extras = extensions();
+const send = (m) => {
+  if (process.connected) process.send(m);
+};
+const app = workbench({ root, engine, extras, emit: (e) => send({ event: e }) });
+const allowed = new Set([
+  'snapshot',
+  'saveConnection',
+  'removeConnection',
+  'saveBot',
+  'createGroup',
+  'submit',
+  'decide',
+  'stop',
+  'createDuty',
+  'toggleDuty',
+  'suggestion',
+  'saveIntegrations',
+]);
+process.on('message', async (m) => {
+  try {
+    if (m.op === 'wake') {
+      await app.tick({ wake: true });
+      return;
+    }
+    if (!allowed.has(m.op)) throw Error('未知操作');
+    send({ id: m.id, value: await app[m.op](m.args) });
+  } catch (e) {
+    send({ id: m.id, error: app.redact(e.message).slice(0, 600) });
+  }
+});
+const timer = setInterval(() => app.tick().catch(() => {}), 3000);
+void app.tick({ wake: true }).catch(() => {});
+process.on('disconnect', async () => {
+  clearInterval(timer);
+  app.close();
+  await extras.close();
+  process.exit(0);
+});

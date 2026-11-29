@@ -1,0 +1,687 @@
+import { join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { openStore } from './store.mjs';
+import { authStore } from './auth-store.mjs';
+import { localTools, schema } from './local-tools.mjs';
+import { duties } from './duties.mjs';
+
+const modes = ['ask-on-write', 'full-access', 'auto[llm]'];
+const quiet = '[静默]';
+const clean = (s) => (typeof s === 'string' ? s.trim() : '');
+export function workbench({ root, engine, emit = () => {}, extras, clock = Date.now }) {
+  const s = openStore(root),
+    auth = authStore(root);
+  const pending = new Map(),
+    active = new Map(),
+    live = new Map();
+  let closed = false;
+  s.db.exec(
+    'CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY,v TEXT); CREATE TABLE IF NOT EXISTS suggestions(duty TEXT,topic TEXT,chat TEXT,bot TEXT,body TEXT,state TEXT,PRIMARY KEY(duty,topic)); CREATE TABLE IF NOT EXISTS files(chat TEXT,path TEXT,PRIMARY KEY(chat,path));'
+  );
+  s.run("UPDATE delegations SET status='中断' WHERE status='进行中'");
+  s.db.exec('CREATE TABLE IF NOT EXISTS inflight(chat TEXT PRIMARY KEY,bot TEXT,action TEXT)');
+  s.atomic(() => {
+    for (const item of s.all('SELECT * FROM inflight'))
+      s.append(
+        item.chat,
+        'system',
+        '上次工作中断。' + (item.action ? '请核对最后的动作：' + item.action : '可在这里继续交代。')
+      );
+    s.run('DELETE FROM inflight');
+  });
+  const event = (payload) => {
+    if (!closed) emit(payload);
+  };
+  const changed = () => event({ type: 'changed' });
+  const bot = (id) => s.one('SELECT * FROM bots WHERE id=?', id);
+  const chat = (id) => s.one('SELECT * FROM chats WHERE id=?', id);
+  function connection(b) {
+    const c = s.one(
+      'SELECT * FROM connections WHERE id=COALESCE(?,(SELECT id FROM connections ORDER BY rowid LIMIT 1))',
+      b.connection
+    );
+    if (!c) throw Error('请先在「模型服务」中添加连接，再在同事资料中选择模型');
+    return { ...c, apiKey: auth.get(c.id) };
+  }
+  const transcript = (id, actor) =>
+    s
+      .all(
+        'SELECT author,body FROM (SELECT * FROM messages WHERE chat=? ORDER BY seq DESC LIMIT 80) ORDER BY seq',
+        id
+      )
+      .map((m) => ({
+        role: m.author === actor ? 'assistant' : 'user',
+        content:
+          m.author === actor || m.author === 'user'
+            ? m.body
+            : '[' + (bot(m.author)?.name ?? '同事') + '] ' + m.body,
+      }));
+  function saveConnection(v) {
+    const id = v.id || randomUUID(),
+      url = new URL(v.baseUrl);
+    if (
+      !['https:', 'http:'].includes(url.protocol) ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash
+    )
+      throw Error('请填写不含凭据及查询参数的 HTTP(S) 服务地址');
+    if (!['openai', 'anthropic'].includes(v.protocol) || !clean(v.model) || !clean(v.name))
+      throw Error('请填写名称、协议和模型 ID');
+    const old = s.one('SELECT * FROM connections WHERE id=?', id);
+    if (old && old.baseUrl !== url.href && !clean(v.apiKey) && auth.get(id))
+      throw Error('修改服务地址时请重新输入此地址的 Key');
+    if (clean(v.apiKey)) auth.set(id, v.apiKey.trim());
+    s.run(
+      'INSERT INTO connections VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,provider=excluded.provider,protocol=excluded.protocol,baseUrl=excluded.baseUrl,model=excluded.model',
+      id,
+      v.name,
+      v.provider || 'custom',
+      v.protocol,
+      url.href,
+      v.model.trim()
+    );
+    changed();
+    return id;
+  }
+  function saveBot(v) {
+    if (
+      !clean(v.name) ||
+      !modes.includes(v.mode) ||
+      (v.connection && !s.one('SELECT id FROM connections WHERE id=?', v.connection))
+    )
+      throw Error('请检查姓名、模型和权限');
+    if (!v.id) {
+      const id = s.createBot({ ...v, connection: v.connection || null });
+      changed();
+      return id;
+    }
+    if (!bot(v.id)) throw Error('找不到同事');
+    s.atomic(() => {
+      s.run(
+        'UPDATE bots SET name=?,role=?,connection=?,mode=? WHERE id=?',
+        v.name.trim(),
+        v.role ?? '',
+        v.connection || null,
+        v.mode,
+        v.id
+      );
+      s.run('UPDATE chats SET title=? WHERE id=?', v.name.trim(), v.id);
+    });
+    for (const p of pending.values()) if (p.chain.includes(v.id)) p.settle(false);
+    changed();
+    return v.id;
+  }
+  function approve(ctx, b, label) {
+    return new Promise((resolve, reject) => {
+      const id = randomUUID(),
+        signal = ctx.signal;
+      signal.throwIfAborted();
+      function finish(ok) {
+        signal.removeEventListener('abort', abort);
+        pending.delete(id);
+        changed();
+        resolve(ok);
+      }
+      function abort() {
+        pending.delete(id);
+        changed();
+        reject(Error('已取消'));
+      }
+      pending.set(id, { id, chat: ctx.chat, bot: b.id, chain: ctx.chain, label, settle: finish });
+      signal.addEventListener('abort', abort, { once: true });
+      changed();
+    });
+  }
+  function activity(ctx, b, label) {
+    if (ctx.silent) return;
+    const e = { type: 'activity', chat: ctx.chat, bot: b.id, label: auth.redact(label) };
+    live.set(ctx.chat, { ...live.get(ctx.chat), label: e.label });
+    event(e);
+  }
+  async function permit(t, args, ctx, b, label) {
+    ctx.signal.throwIfAborted();
+    const participants = ctx.chain.map((id) => bot(id).mode);
+    const mode =
+      t.effect !== 'read' && participants.includes('ask-on-write')
+        ? 'ask-on-write'
+        : participants.includes('auto[llm]')
+          ? 'auto[llm]'
+          : bot(b.id).mode;
+    if (
+      t.effect === 'internal' ||
+      mode === 'full-access' ||
+      (mode === 'ask-on-write' && t.effect === 'read')
+    )
+      return true;
+    if (mode === 'auto[llm]') {
+      try {
+        const verdict = await engine.runTurn({
+          bot: {
+            ...b,
+            role: '你评估这项具体工具动作。遵照用户目标和明确限制；可自动放行仅答 ALLOW，需用户确认答 ASK，明确禁止答 DENY。',
+          },
+          connection: connection(b),
+          messages: [
+            {
+              role: 'user',
+              content: JSON.stringify({
+                goal: ctx.goal,
+                action: t.name,
+                target: label,
+                effect: t.effect,
+                arguments: args,
+              }),
+            },
+          ],
+          tools: [],
+          signal: ctx.signal,
+          onEvent: () => {},
+        });
+        ctx.signal.throwIfAborted();
+        if (ctx.chain.some((id, i) => bot(id).mode !== participants[i]))
+          return permit(t, args, ctx, b, label);
+        if (verdict.trim() === 'DENY') return false;
+        if (verdict.trim() === 'ALLOW') return true;
+      } catch {
+        ctx.signal.throwIfAborted();
+      }
+    }
+    activity(ctx, b, '等待你确认 · ' + label);
+    return approve(ctx, b, label);
+  }
+  const mk = (name, effect, description, fields, execute, required) => ({
+    name,
+    effect,
+    description,
+    inputSchema: schema(fields, required),
+    execute,
+  });
+  async function execute(ctx, b, messages) {
+    const workspace = join(root, 'bots', b.id, 'workspace');
+    mkdirSync(workspace, { recursive: true });
+    const built = localTools({
+      workspace,
+      privatePaths: [
+        'auth.json',
+        'auth.json.tmp',
+        'workbench.sqlite',
+        'workbench.sqlite-wal',
+        'workbench.sqlite-shm',
+      ].map((f) => join(root, f)),
+      signal: ctx.signal,
+    });
+    built.push(
+      mk('list_bots', 'internal', '列出可协助的具名同事及职责', {}, async () =>
+        JSON.stringify(s.all('SELECT id,name,role FROM bots'))
+      ),
+      mk(
+        'create_bot',
+        'write',
+        '按用户需要创建一位有职责的同事',
+        { name: '姓名', role: '职责' },
+        async (a) => saveBot({ ...a, mode: 'ask-on-write' })
+      ),
+      mk(
+        'rename_bot',
+        'write',
+        '按用户的要求修改具名同事的名字，保留原有职责和会话',
+        { botId: '同事 ID', name: '新名字' },
+        async (a) => {
+          const old = bot(a.botId);
+          if (!old) throw Error('找不到同事');
+          return saveBot({ ...old, name: a.name });
+        }
+      ),
+      mk(
+        'create_group',
+        'write',
+        '创建共享讨论群',
+        {
+          title: '群名',
+          members: { type: 'array', items: { type: 'string' }, description: '成员 ID' },
+        },
+        async (a) => {
+          const id = s.createGroup(a.title, a.members);
+          changed();
+          return id;
+        }
+      ),
+      mk(
+        'group_post',
+        'write',
+        '以本人身份在已加入的群中公开发布消息',
+        { group: '群 ID', text: '正文' },
+        async (a) => {
+          const g = chat(a.group);
+          if (g?.kind !== 'group' || !JSON.parse(g.members).includes(b.id))
+            throw Error('未加入此群');
+          s.append(g.id, b.id, a.text);
+          changed();
+          return '已发布';
+        }
+      ),
+      mk('list_groups', 'internal', '列出本人加入的群', {}, async () =>
+        JSON.stringify(
+          s
+            .all("SELECT id,title,members FROM chats WHERE kind='group'")
+            .filter((g) => JSON.parse(g.members).includes(b.id))
+        )
+      ),
+      mk(
+        'delegate_to_bot',
+        'internal',
+        '向同事求助并取得答复；如缺资料会直接返回问题。可并行委托不同同事。',
+        { botId: '同事 ID', goal: '子任务与必须遵守的限制', material: '只提供完成此事所需的材料' },
+        async (a) => {
+          const h = bot(a.botId);
+          if (!h || ctx.chain.includes(h.id)) throw Error('同事不存在或委托循环');
+          const id = randomUUID();
+          s.run(
+            'INSERT INTO delegations VALUES(?,?,?,?,?,?,?)',
+            id,
+            ctx.chat,
+            b.id,
+            h.id,
+            a.goal,
+            '进行中',
+            ''
+          );
+          activity(ctx, b, '正在请教 ' + h.name);
+          try {
+            const reply = await execute({ ...ctx, chain: [...ctx.chain, h.id], nested: true }, h, [
+              {
+                role: 'user',
+                content:
+                  '来自 ' +
+                  b.name +
+                  ' 的委托。缺资料时直接提出具体问题。\n' +
+                  a.goal +
+                  '\n' +
+                  (a.material || ''),
+              },
+            ]);
+            s.run('UPDATE delegations SET status=?,summary=? WHERE id=?', '已回复', reply, id);
+            return reply;
+          } catch (e) {
+            s.run("UPDATE delegations SET status='中断' WHERE id=?", id);
+            throw e;
+          }
+        },
+        ['botId', 'goal']
+      ),
+      mk('read_memory', 'read', '读取自己的长期记忆', {}, async () => bot(b.id).memory),
+      mk('write_memory', 'write', '保存自己的长期记忆', { text: '更新后完整记忆' }, async (a) => {
+        s.run('UPDATE bots SET memory=? WHERE id=?', a.text, b.id);
+        return '已记住';
+      }),
+      mk(
+        'schedule_task',
+        'write',
+        '建立本人长期职责。定时按间隔运行，文件变化按指定绝对路径运行。',
+        {
+          goal: '职责目标',
+          kind: { type: 'string', enum: ['timer', 'watch'] },
+          seconds: { type: 'integer' },
+          firstAt: '首次到点的 ISO 日期时间，可含时区',
+          path: '观察的文件',
+          missed: { type: 'string', enum: ['merge', 'skip'] },
+        },
+        (a) => scheduler.create({ ...a, chat: ctx.chat, bot: b.id }),
+        ['goal', 'kind']
+      ),
+      mk(
+        'list_duties',
+        'read',
+        '查看本人负责的职责。主 Bot 可查看团队职责的负责人、目标与状态。',
+        {},
+        async () =>
+          JSON.stringify(
+            b.id === 'kbot'
+              ? s.all('SELECT bot,goal,enabled,state,due FROM duties')
+              : s.all('SELECT goal,enabled,state,due FROM duties WHERE bot=?', b.id)
+          )
+      )
+    );
+    let suggested = false;
+    if (ctx.duty)
+      built.push(
+        mk(
+          'suggest',
+          'internal',
+          '职责外的问题带依据请用户决定。同一问题使用稳定的 topic，已处理的问题保持安静。',
+          { topic: '稳定事项标识', body: '依据、建议和需要的决定' },
+          async (a) => {
+            suggested = true;
+            const r = s.run(
+              "INSERT OR IGNORE INTO suggestions VALUES(?,?,?,?,?,'待决定')",
+              ctx.duty,
+              a.topic,
+              ctx.chat,
+              ctx.chain[0],
+              a.body
+            );
+            changed();
+            return r.changes ? '建议已登记' : '此事项已经登记或处理，不再提醒';
+          }
+        )
+      );
+    if (extras)
+      built.push(
+        ...(await extras.tools({
+          bot: b,
+          settings: integrationSettings(),
+          workspace,
+          signal: ctx.signal,
+        }))
+      );
+    const tools = (ctx.discussion ? [] : built).map((t) => ({
+      ...t,
+      execute: async (args) => {
+        const hint =
+          args.path ||
+          args.command ||
+          args.goal ||
+          args.group ||
+          args.topic ||
+          args.name ||
+          (args.server
+            ? [args.server, args.tool, JSON.stringify(args.args ?? {})].filter(Boolean).join(' ')
+            : '');
+        const titles = {
+          read_file: '读取文件',
+          list_files: '查看目录',
+          write_file: '写入文件',
+          run_command: '执行命令',
+          delegate_to_bot: '请教同事',
+          schedule_task: '建立长期职责',
+          call_mcp: '调用 MCP',
+        };
+        const target = ['read_file', 'write_file', 'list_files'].includes(t.name)
+          ? resolve(workspace, args.path)
+          : hint;
+        const label = auth.redact((titles[t.name] || t.name) + ' ' + String(target).slice(0, 400));
+        activity(ctx, b, label);
+        const actionId = JSON.stringify([b.id, t.name, args]);
+        if (ctx.denied.has(actionId) || !(await permit(t, args, ctx, b, label))) {
+          ctx.denied.add(actionId);
+          return '用户或授权策略拒绝了此动作，未执行。';
+        }
+        ctx.signal.throwIfAborted();
+        if (!ctx.silent && !['read', 'internal'].includes(t.effect))
+          s.run('UPDATE inflight SET action=? WHERE chat=?', label, ctx.chat);
+        const result = await t.execute(args);
+        ctx.signal.throwIfAborted();
+        if (t.name === 'write_file' && !ctx.silent) {
+          s.run('INSERT OR IGNORE INTO files VALUES(?,?)', ctx.chat, result);
+          changed();
+        }
+        return auth.redact(typeof result === 'string' ? result : JSON.stringify(result));
+      },
+    }));
+    const prompt = [
+      b.role,
+      '本机时间 ' + new Date(clock()).toString(),
+      '你是 ' +
+        b.name +
+        '，工作目录 ' +
+        workspace +
+        '。以用户目标为准，使用工具实际完成工作。被委托时只回给委托人。缺资料时说清问题等待补件；有结果就交付。不要虚构操作。',
+      ctx.nested ? '请遵守原委托中传递的约束。' : '',
+      b.memory ? '本人长期记忆：' + b.memory : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    activity(ctx, b, '正在思考 · ' + b.name);
+    const stream = auth.stream((text) => {
+      if (ctx.nested || ctx.silent || ctx.signal.aborted) return;
+      const entry = live.get(ctx.chat);
+      if (entry) entry.text += text;
+      event({ type: 'text_delta', chat: ctx.chat, bot: b.id, text });
+    });
+    const answer = await engine.runTurn({
+      bot: { ...b, role: prompt },
+      connection: connection(b),
+      messages,
+      tools,
+      signal: ctx.signal,
+      onEvent: (e) => {
+        if (e.type === 'text_delta') stream.push(e.text);
+      },
+    });
+    stream.finish();
+    ctx.signal.throwIfAborted();
+    if (!clean(answer)) throw Error('模型没有返回正文');
+    return suggested ? quiet : auth.redact(answer);
+  }
+  function integrationSettings() {
+    return JSON.parse(s.one("SELECT v FROM settings WHERE k='integrations'")?.v ?? '{}');
+  }
+  async function run({ chat: id, actor, text, scheduled }) {
+    const c = chat(id);
+    if (!c) throw Error('找不到对话');
+    const members = JSON.parse(c.members),
+      route = c.kind === 'group' && !actor;
+    const b = bot(actor || members[0]);
+    actor = b?.id;
+    if (!b || !c || !JSON.parse(c.members).includes(actor)) throw Error('请选择此对话的一位成员');
+    if (active.has(id)) throw Error('本对话有工作正在进行');
+    connection(b);
+    const controller = new AbortController();
+    active.set(id, { controller, duty: scheduled?.id });
+    live.set(id, { chat: id, bot: actor, label: '正在连接', text: '' });
+    try {
+      if (!scheduled)
+        s.atomic(() => {
+          s.append(id, 'user', text);
+          s.run('INSERT INTO inflight VALUES(?,?,?)', id, actor, '');
+        });
+      changed();
+      const messages = scheduled
+        ? [
+            {
+              role: 'user',
+              content:
+                '执行长期职责。正常只答 ' +
+                quiet +
+                '，需要用户决定的职责外事项用 suggest 工具，已登记的建议保持静默。仅有应告知的进展时直接回复。\n' +
+                text,
+            },
+          ]
+        : transcript(id, actor);
+      let responders = [b],
+        discussion = false;
+      if (route) {
+        const roster = members.map((id) => ({ id, name: bot(id).name, role: bot(id).role }));
+        const addressed = roster.filter((m) => text.includes('@' + m.name));
+        const raw = await engine.runTurn({
+          bot: {
+            ...b,
+            role: '为当前群选择适合发言的成员。只输出 JSON {"members":["成员ID"],"discussion":true}。普通讨论或先别开工用 true，明确委托做事用 false。通知可无人回应。按需要选一位或多位，避免重复。',
+          },
+          connection: connection(b),
+          messages: [
+            { role: 'user', content: JSON.stringify({ roster, messages: messages.slice(-6) }) },
+          ],
+          tools: [],
+          signal: controller.signal,
+          onEvent: () => {},
+        });
+        const normalized = raw.trim().replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/gi, '');
+        let decision;
+        try {
+          decision = JSON.parse(normalized);
+        } catch {
+          throw Error('无法确定群内分工，请在输入框旁选择接单同事');
+        }
+        if (!Array.isArray(decision.members)) throw Error('群内人选需要澄清');
+        discussion = decision.discussion !== false;
+        const ids = addressed.length
+          ? addressed.map((m) => m.id)
+          : decision.members.filter((id) => members.includes(id));
+        responders = [...new Set(ids)].map(bot);
+      }
+      let reply = '';
+      for (const member of responders) {
+        const entry = live.get(id);
+        if (entry) {
+          entry.bot = member.id;
+          entry.text = '';
+        }
+        reply = await execute(
+          {
+            chat: id,
+            goal: text,
+            chain: [member.id],
+            denied: new Set(),
+            signal: controller.signal,
+            silent: !!scheduled,
+            duty: scheduled?.id,
+            discussion,
+          },
+          member,
+          route ? transcript(id, member.id) : messages
+        );
+        if (!scheduled || reply.trim() !== quiet) s.append(id, member.id, reply);
+        changed();
+      }
+      return reply;
+    } catch (e) {
+      if (!scheduled)
+        s.append(
+          id,
+          'system',
+          controller.signal.aborted
+            ? '已取消'
+            : ('未完成 · ' + auth.redact(e.message)).slice(0, 700)
+        );
+      throw e;
+    } finally {
+      if (!scheduled) s.run('DELETE FROM inflight WHERE chat=?', id);
+      active.delete(id);
+      live.delete(id);
+      changed();
+    }
+  }
+  const scheduler = duties(
+    s,
+    async (d) => {
+      try {
+        return await run({
+          chat: d.chat,
+          actor: d.bot,
+          text: d.goal + (d.path ? '\n观察文件 ' + d.path : ''),
+          scheduled: d,
+        });
+      } catch (error) {
+        if (s.one('SELECT enabled FROM duties WHERE id=?', d.id)?.enabled)
+          s.append(
+            d.chat,
+            'system',
+            '长期职责「' + d.goal + '」已暂停待核对。' + auth.redact(error.message)
+          );
+        throw error;
+      }
+    },
+    changed,
+    clock,
+    (id) => active.has(id)
+  );
+  function snapshot(id = 'kbot') {
+    return {
+      bots: s.all('SELECT id,name,role,connection,mode,engine FROM bots'),
+      chats: s.all('SELECT * FROM chats').map((c) => ({ ...c, members: JSON.parse(c.members) })),
+      messages: s.all('SELECT * FROM messages WHERE chat=? ORDER BY seq', id),
+      connections: s
+        .all('SELECT * FROM connections')
+        .map((c) => ({ ...c, maskedKey: auth.get(c.id) ? '••••••••' : '' })),
+      providers: engine.listProviders(),
+      pending: [...pending.values()].map(({ settle, chain, ...p }) => p),
+      live: [...live.values()],
+      duties: s.all('SELECT * FROM duties WHERE chat=?', id),
+      suggestions: s.all("SELECT * FROM suggestions WHERE chat=? AND state='待决定'", id),
+      files: s.all('SELECT path FROM files WHERE chat=?', id),
+      integrations: integrationSettings(),
+    };
+  }
+  function submit(v) {
+    if (!clean(v.text)) throw Error('请输入内容');
+    const c = chat(v.chat);
+    if (!c) throw Error('找不到对话');
+    const members = JSON.parse(c.members);
+    if (v.actor && !members.includes(v.actor)) throw Error('请选择群内同事');
+    if (active.has(c.id)) throw Error('请等待当前工作或先停止');
+    connection(bot(v.actor || members[0]));
+    void run(v).catch(() => {});
+    return true;
+  }
+  return {
+    snapshot,
+    saveConnection,
+    saveBot,
+    submit,
+    run,
+    tick: scheduler.tick,
+    removeConnection(id) {
+      s.run('DELETE FROM connections WHERE id=?', id);
+      auth.set(id, '');
+      changed();
+    },
+    createGroup(v) {
+      const id = s.createGroup(v.title, v.members);
+      changed();
+      return id;
+    },
+    decide({ id, allow }) {
+      const p = pending.get(id);
+      if (!p) throw Error('此决定已结束');
+      p.settle(allow === true);
+    },
+    stop(id) {
+      active.get(id)?.controller.abort();
+    },
+    createDuty: (v) => {
+      if (!chat(v.chat) || !JSON.parse(chat(v.chat).members).includes(v.bot))
+        throw Error('请选择此对话中的负责人');
+      return scheduler.create(v);
+    },
+    toggleDuty({ id, enabled }) {
+      const d = s.one('SELECT * FROM duties WHERE id=?', id);
+      if (!d) throw Error('找不到职责');
+      if (active.get(d.chat)?.duty === id) active.get(d.chat).controller.abort();
+      s.run(
+        'UPDATE duties SET enabled=?,state=? WHERE id=?',
+        enabled ? 1 : 0,
+        enabled ? '就绪' : '已暂停',
+        id
+      );
+      changed();
+    },
+    suggestion({ duty, topic, choice }) {
+      if (!['接受', '忽略', '拒绝'].includes(choice)) throw Error('无效决定');
+      const a = s.one(
+        "SELECT * FROM suggestions WHERE duty=? AND topic=? AND state='待决定'",
+        duty,
+        topic
+      );
+      if (!a) throw Error('已处理');
+      if (choice === '接受')
+        submit({ chat: a.chat, actor: a.bot, text: '同意继续办理这项建议：' + a.body });
+      s.run('UPDATE suggestions SET state=? WHERE duty=? AND topic=?', choice, duty, topic);
+      changed();
+    },
+    saveIntegrations(v) {
+      extras.validate(v);
+      s.run("INSERT OR REPLACE INTO settings VALUES('integrations',?)", JSON.stringify(v));
+      changed();
+    },
+    redact: auth.redact,
+    close() {
+      closed = true;
+      for (const a of active.values()) a.controller.abort();
+      if (!active.size) s.db.close();
+    },
+  };
+}

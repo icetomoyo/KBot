@@ -1,0 +1,364 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import { mkdtemp, readFile, writeFile, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import electron from 'electron';
+
+const root = await mkdtemp(join(tmpdir(), 'kbot-desktop-m1-'));
+const notes = join(root, 'notes.txt'),
+  minutes = join(root, 'actions.md'),
+  release = join(root, 'release.md');
+await writeFile(notes, '负责人：图文专员；交付日：周五。');
+const ids = {},
+  requests = [];
+let dutyChecks = 0;
+let helperState = 'missing';
+const server = createServer(async (req, res) => {
+  const chunks = [];
+  for await (const c of req) chunks.push(c);
+  const body = JSON.parse(Buffer.concat(chunks)),
+    history = body.messages;
+  requests.push(body.model);
+  const latest = history.at(-1),
+    tool = (name, args) => ({
+      tool_calls: [
+        {
+          index: 0,
+          id: 'call_' + requests.length,
+          type: 'function',
+          function: { name, arguments: JSON.stringify(args) },
+        },
+      ],
+    });
+  let out;
+  if (
+    history.some(
+      (m) =>
+        m.role === 'user' && typeof m.content === 'string' && m.content.includes('执行长期职责。')
+    )
+  ) {
+    if (latest.role !== 'tool') {
+      dutyChecks++;
+      out = tool('read_file', { path: notes });
+    } else if (
+      history.at(-2)?.tool_calls?.[0]?.function?.name === 'read_file' &&
+      String(latest.content).includes('缺负责人')
+    ) {
+      out = tool('suggest', { topic: 'missing-owner', body: '记录缺负责人，需要补查负责人吗？' });
+    } else out = { content: '[静默]' };
+  } else if (body.model === 'writer') {
+    if (
+      history[0]?.content?.includes('发布专员') ||
+      history.some((m) => m.role === 'user' && String(m.content).includes('来自 发布专员'))
+    )
+      out = { content: helperState === 'missing' ? '需要补充发布版本。' : '明细显示 v8。' };
+    else if (latest.role !== 'tool') out = tool('read_file', { path: notes });
+    else if (history.at(-2)?.tool_calls?.[0]?.function?.name === 'read_file')
+      out = tool('write_file', { path: minutes, content: '# 行动项\n图文专员 · 周五' });
+    else
+      out = {
+        content: String(latest.content).includes('拒绝') ? '已保留原文件。' : '已交付行动项。',
+      };
+  } else {
+    if (latest.role !== 'tool')
+      out = tool('delegate_to_bot', {
+        botId: ids.writer,
+        goal: '请核对发布版本',
+        material: helperState === 'missing' ? '' : '明细 v8',
+      });
+    else if (history.at(-2)?.tool_calls?.[0]?.function?.name === 'delegate_to_bot')
+      out =
+        helperState === 'missing'
+          ? { content: '需要补充发布版本。' }
+          : tool('write_file', { path: release, content: '# 发布说明\n' + latest.content });
+    else out = { content: '发布说明已交付。' };
+  }
+  res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+  const chunk = (delta, finish_reason) =>
+    res.write(
+      'data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + '\n\n'
+    );
+  chunk(out, null);
+  chunk({}, out.tool_calls ? 'tool_calls' : 'stop');
+  res.end('data: [DONE]\n\n');
+});
+server.listen(0, '127.0.0.1');
+await once(server, 'listening');
+const baseUrl = 'http://127.0.0.1:' + server.address().port + '/v1';
+const delay = (n) => new Promise((r) => setTimeout(r, n));
+async function until(fn, desc) {
+  let last;
+  for (let n = 0; n < 120; n++) {
+    try {
+      const v = await fn();
+      if (v) return v;
+    } catch (e) {
+      last = e;
+    }
+    await delay(100);
+  }
+  throw Error(desc + ' ' + (last?.message ?? ''));
+}
+let child,
+  socket,
+  logs = '';
+async function open() {
+  const env = { ...process.env, KBOT_WORKBENCH_NODE: process.execPath, KBOT_WORKBENCH_HOME: root };
+  delete env.ELECTRON_RUN_AS_NODE;
+  child = spawn(
+    electron,
+    [
+      '--remote-debugging-address=127.0.0.1',
+      '--remote-debugging-port=0',
+      fileURLToPath(new URL('..', import.meta.url)),
+    ],
+    { env, stdio: ['ignore', 'pipe', 'pipe'] }
+  );
+  child.stdout.on('data', (d) => {
+    logs = (logs + d).slice(-2200);
+  });
+  child.stderr.on('data', (d) => {
+    logs = (logs + d).slice(-2200);
+  });
+  const target = await until(async () => {
+    const match = logs.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/);
+    if (!match) return;
+    return (await (await fetch('http://127.0.0.1:' + match[1] + '/json/list')).json()).find((t) =>
+      t.url.endsWith('index.html')
+    );
+  }, '窗口没有就绪');
+  socket = new WebSocket(target.webSocketDebuggerUrl);
+  await once(socket, 'open');
+  let sequence = 0;
+  const waiters = new Map();
+  socket.onmessage = (e) => {
+    const m = JSON.parse(e.data),
+      resolve = waiters.get(m.id);
+    if (resolve) {
+      waiters.delete(m.id);
+      resolve(m);
+    }
+  };
+  const evaluate = async (expression) => {
+    const id = ++sequence;
+    const p = new Promise((resolve) => waiters.set(id, resolve));
+    socket.send(
+      JSON.stringify({
+        id,
+        method: 'Runtime.evaluate',
+        params: { expression, awaitPromise: true, returnByValue: true },
+      })
+    );
+    const r = await p;
+    if (r.result?.exceptionDetails)
+      throw Error(
+        r.result.exceptionDetails.exception?.description || r.result.exceptionDetails.text
+      );
+    return r.result?.result.value;
+  };
+  await until(
+    () => evaluate('document.querySelector("#head")?.innerText.includes("KBot")'),
+    '未显示 KBot'
+  );
+  return evaluate;
+}
+async function close() {
+  socket?.close();
+  if (child && child.exitCode === null) {
+    const ended = once(child, 'exit');
+    child.kill();
+    await ended;
+  }
+  logs = '';
+}
+try {
+  let ev = await open();
+  const click = (id) => ev('document.getElementById(' + JSON.stringify(id) + ').click()');
+  const btn = async (selector, word) => {
+    await until(
+      () =>
+        ev(
+          '(()=>{const b=[...document.querySelectorAll(' +
+            JSON.stringify(selector) +
+            ')].find(e=>e.textContent.includes(' +
+            JSON.stringify(word) +
+            '));if(!b)return false;b.click();return true})()'
+        ),
+      '找不到 ' + word
+    );
+  };
+  const save = async (values) => {
+    await ev(
+      'Object.entries(' +
+        JSON.stringify(values) +
+        ').forEach(([k,v])=>document.querySelector("#form").elements.namedItem(k).value=v); document.querySelector("#save").click()'
+    );
+    await until(() => ev('!document.querySelector("dialog").open'), '表单保存失败');
+  };
+  const addConnection = async (model) => {
+    await click('services');
+    await btn('#panel button', '添加连接');
+    await save({ name: model, baseUrl, model, apiKey: 'example-' + model });
+  };
+  await addConnection('writer');
+  await addConnection('publisher');
+  const snapshot = () => ev('window.kbot.call("snapshot","kbot")');
+  const addBot = async (name, model, mode) => {
+    await click('add');
+    await btn('#panel button', '添加具名');
+    const state = await snapshot();
+    await save({
+      name,
+      connection: state.connections.find((c) => c.model === model).id,
+      role: '核对工作资料',
+      mode,
+    });
+    return (await snapshot()).bots.find((b) => b.name === name).id;
+  };
+  ids.writer = await addBot('图文专员', 'writer', 'ask-on-write');
+  async function send(text) {
+    await ev(
+      'document.querySelector("#input").value=' +
+        JSON.stringify(text) +
+        ';document.querySelector("#send").click()'
+    );
+  }
+  const idle = () =>
+    until(
+      () =>
+        ev(
+          '!document.querySelector("#send").disabled && !document.querySelector("#input").value && document.querySelector("#thread").querySelector(".message:not(.mine)")'
+        ),
+      '对话未完成'
+    );
+  await send('读取会议笔记并写行动项 ' + notes);
+  await until(
+    () => ev('document.querySelector("#decisions").innerText.includes("允许一次")'),
+    '未观察到写入决定'
+  );
+  await btn('#decisions button', '拒绝');
+  await idle();
+  await assert.rejects(stat(minutes));
+  await send('现在请写出行动项');
+  await until(
+    () => ev('document.querySelector("#decisions").innerText.includes("允许一次")'),
+    '未出现第二次写入决定'
+  );
+  await btn('#decisions button', '允许一次');
+  await until(
+    () => ev('document.querySelector("#thread").innerText.includes("actions.md")'),
+    '文件未交付'
+  );
+  assert.match(await readFile(minutes, 'utf8'), /图文专员 · 周五/);
+  await addBot('发布专员', 'publisher', 'full-access');
+  await send('请同事核对版本并起草说明');
+  await until(
+    () => ev('document.querySelector("#thread").innerText.includes("需要补充发布版本")'),
+    '原私聊没有收到补件问题'
+  );
+  helperState = 'ready';
+  await send('补充明细，版本 v8');
+  await until(
+    () => ev('document.querySelector("#thread").innerText.includes("release.md")'),
+    '原私聊未交付'
+  );
+  assert.match(await readFile(release, 'utf8'), /明细显示 v8/);
+  const count = requests.length;
+  await close();
+  ev = await open();
+  await btn('#people button', '发布专员');
+  await until(
+    () => ev('document.querySelector("#thread").innerText.includes("release.md")'),
+    '重开未恢复'
+  );
+  assert.equal(requests.length, count);
+  await click('jobs');
+  await btn('#panel button', '添加职责');
+  await save({ goal: '跟进发布记录', kind: 'watch', path: notes, seconds: '30', missed: 'merge' });
+  await click('background');
+  await until(() => ev('document.visibilityState==="hidden"'), '窗口没有进入后台');
+  await writeFile(notes, '记录正常。');
+  await until(() => dutyChecks >= 1, '窗口关闭到托盘后未巡查文件').catch(async (e) => {
+    console.error({
+      root,
+      dutyChecks,
+      requests: requests.length,
+      exit: child.exitCode,
+      marker: await readFile(notes, 'utf8'),
+    });
+    throw e;
+  });
+  await until(
+    () =>
+      ev('window.kbot.call("snapshot",' + JSON.stringify(ids.writer) + ').then(x=>!x.live.length)'),
+    '巡查未结算'
+  );
+  const second = spawn(electron, [fileURLToPath(new URL('..', import.meta.url))], {
+    env: { ...process.env, KBOT_WORKBENCH_HOME: root, KBOT_WORKBENCH_NODE: process.execPath },
+    stdio: 'ignore',
+  });
+  await once(second, 'exit');
+  await until(async () => {
+    if (process.platform !== 'win32') return ev('document.visibilityState==="visible"');
+    const { stdout } = await promisify(execFile)(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        '(Get-Process -Id ' + child.pid + ').MainWindowTitle',
+      ],
+      { windowsHide: true }
+    );
+    return stdout.includes('KBot');
+  }, '再次启动未恢复原进程的可见窗口');
+  await close();
+  await writeFile(notes, '缺负责人。');
+  ev = await open();
+  await btn('#people button', '发布专员');
+  await until(
+    () => ev('document.querySelector("#decisions").innerText.includes("需要补查负责人")'),
+    '重开没有补查变更'
+  );
+  await btn('#decisions button', '忽略');
+  await writeFile(notes, '缺负责人，补充第二项。');
+  await until(() => dutyChecks === 3, '文件二次变化未触发');
+  await until(
+    () => ev('window.kbot.call("snapshot","kbot").then(x=>!x.live.length)'),
+    '第二次变更未结算'
+  );
+  assert.ok(
+    !(await ev('document.querySelector("#decisions").innerText.includes("需要补查负责人")'))
+  );
+  await click('jobs');
+  await btn('#panel button', '暂停');
+  await writeFile(notes, '缺负责人，已经暂停');
+  await delay(3200);
+  assert.equal(dutyChecks, 3);
+  console.log(
+    JSON.stringify({
+      desktop: true,
+      root,
+      minutes,
+      release,
+      interactiveLocalRequests: count,
+      paidRequests: 0,
+      coldRestart: true,
+      backgroundDutyChecks: dutyChecks,
+      ignoredSuppressed: true,
+      pauseStoppedReads: true,
+    })
+  );
+} catch (e) {
+  console.error(logs);
+  throw e;
+} finally {
+  await close();
+  server.closeAllConnections();
+  server.close();
+}

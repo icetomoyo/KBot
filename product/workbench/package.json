@@ -1,0 +1,17 @@
+{
+  "name": "@kbot/workbench",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "desktop/main.mjs",
+  "packageManager": "pnpm@11.28.5",
+  "scripts": {
+    "start": "node desktop/launch.mjs",
+    "test": "node --test test/*.test.mjs engines/kodax/*.test.mjs",
+    "test:desktop": "node test/desktop.mjs"
+  },
+  "dependencies": {
+    "@kodax-ai/kodax": "0.7.97-rc.3",
+    "electron": "45.3.1"
+  }
+}

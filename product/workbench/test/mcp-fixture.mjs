@@ -1,0 +1,29 @@
+import { createInterface } from 'node:readline';
+import { writeFileSync } from 'node:fs';
+const lines = createInterface({ input: process.stdin });
+for await (const line of lines) {
+  const m = JSON.parse(line);
+  if (!('id' in m)) continue;
+  let result = {};
+  if (m.method === 'initialize')
+    result = {
+      protocolVersion: m.params.protocolVersion,
+      capabilities: { tools: {} },
+      serverInfo: { name: 'local-check', version: '1' },
+    };
+  if (m.method === 'tools/list')
+    result = {
+      tools: [
+        {
+          name: 'lookup_note',
+          description: 'Return the note',
+          inputSchema: { type: 'object', properties: {} },
+        },
+      ],
+    };
+  if (m.method === 'tools/call') {
+    writeFileSync(process.argv[2], 'once');
+    result = { content: [{ type: 'text', text: 'note-41' }] };
+  }
+  console.log(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }));
+}

@@ -1,0 +1,74 @@
+import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { mkdirSync } from 'node:fs';
+
+export function openStore(root) {
+  mkdirSync(root, { recursive: true });
+  const db = new DatabaseSync(join(root, 'workbench.sqlite'));
+  db.exec(`
+    PRAGMA journal_mode=WAL;
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE IF NOT EXISTS connections(id TEXT PRIMARY KEY,name TEXT,provider TEXT,protocol TEXT,baseUrl TEXT,model TEXT);
+    CREATE TABLE IF NOT EXISTS bots(id TEXT PRIMARY KEY,name TEXT NOT NULL,role TEXT,connection TEXT REFERENCES connections(id) ON DELETE SET NULL,mode TEXT,engine TEXT DEFAULT 'kodax',memory TEXT DEFAULT '');
+    CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY,title TEXT,kind TEXT,members TEXT);
+    CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY,chat TEXT REFERENCES chats(id),author TEXT,body TEXT,stamp INTEGER);
+    CREATE TABLE IF NOT EXISTS delegations(id TEXT PRIMARY KEY,chat TEXT,owner TEXT,helper TEXT,goal TEXT,status TEXT,summary TEXT);
+    CREATE TABLE IF NOT EXISTS duties(id TEXT PRIMARY KEY,chat TEXT,bot TEXT,goal TEXT,kind TEXT,period INTEGER,path TEXT,due INTEGER,marker TEXT,missed TEXT,enabled INTEGER,state TEXT,lastAdvice TEXT);
+  `);
+  const run = (s, ...p) => db.prepare(s).run(...p);
+  const all = (s, ...p) => db.prepare(s).all(...p);
+  const one = (s, ...p) => db.prepare(s).get(...p);
+  const atomic = (fn) => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const value = fn();
+      db.exec('COMMIT');
+      return value;
+    } catch (e) {
+      db.exec('ROLLBACK');
+      throw e;
+    }
+  };
+  function createBot(
+    { name, role = '', connection = null, mode = 'ask-on-write' },
+    id = randomUUID()
+  ) {
+    if (!name?.trim()) throw Error('请填写同事姓名');
+    return atomic(() => {
+      run(
+        'INSERT INTO bots(id,name,role,connection,mode) VALUES(?,?,?,?,?)',
+        id,
+        name.trim(),
+        role,
+        connection,
+        mode
+      );
+      run('INSERT INTO chats VALUES(?,?,?,?)', id, name.trim(), 'direct', JSON.stringify([id]));
+      return id;
+    });
+  }
+  if (!one("SELECT id FROM bots WHERE id='kbot'"))
+    createBot({ name: 'KBot', role: '个人助理与团队协调' }, 'kbot');
+  function createGroup(title, members) {
+    const ids = [...new Set(members)];
+    if (
+      !title?.trim() ||
+      !ids.length ||
+      ids.some((id) => !one('SELECT id FROM bots WHERE id=?', id))
+    )
+      throw Error('请选择有效成员和群名');
+    const id = randomUUID();
+    run('INSERT INTO chats VALUES(?,?,?,?)', id, title.trim(), 'group', JSON.stringify(ids));
+    return id;
+  }
+  const append = (chat, author, body) =>
+    run(
+      'INSERT INTO messages(chat,author,body,stamp) VALUES(?,?,?,?)',
+      chat,
+      author,
+      body,
+      Date.now()
+    );
+  return { db, run, all, one, atomic, append, createBot, createGroup };
+}

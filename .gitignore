@@ -1,0 +1,5 @@
+# Local dependencies and isolated product/test state
+**/node_modules/
+product/.data/
+product/.checks/
+product/.reference/

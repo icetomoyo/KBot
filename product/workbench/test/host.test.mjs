@@ -1,0 +1,272 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, writeFile, readFile, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { workbench } from '../core/workbench.mjs';
+import { extensions } from '../engines/kodax/extensions.mjs';
+import { fileURLToPath } from 'node:url';
+import { authStore } from '../core/auth-store.mjs';
+
+const profile = () => mkdtemp(join(tmpdir(), 'kbot-workbench-test-'));
+const connect = (app, model) =>
+  app.saveConnection({
+    name: model,
+    model,
+    baseUrl: 'http://localhost:19000/v1',
+    protocol: 'openai',
+    apiKey: 'secret-' + model,
+  });
+const tool = (turn, name, args) => turn.tools.find((t) => t.name === name).execute(args);
+
+test('跨流式片段也遮住凭据', async () => {
+  const store = authStore(await profile());
+  store.set('test', 'local-example-credential');
+  let visible = '';
+  const stream = store.stream((s) => {
+    visible += s;
+  });
+  stream.push('A local-exam');
+  stream.push('ple-cred');
+  stream.push('ential B');
+  stream.finish();
+  assert.equal(visible, 'A [已隐藏] B');
+});
+
+test('同事求助、返回补件问题、下一条消息继续、写入权限及原处交付', async () => {
+  const root = await profile(),
+    dest = join(root, 'result.md');
+  let helper,
+    owner,
+    step = 0;
+  const events = [];
+  const engine = {
+    listProviders: () => [],
+    async runTurn(t) {
+      if (t.bot.id === helper) {
+        assert.equal(t.connection.model, 'helper');
+        if (step === 0) return '需要发布明细的版本号';
+        assert.equal(await tool(t, 'read_file', { path: dest }).catch(() => null), null);
+        return '已核对 v7';
+      }
+      assert.equal(t.connection.model, 'owner');
+      const reply = await tool(t, 'delegate_to_bot', {
+        botId: helper,
+        goal: '请核对版本',
+        material: step ? '用户补充 v7' : '',
+      });
+      if (!step) return reply;
+      assert.ok(t.messages.some((m) => m.content.includes('需要发布明细')));
+      const written = await tool(t, 'write_file', { path: dest, content: reply });
+      t.onEvent({ type: 'text_delta', text: reply });
+      return written;
+    },
+  };
+  const app = workbench({ root, engine, emit: (e) => events.push(e) });
+  owner = app.saveBot({ name: '发布', connection: connect(app, 'owner'), mode: 'ask-on-write' });
+  helper = app.saveBot({ name: '核对', connection: connect(app, 'helper'), mode: 'full-access' });
+  assert.match(await app.run({ chat: owner, actor: owner, text: '请核对材料' }), /需要/);
+  step++;
+  const done = app.run({ chat: owner, actor: owner, text: '版本是 v7' });
+  while (!app.snapshot(owner).pending.length) await new Promise((r) => setTimeout(r, 5));
+  await assert.rejects(stat(dest));
+  app.decide({ id: app.snapshot(owner).pending[0].id, allow: true });
+  await done;
+  assert.equal(await readFile(dest, 'utf8'), '已核对 v7');
+  assert.ok(events.some((e) => e.type === 'activity' && e.label.includes('请教')));
+  assert.ok(events.some((e) => e.type === 'text_delta'));
+  assert.equal(app.snapshot(owner).files[0].path, dest);
+  assert.ok(!JSON.stringify(app.snapshot()).includes('secret-owner'));
+  app.close();
+  const reopened = workbench({ root, engine });
+  assert.equal(reopened.snapshot(owner).messages.length, 4);
+  assert.equal(reopened.snapshot(owner).files[0].path, dest);
+  reopened.close();
+});
+
+test('长期职责合并、静默、文件变化、建议去重、撤销与重开', async () => {
+  const root = await profile(),
+    file = join(root, 'timeline.txt');
+  await writeFile(file, 'v1');
+  let now = 1000,
+    visits = 0,
+    suggest = false;
+  const engine = {
+    listProviders: () => [],
+    async runTurn(t) {
+      visits++;
+      if (t.tools.some((x) => x.name === 'suggest') && suggest)
+        await tool(t, 'suggest', { topic: 'owner-missing', body: '负责人缺失，是否补查？' });
+      return '[静默]';
+    },
+  };
+  let app = workbench({ root, engine, clock: () => now });
+  connect(app, 'timer');
+  const timer = await app.createDuty({
+    chat: 'kbot',
+    bot: 'kbot',
+    goal: '追踪进展',
+    kind: 'timer',
+    seconds: 5,
+    missed: 'merge',
+  });
+  await app.createDuty({
+    chat: 'kbot',
+    bot: 'kbot',
+    goal: '过期跳过',
+    kind: 'timer',
+    seconds: 5,
+    missed: 'skip',
+  });
+  await app.createDuty({ chat: 'kbot', bot: 'kbot', goal: '关注文件', kind: 'watch', path: file });
+  app.close();
+  now += 22000;
+  app = workbench({ root, engine, clock: () => now });
+  await app.tick({ wake: true });
+  await app.tick();
+  assert.equal(visits, 1);
+  assert.equal(app.snapshot().messages.length, 0);
+  suggest = true;
+  await writeFile(file, 'v2 updated');
+  await app.tick();
+  assert.equal(visits, 2);
+  assert.equal(app.snapshot().suggestions.length, 1);
+  app.suggestion({ ...app.snapshot().suggestions[0], choice: '忽略' });
+  await writeFile(file, 'v3 larger update');
+  await app.tick();
+  assert.equal(app.snapshot().suggestions.length, 0);
+  for (const d of app.snapshot().duties) app.toggleDuty({ id: d.id, enabled: false });
+  const last = visits;
+  now += 70000;
+  await writeFile(file, 'outside');
+  await app.tick();
+  assert.equal(visits, last);
+  assert.ok(app.snapshot().duties.find((x) => x.id === timer && !x.enabled));
+  app.close();
+});
+
+test('auto 判断不确定时在同一工具入口询问，拒绝不改文件', async () => {
+  const root = await profile(),
+    file = join(root, 'declined.txt');
+  let verdict = 'ASK';
+  const engine = {
+    listProviders: () => [],
+    async runTurn(t) {
+      if (!t.tools.length) return verdict;
+      return tool(t, 'write_file', { path: file, content: '内容' });
+    },
+  };
+  const app = workbench({ root, engine });
+  const id = app.saveBot({
+    name: '自动同事',
+    mode: 'auto[llm]',
+    connection: connect(app, 'judge'),
+  });
+  const done = app.run({ chat: id, actor: id, text: '检查' });
+  while (!app.snapshot(id).pending.length) await new Promise((r) => setTimeout(r, 5));
+  app.decide({ id: app.snapshot(id).pending[0].id, allow: false });
+  assert.match(await done, /拒绝/);
+  await assert.rejects(stat(file));
+  verdict = 'ALLOW';
+  await app.run({ chat: id, actor: id, text: '请写入该文件' });
+  assert.equal(await readFile(file, 'utf8'), '内容');
+  assert.equal(app.snapshot(id).pending.length, 0);
+  app.close();
+});
+
+test('同档案组合技能、MCP、文件、命令、记忆与定时，并拦截未获准的 MCP 调用', async () => {
+  const root = await profile(),
+    skill = join(root, 'notes-skill.md'),
+    receipt = join(root, 'mcp-called.txt');
+  await writeFile(skill, '核对发件人的记录');
+  const extras = extensions();
+  const engine = {
+    listProviders: () => [],
+    async runTurn(t) {
+      assert.match(await tool(t, 'read_skill', { name: '核对材料' }), /发件人/);
+      const catalog = await tool(t, 'list_mcp_tools', { server: 'alternate' });
+      assert.match(catalog, /lookup_note/);
+      const reply = await tool(t, 'call_mcp', {
+        server: 'alternate',
+        tool: 'lookup_note',
+        args: {},
+      });
+      if (reply.includes('拒绝')) return reply;
+      assert.match(reply, /note-41/);
+      await tool(t, 'write_memory', { text: '下次核对 note-41' });
+      assert.match(await tool(t, 'read_memory', {}), /note-41/);
+      assert.match(
+        await tool(t, 'run_command', { command: 'echo workbench-ready' }),
+        /workbench-ready/
+      );
+      assert.match(await tool(t, 'read_file', { path: skill }), /发件人/);
+      await tool(t, 'schedule_task', { goal: '跟进', kind: 'timer', seconds: 120 });
+      return 'done';
+    },
+  };
+  const app = workbench({ root, engine, extras });
+  try {
+    connect(app, 'combined');
+    app.saveIntegrations({
+      skills: { 核对材料: skill },
+      servers: {
+        alternate: {
+          command: process.execPath,
+          args: [fileURLToPath(new URL('./mcp-fixture.mjs', import.meta.url)), receipt],
+          type: 'stdio',
+        },
+      },
+    });
+    const first = app.run({ chat: 'kbot', actor: 'kbot', text: '核对材料' });
+    const pending = await Promise.race([
+      first.then(() => {
+        throw Error('没有请求 MCP 批准');
+      }),
+      new Promise((ok, fail) => {
+        let n = 0;
+        const timer = setInterval(() => {
+          const p = app.snapshot().pending[0];
+          if (p || ++n > 1000) {
+            clearInterval(timer);
+            if (p) ok(p);
+            else fail(Error('等待 MCP 超时'));
+          }
+        }, 10);
+      }),
+    ]);
+    assert.match(pending.label, /alternate.*lookup_note/);
+    app.decide({ id: pending.id, allow: false });
+    await first;
+    await assert.rejects(stat(receipt));
+    app.saveBot({ id: 'kbot', name: 'KBot', role: '助理', mode: 'full-access' });
+    assert.equal(await app.run({ chat: 'kbot', actor: 'kbot', text: '再次核对' }), 'done');
+    assert.equal(await readFile(receipt, 'utf8'), 'once');
+    assert.equal(app.snapshot().duties.length, 1);
+  } finally {
+    await extras.close();
+    app.close();
+  }
+});
+
+test('群按职责选择两位发言人，讨论不执行工具', async () => {
+  const root = await profile();
+  let members;
+  const seen = [];
+  const engine = {
+    listProviders: () => [],
+    async runTurn(t) {
+      if (t.bot.role.startsWith('为当前群')) return JSON.stringify({ members, discussion: true });
+      assert.equal(t.tools.length, 0);
+      seen.push(t.bot.id);
+      return t.bot.id === members[0] ? '先听反馈。' : '补充同事的观点。';
+    },
+  };
+  const app = workbench({ root, engine });
+  connect(app, 'group');
+  members = ['kbot', app.saveBot({ name: '协调员', mode: 'full-access' })];
+  const chat = app.createGroup({ title: '发布', members });
+  await app.run({ chat, text: '分别说说，先别开工' });
+  assert.deepEqual(seen, members);
+  assert.equal(app.snapshot(chat).messages.length, 3);
+  app.close();
+});

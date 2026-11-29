@@ -1,0 +1,156 @@
+import {
+  app,
+  BrowserWindow,
+  Tray,
+  Menu,
+  nativeImage,
+  ipcMain,
+  dialog,
+  powerMonitor,
+  shell,
+} from 'electron';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { extname, join } from 'node:path';
+const src = (p) => fileURLToPath(new URL(p, import.meta.url));
+if (process.env.KBOT_WORKBENCH_HOME)
+  app.setPath('userData', join(process.env.KBOT_WORKBENCH_HOME, 'desktop'));
+const single = app.requestSingleInstanceLock();
+if (!single) app.quit();
+else
+  start().catch(() => {
+    dialog.showErrorBox('KBot', '桌面启动失败，请检查工作台依赖与数据目录');
+    app.exit(1);
+  });
+async function start() {
+  let win,
+    host,
+    tray,
+    seq = 0,
+    quitting = false;
+  const requests = new Map();
+  function invoke(op, args) {
+    return new Promise((ok, fail) => {
+      if (!host?.connected) {
+        fail(Error('本机 Host 未连接'));
+        return;
+      }
+      const id = ++seq;
+      requests.set(id, { ok, fail });
+      host.send({ id, op, args });
+    });
+  }
+  const show = () => {
+    if (!win) {
+      createWindow();
+      return;
+    }
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  };
+  app.on('second-instance', show);
+  app.on('window-all-closed', () => {
+    /* Keep the Host alive until the tray Quit action. */
+  });
+  await app.whenReady();
+  host = spawn(process.env.KBOT_WORKBENCH_NODE || 'node', [src('../host.mjs')], {
+    stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+    windowsHide: true,
+  });
+  host.on('message', (m) => {
+    if (m.event) {
+      win?.webContents.send('event', m.event);
+      return;
+    }
+    const req = requests.get(m.id);
+    if (!req) return;
+    requests.delete(m.id);
+    if (m.error) req.fail(Error(m.error));
+    else req.ok(m.value);
+  });
+  host.on('exit', () => {
+    for (const p of requests.values()) p.fail(Error('本机 Host 已退出'));
+    requests.clear();
+    if (!quitting)
+      win?.webContents.send('event', {
+        type: 'host_error',
+        label: '本机 Host 已退出，请重开工作台',
+      });
+  });
+  ipcMain.handle('workbench', async (e, op, args) => {
+    if (!win || e.senderFrame !== win.webContents.mainFrame) throw Error('无效窗口');
+    if (op === 'hide') {
+      win.hide();
+      return;
+    }
+    if (op === 'pickFile')
+      return (await dialog.showOpenDialog(win, { properties: ['openFile'] })).filePaths[0] ?? '';
+    if (op === 'openFile') {
+      const state = await invoke('snapshot', args.chat);
+      if (!state.files.some((x) => x.path === args.path)) throw Error('这份文件不在当前交付列表');
+      const ext = extname(args.path).toLowerCase();
+      if (!['.txt', '.md', '.pdf', '.csv', '.xlsx', '.docx', '.json', '.tsv'].includes(ext)) {
+        shell.showItemInFolder(args.path);
+        return;
+      }
+      const error = await shell.openPath(args.path);
+      if (error) throw Error('无法打开此文件');
+      return;
+    }
+    return invoke(op, args);
+  });
+  function createWindow() {
+    win = new BrowserWindow({
+      width: 1220,
+      height: 810,
+      minWidth: 650,
+      minHeight: 500,
+      backgroundColor: '#f8f8f6',
+      autoHideMenuBar: true,
+      webPreferences: {
+        preload: src('./preload.cjs'),
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+      },
+    });
+    win.on('close', (e) => {
+      if (!quitting) {
+        e.preventDefault();
+        win.hide();
+      }
+    });
+    win.on('closed', () => {
+      win = undefined;
+    });
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (e) => e.preventDefault());
+    return win.loadFile(src('./index.html'));
+  }
+  const size = 32,
+    bitmap = Buffer.alloc(size * size * 4);
+  for (let y = 2; y < 30; y++)
+    for (let x = 2; x < 30; x++) {
+      if ((x < 6 || x > 25) && (y < 6 || y > 25)) continue;
+      const i = (y * size + x) * 4,
+        eye = y > 11 && y < 18 && ((x > 8 && x < 12) || (x > 19 && x < 23));
+      bitmap.set(eye ? [250, 245, 233, 255] : [88, 101, 42, 255], i);
+    }
+  tray = new Tray(nativeImage.createFromBitmap(bitmap, { width: size, height: size }));
+  tray.setToolTip('KBot · 数字同事');
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: '打开 KBot', click: show },
+      { label: '退出 KBot', click: () => app.quit() },
+    ])
+  );
+  tray.on('click', show);
+  powerMonitor.on('resume', () => host?.connected && host.send({ op: 'wake' }));
+  app.on('before-quit', () => {
+    quitting = true;
+    tray.destroy();
+    if (host?.connected) host.disconnect();
+  });
+  await createWindow();
+}
