@@ -16,6 +16,8 @@ export function softwareSettings({
 }) {
   let section,
     connectionId,
+    providerId,
+    query,
     firstRun,
     opener,
     revision = 0;
@@ -30,15 +32,18 @@ export function softwareSettings({
     if (opener?.isConnected && opener.getClientRects().length) opener.focus();
     else $('input').focus();
   }
-  function open(page = 'connections', first = false) {
+  function open(page = 'connections', first = false, service) {
     if (!section) opener = document.activeElement;
     firstRun = first;
     section = page;
-    connectionId = first ? null : state().connections[0]?.id;
+    connectionId = service?.id;
+    providerId = service && (service.builtin || 'custom');
+    query = '';
     $('sidebar').hidden = $('workspace').hidden = document.querySelector('aside').hidden = true;
     $('settingsNav').hidden = $('software').hidden = false;
     draw();
-    $('returnChat').focus();
+    if (service) $('connectionForm')?.elements.apiKey.focus();
+    else $('returnChat').focus();
   }
   function draw() {
     if (!section) return;
@@ -79,81 +84,269 @@ export function softwareSettings({
       return;
     }
     const c = data.connections.find((x) => x.id === connectionId) || {};
+    const preset = data.providers.find((p) => p.id === providerId);
+    const ready = (x, p) =>
+      !!x?.maskedKey || (x?.credentialSource === 'env' && p?.environmentAvailable);
+    const configured = data.connections.filter((x) =>
+      ready(
+        x,
+        data.providers.find((p) => p.id === x.builtin)
+      )
+    ).length;
+    const custom = data.connections.filter((x) => !x.builtin);
     body.innerHTML =
-      '<section class="settingrow"><div><h3>已添加的连接</h3><small>所有 Bot 可共用</small></div><div id="connectionList"></div></section>' +
-      '<section class="settingrow"><div><h3>' +
-      (c.id ? '编辑连接' : '添加模型连接') +
-      '</h3><small>凭据保存在本机</small></div><form id="connectionForm">' +
-      field('连接名称', 'name', c.name) +
-      '<div class="pair">' +
-      select(
-        '供应商',
-        'provider',
-        option('custom', '自定义兼容服务', c.provider) +
-          data.providers.map((p) => option(p.id, p.name, c.provider)).join('')
-      ) +
-      select(
-        '协议',
-        'protocol',
-        option('openai', 'OpenAI Compatible', c.protocol) +
-          option('anthropic', 'Anthropic Compatible', c.protocol)
-      ) +
-      '</div>' +
-      field('服务地址', 'baseUrl', c.baseUrl) +
-      field('模型 ID', 'model', c.model) +
-      '<datalist id="modelChoices"></datalist>' +
-      field(
-        'API Key' + (c.maskedKey ? '（已保存 ' + c.maskedKey + '，留空沿用）' : ''),
-        'apiKey',
-        '',
-        'password'
-      ) +
-      '<p role="status" id="probeResult"></p><div class="actions">' +
-      (c.id ? '<button type="button" id="removeConnection">移除连接</button>' : '') +
-      '<button type="button" class="soft" id="probe">测试连接</button><button class="primary" id="saveConnection">保存连接</button></div></form></section>';
+      '<div class="provider-stats">' +
+      [
+        ['已配置', configured + ' 个连接'],
+        ['默认供应商', data.connections[0]?.name || '未设置'],
+        ['自定义供应商', custom.length + ' 个'],
+        ['凭据存储', '本机 auth.json'],
+      ]
+        .map(([k, v]) => '<div><small>' + k + '</small><b>' + esc(v) + '</b></div>')
+        .join('') +
+      '</div><div class="provider-toolbar"><input type="search" id="providerSearch" placeholder="搜索供应商或模型" aria-label="搜索供应商或模型"><button id="addCustom" class="soft">＋ 添加自定义供应商</button></div>' +
+      '<div id="newProvider"></div><div id="connectionList"></div><p id="noProviders" hidden>没有匹配的供应商或模型</p>';
     const list = $('connectionList');
-    data.connections.forEach((x, i) => {
-      const button = document.createElement('button');
-      button.className = 'connection' + (x.id === c.id ? ' current' : '');
-      button.innerHTML =
-        '<span><b>' +
-        esc(x.name) +
-        '</b><small>' +
-        esc(x.model) +
-        '</small></span>' +
-        (i === 0 ? '<small class="pill">默认</small>' : '');
-      button.onclick = () => {
-        connectionId = x.id;
-        draw();
-      };
-      list.append(button);
-    });
-    const add = document.createElement('button');
-    add.textContent = '＋ 添加连接';
-    add.onclick = () => {
+    let inline;
+    function group(label, rows) {
+      if (!rows.length) return;
+      const section = document.createElement('section');
+      section.className = 'provider-section';
+      const heading = document.createElement('h3');
+      heading.textContent = label + '　' + rows.length;
+      const grid = document.createElement('div');
+      grid.className = 'provider-grid';
+      section.append(heading, grid);
+      list.append(section);
+      for (const { p, x } of rows) {
+        const card = document.createElement('article');
+        const valid = ready(x, p),
+          isDefault = x && x.id === data.connections[0]?.id;
+        const model = x?.model || p.defaultModel || p.models[0];
+        card.className =
+          'provider-card' + (valid ? ' configured' : '') + (isDefault ? ' default-provider' : '');
+        card.dataset.provider = p?.id || 'custom';
+        card.dataset.search = [p?.id, p?.name, x?.name, model, ...(p?.models || [])]
+          .join(' ')
+          .toLowerCase();
+        const title = x?.name || p.name;
+        const source = x?.maskedKey
+          ? 'KBot 本机凭据'
+          : x?.credentialSource === 'env'
+            ? p?.environmentAvailable
+              ? '环境变量'
+              : '环境变量当前不可用'
+            : '未配置';
+        const details = [
+          ['环境变量', p?.apiKeyEnv || '—'],
+          ['密钥来源', source],
+          ['默认模型', model],
+          ['服务地址', x?.baseUrl || p.baseUrl],
+        ];
+        card.innerHTML =
+          '<div class="provider-head"><span class="provider-symbol" aria-hidden="true">' +
+          (valid ? '✓' : '☁') +
+          '</span><div><strong>' +
+          esc(title) +
+          '</strong>' +
+          (isDefault ? ' <small class="provider-badge">默认</small>' : '') +
+          '<small>' +
+          esc(p?.id || '自定义') +
+          '　·　' +
+          esc(x?.protocol || p.protocol) +
+          '</small></div>' +
+          '<span class="provider-state">' +
+          (valid ? '已配置' : '无密钥') +
+          '</span></div><dl>' +
+          details.map(([k, v]) => '<dt>' + k + '</dt><dd>' + esc(v) + '</dd>').join('') +
+          '</dl>';
+        const actions = document.createElement('div');
+        actions.className = 'provider-actions';
+        const result = document.createElement('small');
+        result.setAttribute('role', 'status');
+        card.append(actions, result);
+        const add = (label, fn) => {
+          const el = document.createElement('button');
+          el.type = 'button';
+          el.textContent = label;
+          el.onclick = action(fn);
+          actions.append(el);
+          return el;
+        };
+        const edit = () => {
+          connectionId = x?.id;
+          providerId = p?.id || 'custom';
+          draw();
+          $('connectionForm').elements.apiKey.focus({ preventScroll: true });
+          $('connectionForm').closest('article')?.scrollIntoView({ block: 'nearest' });
+        };
+        const keyButton = add(valid ? '更新密钥' : '添加密钥', edit);
+        keyButton.className = 'key-action';
+        if (x && !p) add('编辑连接', edit);
+        if (valid)
+          add('测试连接', async (e) => {
+            const button = e.currentTarget;
+            button.disabled = true;
+            const start = performance.now();
+            result.textContent = '正在测试…';
+            try {
+              result.textContent =
+                (await call('testConnection', x.id)) +
+                ' · ' +
+                Math.round(performance.now() - start) +
+                ' ms';
+            } catch (err) {
+              result.textContent = err.message;
+            } finally {
+              button.disabled = false;
+            }
+          });
+        if (x && valid && !isDefault)
+          add('设为默认', async () => {
+            await call('setDefaultConnection', x.id);
+            await refresh();
+            draw();
+          });
+        if (p?.environmentAvailable && x?.credentialSource !== 'env')
+          add('使用环境变量', async () => {
+            const apply = async () => {
+              await call('saveConnection', {
+                builtin: p.id,
+                id: x?.id,
+                model,
+                useEnvironment: true,
+              });
+              await refresh();
+              if (firstRun) close();
+              else draw();
+            };
+            if (x?.maskedKey)
+              confirmAction('改用环境变量', '保存的密钥将由 ' + p.apiKeyEnv + ' 替代。', apply);
+            else await apply();
+          });
+        if (x?.maskedKey || x?.credentialSource === 'env')
+          add('移除密钥', () =>
+            confirmAction(
+              '移除 ' + title + ' 的密钥',
+              '此连接和 Bot 的模型选择会保留，重新配置凭据后即可使用。',
+              async () => {
+                await call('removeKey', x.id);
+                await refresh();
+                providerId = connectionId = null;
+                draw();
+              }
+            )
+          );
+        if (x && !p)
+          add('删除供应商', () =>
+            confirmAction('删除 ' + title, '将删除此自定义连接及其凭据。', async () => {
+              await call('removeConnection', x.id);
+              await refresh();
+              providerId = connectionId = null;
+              draw();
+            })
+          );
+        if (providerId && (x ? x.id === connectionId : p.id === providerId && !connectionId)) {
+          actions.hidden = true;
+          inline = document.createElement('div');
+          inline.className = 'inline-provider-editor';
+          card.append(inline);
+        }
+        grid.append(card);
+      }
+    }
+    group(
+      '内置供应商',
+      data.providers.flatMap((p) => {
+        const saved = data.connections.filter((x) => x.builtin === p.id);
+        return (saved.length ? saved : [null]).map((x) => ({ p, x }));
+      })
+    );
+    group(
+      '自定义供应商',
+      custom.map((x) => ({ x }))
+    );
+    function filter() {
+      let found = false;
+      for (const section of list.children) {
+        let matches = false;
+        for (const card of section.querySelectorAll('article')) {
+          card.hidden = !card.dataset.search.includes(query.trim().toLowerCase());
+          if (!card.hidden) matches = true;
+        }
+        section.hidden = !matches;
+        if (matches) found = true;
+      }
+      $('noProviders').hidden = found;
+    }
+    $('providerSearch').value = query;
+    $('providerSearch').oninput = (e) => {
+      query = e.target.value;
+      filter();
+    };
+    filter();
+    $('addCustom').onclick = () => {
+      providerId = 'custom';
       connectionId = null;
       draw();
       $('connectionForm').elements.namedItem('name').focus();
     };
-    list.append(add);
-    const form = $('connectionForm'),
-      f = form.elements;
-    f.model.setAttribute('list', 'modelChoices');
-    function models(p) {
-      $('modelChoices').replaceChildren(...(p?.models || []).map((m) => new Option(m, m)));
-    }
-    models(data.providers.find((p) => p.id === c.provider));
-    f.provider.onchange = () => {
-      const p = data.providers.find((x) => x.id === f.provider.value);
-      models(p);
-      if (p) {
-        f.namedItem('name').value = p.name;
-        f.protocol.value = p.protocol;
-        f.baseUrl.value = p.baseUrl;
-        f.model.value = p.models?.[0] || '';
+    if (!providerId) return;
+    const editor = inline || $('newProvider');
+    editor.innerHTML =
+      '<div class="provider-heading"><h3>' +
+      esc(preset?.name || (c.id ? '编辑自定义供应商' : '添加自定义供应商')) +
+      '</h3><button id="closeEditor" aria-label="收起配置">×</button></div><form id="connectionForm">' +
+      (preset
+        ? select(
+            '默认模型',
+            'model',
+            [...new Set([c.model || preset.defaultModel, ...preset.models])]
+              .filter(Boolean)
+              .map((m) => option(m, m, c.model || preset.defaultModel))
+              .join('')
+          )
+        : field('连接名称', 'name', c.name) +
+          select(
+            '协议',
+            'protocol',
+            option('openai', 'OpenAI Compatible', c.protocol) +
+              option('anthropic', 'Anthropic Compatible', c.protocol)
+          ) +
+          field('服务地址', 'baseUrl', c.baseUrl) +
+          field('模型 ID', 'model', c.model)) +
+      field('API Key' + (c.maskedKey ? '（已保存，留空沿用）' : ''), 'apiKey', '', 'password') +
+      '<button type="button" id="revealKey" aria-pressed="false">显示输入的密钥</button><p role="status" id="probeResult"></p><div class="actions">' +
+      (c.id ? '<button type="button" id="removeConnection">移除配置</button>' : '') +
+      '<button type="button" class="soft" id="probe">测试连接</button><button class="primary" id="saveConnection">' +
+      (preset ? '保存密钥' : '保存连接') +
+      '</button></div></form>';
+    $('closeEditor').onclick = () => {
+      providerId = connectionId = null;
+      draw();
+      $('providerSearch').focus();
+    };
+    const form = $('connectionForm');
+    form.elements.apiKey.placeholder = '粘贴 API Key';
+    $('revealKey').onclick = (e) => {
+      const input = form.elements.apiKey;
+      input.type = input.type === 'password' ? 'text' : 'password';
+      e.currentTarget.setAttribute('aria-pressed', String(input.type === 'text'));
+      e.currentTarget.textContent = input.type === 'text' ? '隐藏输入的密钥' : '显示输入的密钥';
+    };
+    form.onkeydown = (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        e.preventDefault();
+        $('closeEditor').click();
       }
     };
-    const values = () => ({ ...Object.fromEntries(new FormData(form)), id: c.id });
+    const values = () => ({
+      ...Object.fromEntries(new FormData(form)),
+      id: c.id,
+      builtin: preset?.id,
+      provider: 'custom',
+    });
     let edit = 0;
     form.oninput = () => {
       edit++;
@@ -185,8 +378,13 @@ export function softwareSettings({
         if (token !== revision) return;
         connectionId = id;
         if (firstRun) close();
-        else draw();
+        else {
+          providerId = connectionId = null;
+          draw();
+        }
         notice('模型连接已保存');
+      } catch (err) {
+        if (token === revision) $('probeResult').textContent = err.message;
       } finally {
         submit.disabled = false;
       }
@@ -196,7 +394,7 @@ export function softwareSettings({
         confirmAction('移除连接', c.name, async () => {
           await call('removeConnection', c.id);
           await refresh();
-          connectionId = state().connections[0]?.id;
+          connectionId = providerId = null;
           draw();
         });
   }

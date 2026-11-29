@@ -67,13 +67,43 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     s.one('SELECT * FROM bots WHERE id=? AND id NOT IN (SELECT id FROM archived_bots)', id);
   const judge = () => s.one("SELECT v FROM settings WHERE k='judge'")?.v || null;
   const chat = (id) => s.one('SELECT * FROM chats WHERE id=?', id);
+  const defaultOrder =
+    "ORDER BY (id=COALESCE((SELECT v FROM settings WHERE k='defaultConnection'),'')) DESC, rowid";
+  function credentialSource(id) {
+    if (auth.get(id)) return 'file';
+    return s.one('SELECT v FROM settings WHERE k=?', 'credential:' + id)?.v || 'none';
+  }
+  function choices(c, providers = engine.listProviders()) {
+    const preset = providers.find(
+      (p) =>
+        p.id === c.provider && p.protocol === c.protocol && new URL(p.baseUrl).href === c.baseUrl
+    );
+    return {
+      ...c,
+      builtin: preset?.id || null,
+      models: [...new Set([c.model, ...(preset?.models || [])])],
+    };
+  }
+  function withCredential(c) {
+    if (c.credentialSource !== 'env') return c;
+    const apiKey = engine.environmentCredential?.(c) || '';
+    auth.protect(apiKey);
+    return { ...c, apiKey };
+  }
   function connection(b) {
     const c = s.one(
-      'SELECT * FROM connections WHERE id=COALESCE(?,(SELECT id FROM connections ORDER BY rowid LIMIT 1))',
+      'SELECT * FROM connections WHERE id=COALESCE(?,(SELECT id FROM connections ' +
+        defaultOrder +
+        ' LIMIT 1))',
       b.connection
     );
     if (!c) throw Error('请先在「软件设置 → 模型连接」中添加连接，再在 Bot 资料中选择模型');
-    return { ...c, apiKey: auth.get(c.id) };
+    return withCredential({
+      ...c,
+      model: (b.connection && b.model) || c.model,
+      apiKey: auth.get(c.id),
+      credentialSource: credentialSource(c.id),
+    });
   }
   const transcript = (id, actor) =>
     s
@@ -89,6 +119,34 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
             : '[' + (bot(m.author)?.name ?? '同事') + '] ' + m.body,
       }));
   function connectionDraft(v) {
+    let useEnvironment = false;
+    if (v.builtin) {
+      const preset = engine.listProviders().find((p) => p.id === v.builtin);
+      if (!preset) throw Error('此供应商不在当前 SDK 目录中');
+      const existing = v.id && s.one('SELECT * FROM connections WHERE id=?', v.id);
+      if (existing && choices(existing).builtin !== preset.id) throw Error('连接与内置供应商不符');
+      useEnvironment = v.useEnvironment === true;
+      if (useEnvironment && !preset.environmentAvailable)
+        throw Error('当前进程没有此供应商的环境变量');
+      if (
+        !clean(v.apiKey) &&
+        !useEnvironment &&
+        (!existing || credentialSource(existing.id) === 'none')
+      )
+        throw Error('请填写该供应商的 API Key');
+      const model = v.model || preset.defaultModel || preset.models[0];
+      if (!preset.models.includes(model) && model !== existing?.model)
+        throw Error('请选择目录中的模型');
+      v = {
+        id: v.id,
+        apiKey: v.apiKey,
+        name: existing?.name || preset.name,
+        provider: preset.id,
+        model,
+        protocol: preset.protocol,
+        baseUrl: preset.baseUrl,
+      };
+    }
     const id = v.id || randomUUID(),
       url = new URL(v.baseUrl);
     if (
@@ -112,12 +170,19 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       protocol: v.protocol,
       baseUrl: url.href,
       model: v.model.trim(),
-      apiKey: clean(v.apiKey) ? v.apiKey.trim() : auth.get(id),
+      apiKey: useEnvironment ? '' : clean(v.apiKey) ? v.apiKey.trim() : auth.get(id),
+      credentialSource: useEnvironment ? 'env' : clean(v.apiKey) ? 'file' : credentialSource(id),
     };
   }
   function saveConnection(v) {
     const c = connectionDraft(v);
-    if (clean(v.apiKey)) auth.set(c.id, c.apiKey);
+    if (c.credentialSource === 'env' && v.useEnvironment) {
+      auth.set(c.id, '');
+      s.run('INSERT OR REPLACE INTO settings VALUES(?,?)', 'credential:' + c.id, 'env');
+    } else if (clean(v.apiKey)) {
+      auth.set(c.id, c.apiKey);
+      s.run('DELETE FROM settings WHERE k=?', 'credential:' + c.id);
+    }
     s.run(
       'INSERT INTO connections VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,provider=excluded.provider,protocol=excluded.protocol,baseUrl=excluded.baseUrl,model=excluded.model',
       c.id,
@@ -126,6 +191,14 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       c.protocol,
       c.baseUrl,
       c.model
+    );
+    const validModels = choices(c).models;
+    s.run(
+      'UPDATE bots SET model=NULL WHERE connection=? AND model NOT IN (' +
+        validModels.map(() => '?').join(',') +
+        ')',
+      c.id,
+      ...validModels
     );
     changed();
     return c.id;
@@ -137,18 +210,30 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       (v.connection && !s.one('SELECT id FROM connections WHERE id=?', v.connection))
     )
       throw Error('请检查姓名、模型和权限');
+    const previous = v.id && bot(v.id);
+    const model =
+      v.model === undefined && previous?.connection === v.connection ? previous?.model : v.model;
+    if (
+      model &&
+      (!v.connection ||
+        !choices(s.one('SELECT * FROM connections WHERE id=?', v.connection)).models.includes(
+          model
+        ))
+    )
+      throw Error('请选择该供应商提供的模型');
     if (!v.id) {
-      const id = s.createBot({ ...v, connection: v.connection || null });
+      const id = s.createBot({ ...v, model: model || null, connection: v.connection || null });
       changed();
       return id;
     }
     if (!bot(v.id)) throw Error('找不到同事');
     s.atomic(() => {
       s.run(
-        'UPDATE bots SET name=?,role=?,connection=?,mode=? WHERE id=?',
+        'UPDATE bots SET name=?,role=?,connection=?,model=?,mode=? WHERE id=?',
         v.name.trim(),
         v.role ?? '',
         v.connection || null,
+        model || null,
         v.mode,
         v.id
       );
@@ -211,7 +296,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
             ...b,
             role: '你评估这项具体工具动作。遵照用户目标和明确限制；可自动放行仅答 ALLOW，需用户确认答 ASK，明确禁止答 DENY。',
           },
-          connection: connection({ connection: judge() || b.connection }),
+          connection: connection(judge() ? { connection: judge() } : b),
           messages: [
             {
               role: 'user',
@@ -737,9 +822,10 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     () => closed
   );
   function snapshot(id = 'kbot') {
+    const providers = engine.listProviders();
     return {
       bots: s.all(
-        'SELECT id,name,role,connection,mode,engine FROM bots WHERE id NOT IN (SELECT id FROM archived_bots)'
+        'SELECT id,name,role,connection,model,mode,engine FROM bots WHERE id NOT IN (SELECT id FROM archived_bots)'
       ),
       archived: s.all('SELECT id,name FROM bots WHERE id IN (SELECT id FROM archived_bots)'),
       chats: s
@@ -751,9 +837,13 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
         id
       ),
       connections: s
-        .all('SELECT * FROM connections')
-        .map((c) => ({ ...c, maskedKey: auth.get(c.id) ? '••••••••' : '' })),
-      providers: engine.listProviders(),
+        .all('SELECT * FROM connections ' + defaultOrder)
+        .map((c) => ({
+          ...choices(c, providers),
+          credentialSource: credentialSource(c.id),
+          maskedKey: auth.get(c.id) ? '••••••••' : '',
+        })),
+      providers,
       pending: [...pending.values()]
         .filter((p) => p.chat === id)
         .map(({ settle, chain, ...p }) => p),
@@ -792,11 +882,25 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     submit,
     run,
     tick: scheduler.tick,
+    removeKey(id) {
+      if (!s.one('SELECT id FROM connections WHERE id=?', id)) throw Error('找不到供应商连接');
+      auth.set(id, '');
+      s.run('DELETE FROM settings WHERE k=?', 'credential:' + id);
+      changed();
+    },
     removeConnection(id) {
       if (!s.one('SELECT id FROM connections WHERE id=?', id)) throw Error('找不到连接');
       if (judge() === id) s.run("DELETE FROM settings WHERE k='judge'");
+      s.run("DELETE FROM settings WHERE k='defaultConnection' AND v=?", id);
+      s.run('UPDATE bots SET model=NULL WHERE connection=?', id);
       s.run('DELETE FROM connections WHERE id=?', id);
       auth.set(id, '');
+      s.run('DELETE FROM settings WHERE k=?', 'credential:' + id);
+      changed();
+    },
+    setDefaultConnection(id) {
+      if (!s.one('SELECT id FROM connections WHERE id=?', id)) throw Error('找不到连接');
+      s.run("INSERT OR REPLACE INTO settings VALUES('defaultConnection',?)", id);
       changed();
     },
     setJudge(id) {
@@ -808,7 +912,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       const draft = id && typeof id === 'object';
       if (!draft && (!id || !s.one('SELECT id FROM connections WHERE id=?', id)))
         throw Error('请先保存连接');
-      const c = draft ? connectionDraft(id) : connection({ connection: id });
+      const c = draft ? withCredential(connectionDraft(id)) : connection({ connection: id });
       const out = auth.scope(c.apiKey ? [c.apiKey] : []);
       try {
         await engine.runTurn({

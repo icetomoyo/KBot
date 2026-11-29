@@ -17,6 +17,14 @@ export function openStore(root) {
     CREATE TABLE IF NOT EXISTS delegations(id TEXT PRIMARY KEY,chat TEXT,owner TEXT,helper TEXT,goal TEXT,status TEXT,summary TEXT);
     CREATE TABLE IF NOT EXISTS duties(id TEXT PRIMARY KEY,chat TEXT,bot TEXT,goal TEXT,kind TEXT,period INTEGER,path TEXT,due INTEGER,marker TEXT,missed TEXT,enabled INTEGER,state TEXT,lastAdvice TEXT);
   `);
+  // Existing Bot identities keep following their saved connection until a model is chosen.
+  if (
+    !db
+      .prepare('PRAGMA table_info(bots)')
+      .all()
+      .some((c) => c.name === 'model')
+  )
+    db.exec('ALTER TABLE bots ADD COLUMN model TEXT');
   const run = (s, ...p) => db.prepare(s).run(...p);
   const all = (s, ...p) => db.prepare(s).all(...p);
   const one = (s, ...p) => db.prepare(s).get(...p);
@@ -32,17 +40,18 @@ export function openStore(root) {
     }
   };
   function createBot(
-    { name, role = '', connection = null, mode = 'ask-on-write' },
+    { name, role = '', connection = null, model = null, mode = 'ask-on-write' },
     id = randomUUID()
   ) {
     if (!name?.trim()) throw Error('请填写同事姓名');
     return atomic(() => {
       run(
-        'INSERT INTO bots(id,name,role,connection,mode) VALUES(?,?,?,?,?)',
+        'INSERT INTO bots(id,name,role,connection,model,mode) VALUES(?,?,?,?,?,?)',
         id,
         name.trim(),
         role,
         connection,
+        model,
         mode
       );
       run('INSERT INTO chats VALUES(?,?,?,?)', id, name.trim(), 'direct', JSON.stringify([id]));

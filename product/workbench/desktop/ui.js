@@ -171,14 +171,28 @@ function render() {
     const id = state.messages[i].author;
     if (byId(id)) el.querySelector('small').prepend(avatar(id, 30));
   });
-  if (!state.connections.length && c.members.length && !live) {
+  const receiver = byId($('speaker').value || c.members[0]);
+  const service =
+    state.connections.find((x) => x.id === receiver?.connection) || state.connections[0];
+  const ready =
+    service &&
+    (service.maskedKey ||
+      (service.credentialSource === 'env' &&
+        state.providers.find((p) => p.id === service.builtin)?.environmentAvailable));
+  if (!ready && c.members.length && !live) {
     const intro = document.createElement('div');
     intro.className = 'intro setup';
     intro.innerHTML =
       '<div><span class="smallmark" aria-hidden="true">⌘</span><h1>连接 ' +
       esc(byId('kbot').name) +
       ' 的第一个模型</h1><p>添加模型服务后，就可以与 Bot 对话、委托工作。</p><button class="primary">添加模型连接</button><small>软件设置　›　模型连接</small></div>';
-    intro.querySelector('button').onclick = () => settings.open('connections', true);
+    if (service) {
+      intro.querySelector('h1').textContent = '配置 ' + service.name + ' 的密钥';
+      intro.querySelector('p').textContent =
+        (receiver?.name || c.title) + ' 已选择此供应商。添加或更新密钥后即可继续。';
+      intro.querySelector('button').textContent = '配置供应商密钥';
+    }
+    intro.querySelector('button').onclick = () => settings.open('connections', true, service);
     thread.prepend(intro);
   } else if (!state.messages.length && !live) {
     const box = document.createElement('div');
@@ -236,7 +250,7 @@ function render() {
   }
   if (bottom) thread.scrollTop = thread.scrollHeight;
   $('activity').textContent = live?.label || '';
-  $('send').disabled = !!live || !c.members.length || !state.connections.length;
+  $('send').disabled = !!live || !c.members.length || !ready;
   $('stop').hidden = !live;
   const d = $('decisions');
   d.replaceChildren();
@@ -414,19 +428,35 @@ $('closeDialog').onclick = () => $('modal').close();
 $('modal').addEventListener('close', () => {
   if (!$('modal').open) $('fields').replaceChildren();
 });
+function providerOptions(current) {
+  return (
+    option('', '跟随工作台默认', current) +
+    state.connections.map((c) => option(c.id, c.name, current)).join('')
+  );
+}
+function botModelFields(b) {
+  return (
+    select('模型供应商', 'connection', providerOptions(b.connection)) + select('模型', 'model', '')
+  );
+}
+function bindBotModelFields(form, chosen) {
+  const { connection, model } = form.elements;
+  function fill(value) {
+    const c = state.connections.find((x) => x.id === connection.value) || state.connections[0];
+    model.innerHTML =
+      option('', '跟随默认' + (c ? ' · ' + c.model : ''), value) +
+      (connection.value ? c.models.map((m) => option(m, m, value)).join('') : '');
+    model.disabled = !connection.value;
+  }
+  fill(chosen || '');
+  connection.onchange = () => fill('');
+}
 function botEditor(b = {}) {
   modal(
     b.id ? '编辑同事' : '添加同事',
     field('姓名', 'name', b.name) +
       area('职责', 'role', b.role) +
-      select(
-        '模型',
-        'connection',
-        option('', '跟随默认（第一项连接）', b.connection) +
-          state.connections
-            .map((c) => option(c.id, c.name + ' · ' + c.model, b.connection))
-            .join('')
-      ) +
+      botModelFields(b) +
       select(
         '工具权限',
         'mode',
@@ -439,6 +469,7 @@ function botEditor(b = {}) {
       if (!b.id) switchChat(id);
     }
   );
+  bindBotModelFields($('form'), b.model);
 }
 function groupEditor(group) {
   modal(
@@ -504,7 +535,7 @@ function updateModelChip() {
     id = c.kind === 'group' ? $('speaker').value : c.id;
   const model =
     state.connections.find((x) => x.id === byId(id)?.connection) || state.connections[0];
-  $('modelChip').textContent = !id ? '按成员模型' : model?.model || '选择模型';
+  $('modelChip').textContent = !id ? '按成员模型' : byId(id)?.model || model?.model || '选择模型';
   $('modelChip').title = !id ? '查看群成员与各自的模型' : '设置 ' + byId(id).name + ' 的模型';
 }
 function clearDrawer() {
@@ -586,18 +617,8 @@ function drawPanel() {
         field('名字', 'name', b.name) +
         area('职责', 'role', b.role) +
         '</section><section><h3>模型与权限</h3>' +
-        select(
-          '此 Bot 的模型',
-          'connection',
-          option(
-            '',
-            '跟随默认' + (state.connections[0] ? ' · ' + esc(state.connections[0].model) : ''),
-            b.connection
-          ) +
-            state.connections
-              .map((x) => option(x.id, x.name + ' · ' + x.model, b.connection))
-              .join('')
-        ) +
+        '<p class="bot-model-note">此设置用于这位 Bot 的所有私聊、群聊和长期职责。</p>' +
+        botModelFields(b) +
         '<button type="button" id="manageModels">管理模型连接　↗</button>' +
         select(
           '工具权限',
@@ -607,6 +628,7 @@ function drawPanel() {
             .join('')
         ) +
         '</section><div class="actions"><button class="primary">保存 Bot 设置</button></div>';
+      bindBotModelFields(form, b.model);
       $('manageModels').onclick = () => settings.open();
       form.onsubmit = action(async (e) => {
         e.preventDefault();
@@ -687,12 +709,9 @@ const settings = softwareSettings({
     const picker = $('botForm')?.elements.connection;
     if (picker) {
       const before = picker.value;
-      picker.innerHTML =
-        option(
-          '',
-          '跟随默认' + (state.connections[0] ? ' · ' + state.connections[0].model : ''),
-          before
-        ) + state.connections.map((x) => option(x.id, x.name + ' · ' + x.model, before)).join('');
+      const selectedModel = $('botForm').elements.model.value;
+      picker.innerHTML = providerOptions(before);
+      bindBotModelFields($('botForm'), selectedModel);
     }
   },
 });
@@ -703,13 +722,10 @@ $('addGroup').onclick = () => groupEditor();
 $('restore').onclick = () => panel('restore');
 $('profile').onclick = () => panel('profile');
 $('dismiss').onclick = () => panel('');
-$('speaker').onchange = updateModelChip;
+$('speaker').onchange = render;
 $('modelChip').onclick = () => {
-  if (!state.connections.length) {
-    settings.open('connections', true);
-    return;
-  }
-  panel('profile', current().kind === 'group' ? $('speaker').value : current().id);
+  const id = current().kind === 'group' ? $('speaker').value : current().id;
+  panel('profile', id);
   $('botForm')?.elements.connection.focus();
 };
 $('collapse').onclick = $('expand').onclick = () => {

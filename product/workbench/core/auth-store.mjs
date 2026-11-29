@@ -10,10 +10,11 @@ export function authStore(root) {
     if (error.code !== 'ENOENT') throw Error('凭据文件无法读取');
     keys = {};
   }
+  const transient = new Set();
   const secrets = () =>
     [
       ...new Set(
-        Object.values(keys)
+        [...Object.values(keys), ...transient]
           .flatMap((value) =>
             /^(?:Bearer|Basic)\s+\S+/i.test(value) ? [value, value.replace(/^\S+\s+/, '')] : [value]
           )
@@ -65,6 +66,9 @@ export function authStore(root) {
     };
   }
   return {
+    protect: (secret) => {
+      if (secret) transient.add(secret);
+    },
     get: (id) => (Object.hasOwn(keys, id) ? keys[id] : ''),
     redact,
     scope,

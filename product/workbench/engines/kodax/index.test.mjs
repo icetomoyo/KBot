@@ -2,8 +2,12 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { workbench } from '../../core/workbench.mjs';
 import { KodaXOpenAICompatProvider } from '@kodax-ai/kodax/llm';
-import { listProviders, runTurn } from './index.mjs';
+import { environmentCredential, listProviders, runTurn } from './index.mjs';
 
 const bot = { id: 'quality', name: '质量专员', role: '核对来源' };
 const history = [
@@ -178,7 +182,8 @@ test('SDK built-in DeepSeek and Zhipu routes keep their models and request-local
     const id = req.url.split('/')[1];
     requests.push(id);
     assert.equal(body.model, expected.get(id));
-    assert.ok(Object.values(req.headers).some((value) => [id, `Bearer ${id}`].includes(value)));
+    const key = 'fixture-key-for-' + id;
+    assert.ok(Object.values(req.headers).some(value => value === key || value === 'Bearer ' + key));
     if (id === 'zhipu-coding') assert.ok(body.max_tokens > 4096);
     const send = startSse(res, 'anthropic');
     send('message_start', { message: { id: 'msg_1', role: 'assistant', type: 'message', model: body.model, content: [], usage: { input_tokens: 3, output_tokens: 0 } } });
@@ -197,16 +202,49 @@ test('SDK built-in DeepSeek and Zhipu routes keep their models and request-local
     assert.equal(url.href, `${preset.baseUrl}/v1/messages`);
     return fetch(`${new URL(baseUrl).origin}/${preset.id}${url.pathname}`, options);
   });
-  const answers = await Promise.all(presets.map(({ id, baseUrl, protocol }) => runTurn({
-    bot,
-    connection: { id, provider: id, protocol, baseUrl, model: expected.get(id), apiKey: id },
-    messages: history,
-    signal: AbortSignal.timeout(5000),
-  })));
-  assert.deepEqual(answers, presets.map(({ id }) => `回复 ${id}`));
+  const root = await mkdtemp(join(tmpdir(), 'kbot-provider-route-'));
+  const engine = { listProviders, runTurn };
+  let app = workbench({root,engine});
+  t.after(async()=>{ app.close(); await rm(root,{recursive:true,force:true}); });
+  const services = Object.fromEntries(presets.map(({id}) =>
+    [id,app.saveConnection({builtin:id,apiKey:'fixture-key-for-'+id})]));
+  const specialist = app.saveBot({name:'审阅员',mode:'ask-on-write',connection:services.deepseek,model:expected.get('deepseek')});
+  app.saveBot({...app.snapshot().bots.find(b=>b.id==='kbot'),connection:services['zhipu-coding'],model:expected.get('zhipu-coding')});
+  app.setDefaultConnection(services['zhipu-coding']);
+  assert.equal(app.snapshot().connections[0].id, services['zhipu-coding']);
+  assert.throws(()=>app.saveBot({...app.snapshot().bots.find(b=>b.id===specialist),connection:services.deepseek,model:expected.get('zhipu-coding')}),/模型/);
+  app.close(); app=workbench({root,engine});
+  const answers=await Promise.all(['kbot',specialist].map(chat=>app.run({chat,text:'核对资料'})));
+  assert.deepEqual(answers,['回复 zhipu-coding','回复 deepseek']);
   assert.deepEqual(requests.sort(), ['deepseek', 'zhipu-coding']);
+  app.saveBot({...app.snapshot().bots.find(b=>b.id===specialist),connection:services['zhipu-coding'],model:expected.get('zhipu-coding')});
+  assert.equal(await app.run({chat:specialist,text:'再核对一次'}),'回复 zhipu-coding');
+  assert.equal(requests.at(-1),'zhipu-coding');
+  const group=app.createGroup({title:'小组',members:[specialist,'kbot']});
+  await app.run({chat:group,actor:specialist,text:'在群里核对'});
+  const duty=await app.createDuty({chat:group,bot:specialist,goal:'检查一次',kind:'timer',seconds:3600});
+  await app.runDuty(duty);
+  assert.deepEqual(requests.slice(-2),['zhipu-coding','zhipu-coding']);
+  assert.doesNotMatch(JSON.stringify(app.snapshot()), /fixture-key-for-/);
+
 });
 
+test('environment credentials require explicit selection and the canonical SDK endpoint',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'kbot-key-source-'));
+  const preset={...listProviders().find(p=>p.id==='deepseek'), environmentAvailable:true};
+  const env={[preset.apiKeyEnv]:'environment-fixture-only'};
+  const engine={listProviders:()=>[preset], environmentCredential: c=>environmentCredential(c,env),
+    runTurn:async({connection})=>{if(!connection.apiKey)throw Error('无密钥');return '已使用 '+connection.apiKey;}};
+  const app=workbench({root,engine});
+  t.after(async()=>{app.close();await rm(root,{recursive:true,force:true});});
+  assert.equal(environmentCredential({...preset,provider:preset.id,baseUrl:'https://example.invalid'},env),'');
+  const id=app.saveConnection({builtin:preset.id,useEnvironment:true});
+  assert.equal(app.snapshot().connections[0].credentialSource,'env');
+  assert.equal(await app.run({chat:'kbot',text:'核对'}),'已使用 [已隐藏]');
+  app.removeKey(id);
+  assert.equal(app.snapshot().connections[0].credentialSource,'none');
+  await assert.rejects(app.testConnection(id),/无密钥/);
+});
 test('abort and truncated output do not finalize or issue another request', { timeout: 10000 }, async (t) => {
   let requests = 0;
   const baseUrl = await serve(t, (_req, res, body) => {

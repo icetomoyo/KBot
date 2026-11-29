@@ -175,6 +175,7 @@ async function open() {
       );
     return r.result?.result.value;
   };
+  evaluate.typeText = (text) => command('Input.insertText', {text});
   evaluate.escape = async () => {
     for (const type of ['keyDown', 'keyUp'])
       await command('Input.dispatchKeyEvent', {
@@ -258,6 +259,60 @@ try {
   const snapshot = () => ev('window.kbot.call("snapshot","kbot")');
   await ev('document.querySelector("#input").value="尚未发送的委托"');
   await btn('#thread button', '添加模型连接');
+  const openBuiltin = (label = '添加密钥') =>
+    btn('#connectionList [data-provider=deepseek] button', label);
+  assert.ok(
+    await ev(
+      'document.querySelectorAll("#connectionList [data-provider]").length >= 14 && !document.querySelector("#connectionForm")'
+    )
+  );
+  await ev.capture('provider-catalog');
+  await openBuiltin();
+  await ev.capture('provider-key');
+  assert.ok(
+    await ev(
+      '!document.querySelector("#connectionForm [name=baseUrl]") && document.querySelector("#connectionForm select[name=model]").length>=2'
+    )
+  );
+  assert.ok(await ev('document.activeElement.matches("article[data-provider=deepseek] input[name=apiKey]")'));
+  await ev.typeText('test-only-not-a-real-key');
+  await click('saveConnection');
+  await until(() => ev('document.querySelector("#software").hidden'), '未从内置配置回到原私聊');
+  const preset = (await snapshot()).connections.find((c) => c.builtin === 'deepseek');
+  await click('modelChip');
+  await ev(
+    'const f=document.querySelector("#botForm"); f.elements.connection.value=' +
+      JSON.stringify(preset.id) +
+      '; f.elements.connection.dispatchEvent(new Event("change"));f.elements.model.value=' +
+      JSON.stringify(preset.models[1])
+  );
+  await ev.capture('bot-provider-model');
+  await ev('document.querySelector("#botForm").requestSubmit()');
+  await until(
+    () =>
+      ev('document.querySelector("#modelChip").textContent===' + JSON.stringify(preset.models[1])),
+    '未应用内置模型'
+  );
+  assert.equal((await snapshot()).connections.length, 1);
+  assert.equal(requests.length, 0);
+  await click('services');
+  await openBuiltin('更新密钥');
+  assert.equal(await ev('document.querySelector("#connectionForm").elements.apiKey.value'), '');
+  await ev.typeText('test-key-rotated');
+  await click('revealKey');
+  assert.equal(await ev('document.querySelector("#connectionForm").elements.apiKey.type'), 'text');
+  await click('saveConnection');
+  await until(() => ev('!document.querySelector("#connectionForm")'), '更新密钥未完成');
+  await openBuiltin('移除密钥');
+  await save({});
+  assert.equal((await snapshot()).bots.find((b) => b.id === 'kbot').model, preset.models[1]);
+  assert.equal((await snapshot()).connections[0].credentialSource, 'none');
+  await openBuiltin();
+  await click('removeConnection');
+  await save({});
+  await click('returnChat');
+  await btn('#thread button', '添加模型连接');
+  await click('addCustom');
   async function fillConnection(model) {
     const values = { name: model, baseUrl, model, apiKey: 'example-' + model };
     await ev(
@@ -285,11 +340,11 @@ try {
   );
   assert.equal(await ev('document.querySelector("#input").value'), '尚未发送的委托');
   await click('services');
-  await btn('#connectionList button', '添加连接');
+  await click('addCustom');
   await fillConnection('publisher');
   await click('saveConnection');
   await until(
-    () => ev('document.querySelectorAll("#connectionList .connection").length===2'),
+    () => ev('document.querySelectorAll("#connectionList .configured").length===2'),
     '第二个模型连接未保存'
   );
   await ev.capture('software-settings');
@@ -385,7 +440,7 @@ try {
     '最终 Markdown 未渲染'
   );
   await ev.capture('conversation');
-  await click('modelChip');
+  await click('profile');
   await ev.capture('bot-settings');
   await ev.escape();
   assert.equal(await ev('document.querySelector("aside").hidden'), true);

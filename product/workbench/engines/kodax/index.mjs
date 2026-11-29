@@ -20,12 +20,19 @@ function protocolOf(provider) {
   if (provider instanceof KodaXOpenAICompatProvider) return 'openai';
 }
 
+const displayNames = {
+  anthropic: 'Anthropic', openai: 'OpenAI', deepseek: 'DeepSeek', kimi: 'Kimi (Moonshot)',
+  'kimi-code': 'Kimi for Coding', qwen: 'Qwen (Alibaba)', 'qwen-token-plan': 'Qwen Token Plan',
+  zhipu: 'Zhipu (BigModel)', 'zhipu-coding': 'Zhipu Coding Plan', 'zai-coding': 'Z.ai Coding Plan',
+  'minimax-coding': 'MiniMax Coding', 'mimo-coding': 'MiMo Coding (Xiaomi)', mimo: 'MiMo (Xiaomi)',
+  'ark-coding': 'Volcengine Ark Coding',
+};
 export function listProviders() {
   return Object.keys(KODAX_PROVIDER_SNAPSHOTS).flatMap((name) => {
     const provider = getProvider(name);
     const protocol = protocolOf(provider);
     const baseUrl = provider.getBaseUrl();
-    return protocol && baseUrl ? [{ id: name, name, protocol, baseUrl, models: provider.getAvailableModels() }] : [];
+    return protocol && baseUrl ? [{ id: name, name: displayNames[name] || name, protocol, baseUrl, apiKeyEnv: KODAX_PROVIDER_SNAPSHOTS[name].apiKeyEnv, environmentAvailable: !!process.env[KODAX_PROVIDER_SNAPSHOTS[name].apiKeyEnv]?.trim(), defaultModel: KODAX_PROVIDER_SNAPSHOTS[name].model, models: provider.getAvailableModels() }] : [];
   });
 }
 
@@ -40,6 +47,15 @@ function normalizeBaseUrl(value) {
     throw new Error('请输入不含凭据和查询参数的 HTTP(S) 模型服务地址');
   }
   return url.href.replace(/\/+$/, '');
+}
+
+// Only the Host resolves an explicitly selected environment credential for its canonical SDK route.
+export function environmentCredential(c, env = process.env) {
+  if (!Object.hasOwn(KODAX_PROVIDER_SNAPSHOTS,c.provider)) return '';
+  const known=getProvider(c.provider);
+  if (!known.getBaseUrl() || protocolOf(known)!==c.protocol ||
+    normalizeBaseUrl(known.getBaseUrl())!==normalizeBaseUrl(c.baseUrl)) return '';
+  return env[KODAX_PROVIDER_SNAPSHOTS[c.provider].apiKeyEnv]?.trim() || '';
 }
 
 function resolveProvider(connection, model) {
@@ -123,9 +139,9 @@ function toolFailure(error, name) {
 export async function runTurn({ bot, connection, messages, tools = [], signal, onEvent, singleRequest = false }) {
   signal?.throwIfAborted();
   const model = connection.model?.trim();
-  const apiKey = connection.apiKey?.trim();
-  if (!model || !apiKey) throw new Error('请填写模型和 API 密钥');
   const provider = resolveProvider(connection, model);
+  const apiKey = connection.apiKey?.trim();
+  if (!model || !apiKey) throw new Error('请在此供应商的卡片中配置有效的 API Key');
   const instructions = [`你是 ${bot.name}。`, bot.role].filter(Boolean).join('\n');
   const definitions = (singleRequest ? [] : tools).map(({ name, description, inputSchema, execute }) => ({
     name,

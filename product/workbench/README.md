@@ -24,4 +24,8 @@ npm run release
 
 发布版本取自本目录 `package.json`。准备下一版本时，在仓库根目录用 `npm version patch --workspace @kbot/workbench --no-git-tag-version` 更新版本，检查并一起提交清单和锁文件。release 命令只生成本地产物。对外签名、创建 Git 标签和上传发行渠道由发行负责人另行安排。
 
-首次打开可点「添加模型连接」，也可从左下角「软件设置 → 模型连接」填写 Key、测试并保存。打开任一同事私聊，点右上角「Bot 资料与设置」或输入框下方的模型名称，可单独修改该 Bot 的模型和工具权限，新档案默认在 `%LOCALAPPDATA%\KBot\workbench`。需要独立验证时，在启动前将 `KBOT_WORKBENCH_HOME` 指向测试目录。
+首次打开点「添加模型连接」，或在左下角打开「软件设置 → 模型连接」。找到 DeepSeek、Zhipu Coding Plan 等供应商卡片，点「添加密钥」，在卡片内输入并保存 API Key。卡片支持更新、测试和移除密钥。如已在启动环境设置了对应环境变量，可显式选用该来源。地址、协议、默认模型和可选模型来自当前 KodaX SDK。自己的代理或其他兼容端点使用「添加自定义供应商」。
+
+在右侧「Bot 资料与设置」选择供应商和模型，保存后应用于这位 Bot 的所有私聊、群聊和长期职责。输入框下方显示发言 Bot 的模型，点击会打开其资料栏。未单独指定的 Bot 跟随软件设置中的默认连接。群聊使用发言成员自己的模型。
+
+新档案默认在 `%LOCALAPPDATA%\KBot\workbench`。需要独立验证时，在启动前将 `KBOT_WORKBENCH_HOME` 指向测试目录。
