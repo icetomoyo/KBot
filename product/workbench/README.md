@@ -24,4 +24,4 @@ npm run release
 
 发布版本取自本目录 `package.json`。准备下一版本时，在仓库根目录用 `npm version patch --workspace @kbot/workbench --no-git-tag-version` 更新版本，检查并一起提交清单和锁文件。release 命令只生成本地产物。对外签名、创建 Git 标签和上传发行渠道由发行负责人另行安排。
 
-打开「模型服务」可填写自己的 Key，新档案默认在 `%LOCALAPPDATA%\KBot\workbench`。需要独立验证时，在启动前将 `KBOT_WORKBENCH_HOME` 指向测试目录。
+首次打开可点「添加模型连接」，也可从左下角「软件设置 → 模型连接」填写 Key、测试并保存。打开任一同事私聊，点右上角「Bot 资料与设置」或输入框下方的模型名称，可单独修改该 Bot 的模型和工具权限，新档案默认在 `%LOCALAPPDATA%\KBot\workbench`。需要独立验证时，在启动前将 `KBOT_WORKBENCH_HOME` 指向测试目录。

@@ -23,8 +23,8 @@ export function authStore(root) {
   const mask = (value, values) =>
     values.reduce((s, k) => s.split(k).join('[已隐藏]'), String(value ?? ''));
   const redact = (value) => mask(value, secrets());
-  function scope() {
-    const original = secrets();
+  function scope(extra = []) {
+    const original = [...secrets(), ...extra];
     const values = () =>
       [...new Set([...original, ...secrets()])].sort((a, b) => b.length - a.length);
     return { redact: (v) => mask(v, values()), stream: (write) => stream(write, values) };

@@ -403,3 +403,498 @@ label textarea {
     box-shadow: -5px 0 20px #0001;
   }
 }
+
+/* Space desktop surfaces */
+:root {
+  color: #30322c;
+  background: #fcfbf8;
+}
+nav {
+  width: 244px;
+  background: linear-gradient(155deg, #f4f3ef 50%, #f0f2ea);
+  border-color: #deddd5;
+}
+header {
+  min-height: 57px;
+}
+#sidebar header {
+  padding: 0 20px;
+}
+#primaryBot {
+  margin: 0 14px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: none;
+  padding: 0 4px 14px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+}
+#primaryBot.current,
+.chat.current,
+#settingsNav [aria-pressed='true'] {
+  background: linear-gradient(110deg, #e4e9df, #eeeee8);
+  border-color: #d6dacd;
+}
+#primaryBot strong {
+  font-size: 20px;
+  line-height: 26px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#primaryBot small,
+.identity small {
+  display: block;
+  color: #73766c;
+}
+#primaryBot small:before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 100%;
+  background: #73916c;
+  margin: 0 6px 2px 0;
+}
+.side-scroll {
+  padding: 0 13px;
+}
+.side-scroll h3 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 11px 5px 4px;
+  color: #707269;
+}
+.side-scroll h3 button {
+  font-size: 18px;
+  padding: 1px 6px;
+}
+#people:empty:after,
+#groups:empty:after {
+  display: block;
+  margin: 4px 8px;
+  color: #797b72;
+  font-size: 12px;
+}
+#people:empty:after {
+  content: '暂无具名同事';
+}
+#groups:empty:after {
+  content: '暂无群聊';
+}
+.chat {
+  border: 1px solid transparent;
+  border-radius: 8px;
+  min-height: 42px;
+}
+.group-icon {
+  position: relative;
+  width: 35px;
+  height: 33px;
+  display: inline-grid;
+  grid-template-columns: repeat(2, 16px);
+  align-content: center;
+}
+.group-icon:has(> :nth-child(2):last-child) > :first-child {
+  align-self: start;
+}
+.group-icon:has(> :nth-child(2):last-child) > :last-child {
+  margin: 8px 0 0 -6px;
+}
+footer {
+  margin: 0 14px 10px;
+  padding: 8px 0 0;
+  display: grid;
+}
+footer button {
+  padding: 8px;
+}
+#workspace,
+#software {
+  background: #fcfbf8;
+}
+#workspace > header {
+  border-color: #deddd5;
+  background: linear-gradient(105deg, #f8f8f3, #fcfbf8);
+  padding: 0 22px;
+}
+#head {
+  min-width: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  flex: 1;
+}
+#head > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+#head .title {
+  font-size: 16px;
+  word-break: break-word;
+}
+.context,
+.keyhint,
+.setup small,
+#settingsNav small,
+.settingrow small,
+.identity small {
+  color: #72756c;
+  font-size: 12px;
+}
+.context {
+  border-left: 1px solid #dddcd5;
+  padding-left: 9px;
+}
+.member {
+  padding: 0;
+  flex: none;
+}
+#profile {
+  flex: none;
+}
+.soft {
+  border: 1px solid #d9d9cf;
+  background: #fafaf6;
+}
+.primary,
+.bar .primary {
+  background: #e2b66d;
+  color: #312a20;
+  font-weight: 600;
+}
+.primary:hover {
+  background: #dca95a;
+}
+#send {
+  height: 32px;
+  width: 32px;
+  padding: 0;
+  font-size: 19px;
+}
+#thread {
+  padding: 20px max(28px, calc((100% - 828px) / 2));
+}
+.message small {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  color: #50564b;
+}
+.message.mine small {
+  justify-content: flex-end;
+}
+.message.mine .message-body {
+  background: #eeede6;
+  border-radius: 12px 12px 3px 12px;
+  padding: 10px 16px;
+}
+.message:not(.mine):not(.system) .message-body {
+  margin-left: 37px;
+  line-height: 1.8;
+}
+#composer {
+  width: calc(100% - 56px);
+  max-width: 828px;
+  margin: 8px auto 0;
+  padding: 12px 15px;
+  background: #fdfdf9;
+  border-color: #d7d8ce;
+}
+#input {
+  background: transparent;
+}
+#modelChip {
+  font-size: 12px;
+  color: #505e49;
+  border-left: 1px solid #dddcd5;
+  border-radius: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.keyhint {
+  display: block;
+  width: calc(100% - 56px);
+  max-width: 828px;
+  text-align: right;
+  margin: 4px auto 10px;
+  font-size: 11px;
+}
+.file {
+  display: block;
+  border: 1px solid #dadbd2;
+  background: #f7f7f0;
+  margin: 8px 0;
+}
+.setup {
+  align-items: center;
+}
+.setup > div {
+  width: min(430px, 100%);
+}
+.setup h1,
+#software h1 {
+  font-size: 27px;
+  letter-spacing: -0.6px;
+  margin: 14px 0 7px;
+}
+.setup p {
+  margin: 0 0 18px;
+}
+.setup small {
+  display: block;
+  margin-top: 8px;
+}
+.smallmark {
+  display: grid;
+  place-items: center;
+  width: 45px;
+  height: 45px;
+  background: #eef0e6;
+  color: #566449;
+  border: 1px solid #dedfd3;
+  border-radius: 12px;
+  font-size: 24px;
+}
+aside {
+  width: 338px;
+  flex: none;
+  background: #f8f8f3;
+}
+#panel {
+  padding: 15px 20px;
+}
+#panel > button {
+  display: block;
+  margin-top: 5px;
+  text-align: left;
+}
+.identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.identity strong {
+  font-size: 20px;
+}
+.tabs {
+  display: flex;
+  gap: 17px;
+  border-bottom: 1px solid #deddd5;
+}
+.tabs button {
+  padding: 12px 2px 9px;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: #73756b;
+}
+.tabs [aria-pressed='true'] {
+  border-color: #d9ab61;
+  color: #35372f;
+  font-weight: 600;
+}
+#botForm section {
+  padding: 12px 0;
+  border-bottom: 1px solid #dfdfd6;
+}
+#botForm h3,
+.settingrow h3 {
+  font-size: 15px;
+  color: #33372e;
+  margin: 0 0 4px;
+}
+label {
+  font-size: 13px;
+  color: #575c51;
+}
+label input:not([type='checkbox']),
+label select,
+label textarea {
+  border-color: #d8d9cf;
+  background: #fdfcf9;
+  color: #32352d;
+}
+#manageModels {
+  font-size: 12px;
+  color: #526b48;
+  padding-left: 0;
+}
+#settingsNav {
+  padding: 20px 14px;
+  align-items: stretch;
+}
+#settingsNav button {
+  text-align: left;
+  margin: 2px 0;
+  border: 1px solid transparent;
+}
+#settingsNav h1 {
+  margin: 30px 9px 0;
+  font-size: 23px;
+}
+#settingsNav small {
+  margin: 4px 9px 22px;
+}
+#settingsNav #background {
+  margin-top: auto;
+}
+#software {
+  overflow: auto;
+  display: block;
+}
+#software > header {
+  padding: 18px clamp(18px, 4vw, 43px);
+  background: linear-gradient(110deg, #f1f3ea, #fcfbf8 75%);
+}
+#software h1 {
+  margin: 0;
+}
+#software header p {
+  margin: 3px 0;
+  color: #686c60;
+}
+#settingsContent {
+  max-width: 1030px;
+  padding: 0 clamp(18px, 4vw, 43px) 24px;
+}
+.settingrow {
+  display: grid;
+  grid-template-columns: minmax(118px, 27%) 1fr;
+  gap: 18px;
+  padding: 19px 0;
+  border-bottom: 1px solid #dddcd3;
+}
+.settingrow form {
+  max-width: 580px;
+}
+.connection {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  text-align: left;
+  border: 1px solid #dcded2;
+  background: #fafaf5;
+  margin-bottom: 6px;
+}
+.connection.current {
+  background: #eef1e8;
+  border-color: #c9d0bf;
+}
+.connection small {
+  display: block;
+}
+.connection .pill {
+  margin-left: auto;
+  border: 1px solid #d5d9ca;
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+.pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 12px 0;
+}
+#removeConnection {
+  margin-right: auto;
+}
+#probeResult:empty {
+  display: none;
+}
+@media (max-width: 960px) {
+  nav {
+    width: 200px;
+  }
+  aside {
+    position: absolute;
+    right: 0;
+    top: 0;
+    bottom: 0;
+    z-index: 2;
+    box-shadow: -4px 0 20px #0001;
+  }
+  .settingrow {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+}
+@media (max-width: 740px) {
+  nav {
+    width: 164px;
+  }
+  #thread {
+    padding: 14px;
+  }
+  #composer,
+  .keyhint {
+    width: calc(100% - 24px);
+  }
+  #workspace > header {
+    padding: 0 10px;
+  }
+  #head {
+    gap: 4px;
+  }
+  #head > .member {
+    display: none;
+  }
+  .pair {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  #speaker {
+    max-width: 110px;
+  }
+}
+.worklog {
+  margin: 16px 0;
+  border-block: 1px solid #dfdfd6;
+  color: #575c51;
+}
+.worklog summary {
+  cursor: pointer;
+  font-size: 12px;
+  padding: 7px 0;
+}
+.worklog > div {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 5px 0;
+  border-top: 1px solid #e7e6dd;
+  font-size: 13px;
+}
+.worklog small {
+  margin-left: auto;
+  color: #617459;
+}
+.file {
+  min-width: min(245px, 100%);
+  max-width: 100%;
+  padding: 10px 14px;
+}
+.file b,
+.file small {
+  display: block;
+}
+.file small {
+  font-size: 12px;
+  color: #76796f;
+}
+.settingrow label {
+  margin: 6px 0;
+}
+.settingrow .pair label {
+  margin-bottom: 0;
+}

@@ -72,7 +72,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       'SELECT * FROM connections WHERE id=COALESCE(?,(SELECT id FROM connections ORDER BY rowid LIMIT 1))',
       b.connection
     );
-    if (!c) throw Error('请先在「模型服务」中添加连接，再在同事资料中选择模型');
+    if (!c) throw Error('请先在「软件设置 → 模型连接」中添加连接，再在 Bot 资料中选择模型');
     return { ...c, apiKey: auth.get(c.id) };
   }
   const transcript = (id, actor) =>
@@ -88,7 +88,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
             ? m.body
             : '[' + (bot(m.author)?.name ?? '同事') + '] ' + m.body,
       }));
-  function saveConnection(v) {
+  function connectionDraft(v) {
     const id = v.id || randomUUID(),
       url = new URL(v.baseUrl);
     if (
@@ -105,18 +105,30 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     if (v.id && !old) throw Error('找不到模型连接');
     if (old && old.baseUrl !== url.href && !clean(v.apiKey) && auth.get(id))
       throw Error('修改服务地址时请重新输入此地址的 Key');
-    if (clean(v.apiKey)) auth.set(id, v.apiKey.trim());
+    return {
+      id,
+      name: v.name.trim(),
+      provider: v.provider || 'custom',
+      protocol: v.protocol,
+      baseUrl: url.href,
+      model: v.model.trim(),
+      apiKey: clean(v.apiKey) ? v.apiKey.trim() : auth.get(id),
+    };
+  }
+  function saveConnection(v) {
+    const c = connectionDraft(v);
+    if (clean(v.apiKey)) auth.set(c.id, c.apiKey);
     s.run(
       'INSERT INTO connections VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,provider=excluded.provider,protocol=excluded.protocol,baseUrl=excluded.baseUrl,model=excluded.model',
-      id,
-      v.name,
-      v.provider || 'custom',
-      v.protocol,
-      url.href,
-      v.model.trim()
+      c.id,
+      c.name,
+      c.provider,
+      c.protocol,
+      c.baseUrl,
+      c.model
     );
     changed();
-    return id;
+    return c.id;
   }
   function saveBot(v) {
     if (
@@ -734,6 +746,10 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
         .all('SELECT * FROM chats WHERE id NOT IN (SELECT id FROM archived_bots)')
         .map((c) => ({ ...c, members: JSON.parse(c.members) })),
       messages: s.all('SELECT * FROM messages WHERE chat=? ORDER BY seq', id),
+      delegations: s.all(
+        'SELECT owner,helper,status FROM (SELECT rowid AS n,owner,helper,status FROM delegations WHERE chat=? ORDER BY rowid DESC LIMIT 4) ORDER BY n',
+        id
+      ),
       connections: s
         .all('SELECT * FROM connections')
         .map((c) => ({ ...c, maskedKey: auth.get(c.id) ? '••••••••' : '' })),
@@ -789,9 +805,11 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       changed();
     },
     async testConnection(id) {
-      if (!id || !s.one('SELECT id FROM connections WHERE id=?', id)) throw Error('请先保存连接');
-      const c = connection({ connection: id });
-      const out = auth.scope();
+      const draft = id && typeof id === 'object';
+      if (!draft && (!id || !s.one('SELECT id FROM connections WHERE id=?', id)))
+        throw Error('请先保存连接');
+      const c = draft ? connectionDraft(id) : connection({ connection: id });
+      const out = auth.scope(c.apiKey ? [c.apiKey] : []);
       try {
         await engine.runTurn({
           singleRequest: true,
@@ -809,7 +827,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
             .slice(0, 600)
         );
       }
-      return auth.redact('已连接 · ' + c.name + ' / ' + c.model);
+      return out.redact('已连接 · ' + c.name + ' / ' + c.model);
     },
     createGroup(v) {
       const id = s.createGroup(v.title, v.members);

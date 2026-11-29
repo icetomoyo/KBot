@@ -1,6 +1,6 @@
 {
   "name": "@kbot/workbench",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
@@ -8,7 +8,9 @@
   "description": "KBot local desktop workbench",
   "author": "KodaX-AI",
   "license": "SEE LICENSE IN LICENSE",
-  "engines": { "node": ">=22.13.0" },
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "scripts": {
     "postinstall": "node scripts/renderer-dependency.mjs",
     "start": "node desktop/launch.mjs",

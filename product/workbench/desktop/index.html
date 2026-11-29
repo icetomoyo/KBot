@@ -11,26 +11,30 @@
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <nav>
+    <nav id="sidebar" aria-label="工作台">
       <header>
-        <strong class="brand"><i>k</i>KBot</strong
-        ><button id="add" title="添加同事或群聊" aria-label="添加同事或群聊">＋</button>
+        <strong>工作台</strong
+        ><button id="collapse" title="折叠侧栏" aria-label="折叠侧栏">◧</button>
       </header>
+      <button id="primaryBot"></button>
       <div class="side-scroll">
-        <h3>同事</h3>
+        <h3>
+          具名同事 <button id="add" title="添加具名同事" aria-label="添加具名同事">＋</button>
+        </h3>
         <div id="people"></div>
-        <h3>群聊</h3>
+        <button id="restore" hidden>恢复已归档同事</button>
+        <h3>群聊 <button id="addGroup" title="创建群聊" aria-label="创建群聊">＋</button></h3>
         <div id="groups"></div>
       </div>
       <footer>
-        <button id="services">⚙　模型服务</button><button id="extensions">工具与技能</button
-        ><button id="background">后台运行</button>
+        <button id="settings">⚙　软件设置</button><button id="services">⌘　模型连接　›</button>
       </footer>
     </nav>
-    <main>
+    <main id="workspace">
       <header>
+        <button id="expand" title="展开侧栏" hidden>◧</button>
         <div id="head"></div>
-        <div><button id="jobs">长期职责</button> <button id="profile">资料</button></div>
+        <button id="profile" class="soft">Bot 资料与设置</button>
       </header>
       <section id="thread" aria-live="polite"></section>
       <section id="decisions"></section>
@@ -43,11 +47,14 @@
           aria-label="消息"
         ></textarea>
         <div class="bar">
-          <button id="attach" title="插入本机文件路径">＋ 文件</button
-          ><select id="speaker" aria-label="接单同事"></select
-          ><button id="stop" hidden>停止</button><button class="primary" id="send">发送 ↑</button>
+          <button id="attach" title="插入本机文件路径">＋ 文件</button>
+          <button id="modelChip" title="设置此 Bot 的模型"></button>
+          <select id="speaker" aria-label="接单同事"></select>
+          <button id="stop" hidden>停止</button
+          ><button class="primary" id="send" aria-label="发送" title="发送">↑</button>
         </div>
       </section>
+      <small class="keyhint">Enter 发送 · Shift + Enter 换行</small>
     </main>
     <aside hidden>
       <header>
@@ -55,6 +62,27 @@
       </header>
       <div id="panel"></div>
     </aside>
+    <nav id="settingsNav" hidden aria-label="软件设置">
+      <button id="returnChat">←　返回工作台</button>
+      <h1>软件设置</h1>
+      <small>适用于整个工作台</small> <button id="modelPage">⌘　模型连接</button
+      ><button id="extensions">◇　工具与技能</button>
+      <button id="background">后台运行</button>
+    </nav>
+    <main id="software" hidden>
+      <header>
+        <div>
+          <h1 id="softwareTitle"></h1>
+          <p id="softwareDescription"></p>
+        </div>
+      </header>
+      <div id="settingsContent">
+        <div id="serviceTabs" class="tabs">
+          <button id="connectionsTab">服务连接</button><button id="judgeTab">自动权限裁判</button>
+        </div>
+        <div id="settingsBody"></div>
+      </div>
+    </main>
     <dialog id="modal">
       <form id="form">
         <header>

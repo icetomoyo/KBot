@@ -97,6 +97,27 @@ test('连接检查只发送一次；失败脱敏，独立裁判与执行连接�
   ]);
 });
 
+test('测试未保存的连接会脱敏，改地址必须重输凭据，试连不会更改已保存的连接', async (t) => {
+  const { app, connect } = await fixture(t, async ({ connection }) => {
+    throw Error('服务拒绝 ' + connection.apiKey);
+  });
+  const id = connect('old');
+  const draft = {
+    name: '新连接',
+    model: 'writer',
+    protocol: 'openai',
+    baseUrl: 'https://example.invalid/v1',
+  };
+  await assert.rejects(app.testConnection({ ...draft, id }), /重新输入/);
+  await assert.rejects(app.testConnection({ ...draft, apiKey: 'temporary-key' }), {
+    message: '服务拒绝 [已隐藏]',
+  });
+  assert.deepEqual(
+    app.snapshot().connections.map((c) => c.model),
+    ['old']
+  );
+});
+
 test('群成员与职责联动，私聊可归档恢复，清空只作用于所选对话', async (t) => {
   const { app, connect } = await fixture(t, async () => '已收到');
   connect('common');

@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, readFile, writeFile, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -175,6 +175,26 @@ async function open() {
       );
     return r.result?.result.value;
   };
+  evaluate.escape = async () => {
+    for (const type of ['keyDown', 'keyUp'])
+      await command('Input.dispatchKeyEvent', {
+        type,
+        key: 'Escape',
+        code: 'Escape',
+        windowsVirtualKeyCode: 27,
+      });
+  };
+  evaluate.capture = async (name) => {
+    if (!process.env.KBOT_UI_CAPTURE_DIR) return;
+    await evaluate('document.fonts.ready.then(()=>true)');
+    await until(() => evaluate('document.querySelector("#notice").hidden'), '提示未消退');
+    const { result } = await command('Page.captureScreenshot', { format: 'png' });
+    await mkdir(process.env.KBOT_UI_CAPTURE_DIR, { recursive: true });
+    await writeFile(
+      join(process.env.KBOT_UI_CAPTURE_DIR, name + '.png'),
+      Buffer.from(result.data, 'base64')
+    );
+  };
   evaluate.dropFiles = async (files) => {
     const { x, y } = await evaluate(
       '(()=>{const b=document.querySelector("#input").getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}})()'
@@ -226,47 +246,80 @@ try {
     );
     await until(() => ev('!document.querySelector("dialog").open'), '表单保存失败');
   };
-  const addConnection = async (model) => {
-    await click('services');
-    await btn('#panel button', '添加连接');
-    await save({ name: model, baseUrl, model, apiKey: 'example-' + model });
-  };
-  await addConnection('writer');
-  await addConnection('publisher');
-  await click('services');
+  await ev.capture('first-run');
+  assert.equal(
+    await ev('document.querySelector("#primaryBot").innerText.includes("常驻主 Bot")'),
+    true
+  );
+  assert.equal(await ev('document.querySelector("#people").childElementCount'), 0);
+  await click('collapse');
+  assert.equal(await ev('document.querySelector("#expand").getClientRects().length'), 1);
+  await click('expand');
+  const snapshot = () => ev('window.kbot.call("snapshot","kbot")');
+  await ev('document.querySelector("#input").value="尚未发送的委托"');
+  await btn('#thread button', '添加模型连接');
+  async function fillConnection(model) {
+    const values = { name: model, baseUrl, model, apiKey: 'example-' + model };
+    await ev(
+      'for(const [k,v] of Object.entries(' +
+        JSON.stringify(values) +
+        '))document.querySelector("#connectionForm").elements.namedItem(k).value=v'
+    );
+  }
+  await fillConnection('writer');
   const beforeProbe = requests.length;
-  await btn('#panel button', '测试连接');
+  await click('probe');
   await until(
-    () => ev('document.querySelector("#notice").innerText.includes("已连接")'),
-    '连接测试未成功'
+    () => ev('document.querySelector("#probeResult").textContent.includes("已连接")'),
+    '草稿连接测试失败'
   );
   assert.equal(requests.length, beforeProbe + 1);
+  assert.equal((await snapshot()).connections.length, 0);
+  await click('saveConnection');
+  await until(
+    () =>
+      ev(
+        'document.querySelector("#software").hidden && document.querySelector("#modelChip").textContent==="writer"'
+      ),
+    '首次设置没有返回原私聊'
+  );
+  assert.equal(await ev('document.querySelector("#input").value'), '尚未发送的委托');
+  await click('services');
+  await btn('#connectionList button', '添加连接');
+  await fillConnection('publisher');
+  await click('saveConnection');
+  await until(
+    () => ev('document.querySelectorAll("#connectionList .connection").length===2'),
+    '第二个模型连接未保存'
+  );
+  await ev.capture('software-settings');
+  await click('judgeTab');
+  assert.ok(await ev('document.querySelector("[name=judge]").options.length===3'));
   await click('extensions');
-  await btn('#panel button', '添加技能');
+  await btn('#settingsBody button', '添加技能');
   assert.ok(await ev('!!document.querySelector("#pick-skill")'));
   await save({ name: '会议速记', path: notes });
-  await btn('#panel button', '编辑 会议速记');
+  await btn('#settingsBody button', '编辑 会议速记');
   assert.equal(await ev('document.querySelector("#form").elements.path.value'), notes);
   await click('closeDialog');
-  await btn('#panel button', '添加MCP');
+  await btn('#settingsBody button', '添加MCP');
   await ev(
     'const tr=document.querySelector("#form").elements.transport;tr.value="http";tr.dispatchEvent(new Event("change"));document.querySelector("#add-secret").click();document.querySelector(".secret-name").value="Authorization";document.querySelector(".secret-value").value="Bearer local-mcp-demo"'
   );
   await save({ name: '资料查询', url: baseUrl });
-  await btn('#panel button', '编辑 资料查询');
+  await btn('#settingsBody button', '编辑 资料查询');
   assert.equal(await ev('document.querySelector(".secret-value").value'), '');
   await click('closeDialog');
-  await btn('#panel button', '移除 资料查询');
+  await btn('#settingsBody button', '移除 资料查询');
   await save({});
-  await click('dismiss');
+  await click('returnChat');
+  await ev('document.querySelector("#input").value=""');
   const dropped = [notes, fileURLToPath(new URL('../package.json', import.meta.url))];
   await ev.dropFiles(dropped);
   assert.equal(await ev('document.querySelector("#input").value'), dropped.join('\n'));
   await ev('document.querySelector("#input").value=""');
-  const snapshot = () => ev('window.kbot.call("snapshot","kbot")');
   const addBot = async (name, model, mode) => {
     await click('add');
-    await btn('#panel button', '添加具名');
     const state = await snapshot();
     await save({
       name,
@@ -331,6 +384,11 @@ try {
       ),
     '最终 Markdown 未渲染'
   );
+  await ev.capture('conversation');
+  await click('modelChip');
+  await ev.capture('bot-settings');
+  await ev.escape();
+  assert.equal(await ev('document.querySelector("aside").hidden'), true);
   const count = requests.length;
   await close();
   ev = await open();
@@ -340,9 +398,11 @@ try {
     '重开未恢复'
   );
   assert.equal(requests.length, count);
-  await click('jobs');
+  await click('profile');
+  await btn('#panel button', '长期职责');
   await btn('#panel button', '添加职责');
   await save({ goal: '跟进发布记录', kind: 'watch', path: notes, seconds: '30', missed: 'merge' });
+  await click('settings');
   await click('background');
   await until(() => ev('document.visibilityState==="hidden"'), '窗口没有进入后台');
   await writeFile(notes, '记录正常。');
@@ -404,7 +464,8 @@ try {
   assert.ok(
     !(await ev('document.querySelector("#decisions").innerText.includes("需要补查负责人")'))
   );
-  await click('jobs');
+  await click('profile');
+  await btn('#panel button', '长期职责');
   await btn('#panel button', '暂停');
   await writeFile(notes, '缺负责人，已经暂停');
   await delay(3200);
@@ -427,10 +488,31 @@ try {
     'navigator.clipboard.writeText=async value=>{window.copiedCode=value};document.querySelector("#thread .copy-code").click()'
   );
   assert.equal(await ev('window.copiedCode.trim()'), 'release.md');
-  await click('add');
-  await btn('#panel button', '创建群聊');
+  await click('addGroup');
   await ev('document.querySelectorAll("[name=member]").forEach(x=>x.checked=true)');
   await save({ title: '协作群' });
+  assert.ok(await ev('document.querySelectorAll("#head .member").length===3'));
+  await btn('#head .member[title^=发布专员]', '');
+  assert.equal(
+    await ev('document.querySelector("#botForm").elements.namedItem("name").value'),
+    '发布专员'
+  );
+  await ev('document.querySelector("#botForm").elements.role.value="核对发布结果"');
+  await click('manageModels');
+  await click('returnChat');
+  assert.equal(await ev('document.querySelector("#botForm").elements.role.value'), '核对发布结果');
+  const writerId = (await snapshot()).connections.find((x) => x.model === 'writer').id;
+  await ev(
+    'document.querySelector("#botForm").elements.connection.value=' +
+      JSON.stringify(writerId) +
+      ';document.querySelector("#botForm").requestSubmit()'
+  );
+  await until(
+    async () => (await snapshot()).bots.find((b) => b.id === ids.publisher).connection === writerId,
+    '群成员模型没有保存'
+  );
+  assert.equal((await snapshot()).bots.find((b) => b.id === 'kbot').connection, null);
+  await click('dismiss');
   await click('profile');
   await btn('#panel button', '编辑群名与成员');
   await ev('document.querySelector("[name=member]").checked=false');
@@ -449,7 +531,7 @@ try {
   );
   await btn('#panel button', '归档同事');
   await save({});
-  await click('add');
+  await click('restore');
   await btn('#panel button', '恢复 发布专员');
   await until(
     () => ev('document.querySelector("#people").innerText.includes("发布专员")'),
