@@ -33,7 +33,10 @@ if (packagedExe) {
 } else desktopEnv.KBOT_WORKBENCH_NODE = process.execPath;
 delete desktopEnv.ELECTRON_RUN_AS_NODE;
 let dutyChecks = 0;
+let receivedImage;
 let reviewReads = 0,
+  reviewImages = 0,
+  skillReads = 0,
   finishFirstConsult;
 const firstConsult = new Promise((resolve) => {
   finishFirstConsult = resolve;
@@ -74,11 +77,31 @@ const server = createServer(async (req, res) => {
     } else out = { content: '[静默]' };
   } else if (
     body.model === 'writer' &&
-    history.some((m) => m.role === 'user' && String(m.content).includes('@图文专员 请复核发布说明'))
+    history.some(
+      (m) => m.role === 'user' && JSON.stringify(m.content).includes('@图文专员 请复核发布说明')
+    )
   ) {
-    if (latest.role !== 'tool')
-      out = tool('read_file', { path: String(latest.content).split('\n').at(-1).trim() });
-    else {
+    const mixed = history.find(
+      (m) => Array.isArray(m.content) && m.content.some((x) => x.type === 'image_url')
+    );
+    const prompt = mixed?.content.find((x) => x.type === 'text')?.text || '';
+    if (!prompt.includes('会议速记')) out = { content: '本次未收到指定技能或图片' };
+    else if (latest.role !== 'tool') {
+      const image = mixed.content.find((x) => x.type === 'image_url');
+      if (/^data:image\/png;base64,/.test(image.image_url.url)) {
+        reviewImages++;
+        receivedImage = image.image_url.url;
+      }
+      out = tool('read_skill', { name: '会议速记' });
+    } else if (history.at(-2)?.tool_calls?.[0]?.function?.name === 'read_skill') {
+      if (String(latest.content).includes('交付日')) skillReads++;
+      out = tool('read_file', {
+        path: prompt
+          .split('\n')
+          .find((line) => line.trim().endsWith('release.md'))
+          .trim(),
+      });
+    } else {
       reviewReads++;
       const version = String(latest.content).match(/明细显示 (v\d+)/)?.[1];
       out = {
@@ -307,7 +330,7 @@ try {
   assert.equal(await ev('document.querySelector("#expand").getClientRects().length'), 1);
   await click('expand');
   const snapshot = () => ev('window.kbot.call("snapshot","kbot")');
-  await ev('document.querySelector("#input").value="尚未发送的委托"');
+  await ev('document.querySelector("#input").textContent="尚未发送的委托"');
   await btn('#thread button', '添加模型连接');
   const openBuiltin = (label = '添加密钥') =>
     btn('#connectionList [data-provider=deepseek] button', label);
@@ -377,6 +400,7 @@ try {
     );
   }
   await fillConnection('writer');
+  await ev('document.querySelector("[name=imageInput]").checked=true');
   const beforeProbe = requests.length;
   await click('probe');
   await until(
@@ -393,7 +417,7 @@ try {
       ),
     '首次设置没有返回原私聊'
   );
-  assert.equal(await ev('document.querySelector("#input").value'), '尚未发送的委托');
+  assert.equal(await ev('document.querySelector("#input").textContent'), '尚未发送的委托');
   await click('services');
   await click('addCustom');
   await fillConnection('publisher');
@@ -423,11 +447,30 @@ try {
   await btn('#settingsBody button', '移除 资料查询');
   await save({});
   await click('returnChat');
-  await ev('document.querySelector("#input").value=""');
+  await ev('document.querySelector("#input").textContent=""');
   const dropped = [notes, fileURLToPath(new URL('../package.json', import.meta.url))];
   await ev.dropFiles(dropped);
-  assert.equal(await ev('document.querySelector("#input").value'), dropped.join('\n'));
-  await ev('document.querySelector("#input").value=""');
+  await until(
+    () => ev('document.querySelectorAll("#input .ref-file").length===2'),
+    '拖入文件未形成两个引用'
+  );
+  assert.deepEqual(
+    await ev('[...document.querySelectorAll("#input .ref-file")].map(n=>n.title)'),
+    dropped
+  );
+  await btn('#input .ref-file button', '×');
+  assert.equal(await ev('document.querySelectorAll("#input .ref-file").length'), 1);
+  await ev('document.querySelector("#input").textContent=""');
+  await ev(
+    '(()=>{const d=new DataTransfer();d.setData("text/plain",' +
+      JSON.stringify('"' + notes + '"') +
+      ');document.querySelector("#input").dispatchEvent(new ClipboardEvent("paste",{clipboardData:d,bubbles:true,cancelable:true}));})()'
+  );
+  await until(
+    () => ev('document.querySelector("#input .ref-file")?.title===' + JSON.stringify(notes)),
+    '粘贴路径未得到文件引用'
+  );
+  await btn('#input .ref-file button', '×');
   const addBot = async (name, model, mode) => {
     await click('add');
     const state = await snapshot();
@@ -442,7 +485,7 @@ try {
   ids.writer = await addBot('图文专员', 'writer', 'ask-on-write');
   async function send(text) {
     await ev(
-      'document.querySelector("#input").value=' +
+      'document.querySelector("#input").textContent=' +
         JSON.stringify(text) +
         ';document.querySelector("#send").click()'
     );
@@ -451,7 +494,7 @@ try {
     until(
       () =>
         ev(
-          '!document.querySelector("#send").disabled && !document.querySelector("#input").value && document.querySelector("#thread").querySelector(".message:not(.mine)")'
+          '!document.querySelector("#send").disabled && !document.querySelector("#input").textContent && document.querySelector("#thread").querySelector(".message:not(.mine)")'
         ),
       '对话未完成'
     );
@@ -538,6 +581,10 @@ try {
       await ev('getComputedStyle(document.querySelector("#activity"),"::before").animationName'),
       'busy-turn'
     );
+    await until(
+      () => ev('!!document.querySelector("#head [data-avatar-state=listening]")'),
+      '接单 Bot 头像未进入倾听同事状态'
+    );
     await ev.capture('active-delegation');
   } finally {
     finishFirstConsult();
@@ -593,6 +640,7 @@ try {
   await ev('document.querySelector("#input").focus()');
   await ev.typeText('@图文专员 请复核发布说明中的版本');
   if (process.platform === 'win32') {
+    await click('attachments');
     await click('attach');
     const pickerScript = fileURLToPath(new URL('./pick-file.ps1', import.meta.url));
     await promisify(execFile)(
@@ -611,17 +659,62 @@ try {
     );
   } else await ev.dropFiles([release]);
   await until(
-    () => ev('document.querySelector("#input").value.endsWith(' + JSON.stringify(release) + ')'),
+    () => ev('document.querySelector("#input .ref-file")?.title===' + JSON.stringify(release)),
     '所选交付文件的路径未插入'
   ).catch(async (error) => {
     throw Error(
       error.message +
         ' ' +
         (await ev(
-          'JSON.stringify([document.querySelector("#input").value,document.querySelector("#notice").innerText])'
+          'JSON.stringify([document.querySelector("#input").textContent,document.querySelector("#notice").innerText])'
         ))
     );
   });
+  await ev.typeText(' /会');
+  await until(() => ev('!document.querySelector("#attachMenu").hidden'), '斜杠没有打开技能列表');
+  await btn('#attachMenu button', '会议速记');
+  await ev(`(async()=>{
+    const canvas=document.createElement('canvas');canvas.width=80;canvas.height=40;
+    const g=canvas.getContext('2d');g.fillStyle='#367452';g.fillRect(0,0,80,40);g.fillStyle='white';g.fillText('v8',30,22);
+    window.sourceScreenshot=canvas.toDataURL('image/png');
+    const bytes=Uint8Array.from(atob(window.sourceScreenshot.split(',')[1]), c=>c.charCodeAt(0));
+    const transfer=new DataTransfer();transfer.items.add(new File([bytes],'image.png',{type:'image/png'}));
+    document.querySelector('#input').dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:transfer}));
+  })()`);
+  await until(
+    () =>
+      ev(
+        '!!document.querySelector("#input .ref-image img") && !document.querySelector("#send").disabled'
+      ),
+    '截图未就绪'
+  );
+  await btn('#people button', '发布专员');
+  await btn('#groups button', '协作群');
+  await until(
+    () => ev('document.querySelectorAll("#input .ref-chip").length===3'),
+    '切换会话后混合草稿丢失'
+  );
+  await ev.capture('mixed-composer');
+  await ev(
+    'document.querySelector("#speaker").value=' +
+      JSON.stringify(ids.publisher) +
+      ';document.querySelector("#speaker").dispatchEvent(new Event("change"))'
+  );
+  await until(
+    () =>
+      ev(
+        '!document.querySelector("#imageHint").hidden && document.querySelector("#imageHint").textContent.includes("发布专员")'
+      ),
+    '发送前缺少视觉能力提示'
+  );
+  await click('send');
+  await until(
+    () => ev('document.querySelector("#notice").textContent.includes("未配置图片输入")'),
+    '文本模型没有在发送前拦截'
+  );
+  assert.equal(await ev('document.querySelectorAll("#input .ref-chip").length'), 3);
+  await ev('document.querySelector("#speaker").value=""');
+  await until(() => ev('!document.querySelector("#send").disabled'), '草稿未恢复发送');
   assert.equal(requests.length, groupStart);
   await click('send');
   await until(
@@ -631,12 +724,43 @@ try {
   const groupId = (await snapshot()).chats.find((c) => c.title === '协作群').id;
   const groupState = await ev('window.kbot.call("snapshot",' + JSON.stringify(groupId) + ')');
   assert.equal(groupState.messages.at(-1).author, ids.writer);
-  assert.deepEqual(requests.slice(groupStart), ['writer', 'writer']);
+  assert.deepEqual(requests.slice(groupStart), ['writer', 'writer', 'writer']);
+  assert.equal(reviewImages, 1);
+  assert.equal(skillReads, 1);
+  await btn('#thread .ref-image button', '粘贴的图片');
+  await until(
+    () =>
+      ev(
+        'document.querySelector("#imageViewer").open && document.querySelector("#fullImage").src.startsWith("data:image/png;base64,")'
+      ),
+    '消息中的图片未打开'
+  );
+  const expectedImage = await ev('window.sourceScreenshot');
+  assert.equal(receivedImage, expectedImage, '模型收到的 PNG 与粘贴截图不符');
+  assert.equal(
+    await ev('document.querySelector("#fullImage").src'),
+    expectedImage,
+    '打开的图片与粘贴截图不符'
+  );
+  await click('closeImage');
   assert.equal(reviewReads, 1);
   await ev.capture('group-review');
   const count = requests.length;
   await close();
   ev = await open();
+  await btn('#groups button', '协作群');
+  await until(
+    () => ev('document.querySelectorAll("#thread .message.mine .ref-chip").length===3'),
+    '重开后消息引用缺失'
+  );
+  await btn('#thread .ref-image button', '粘贴的图片');
+  await until(() => ev('document.querySelector("#imageViewer").open'), '重开后无法查看原图');
+  assert.equal(
+    await ev('document.querySelector("#fullImage").src'),
+    expectedImage,
+    '重开后的图片与粘贴截图不符'
+  );
+  await click('closeImage');
   await btn('#people button', '发布专员');
   await until(
     () => ev('document.querySelector("#thread").innerText.includes("release.md")'),
@@ -798,6 +922,8 @@ try {
       interactiveLocalRequests: count,
       groupReviewer: groupState.messages.at(-1).author,
       reviewReads,
+      reviewImages,
+      skillReads,
       openedDelivery: release,
       paidRequests: 0,
       coldRestart: true,

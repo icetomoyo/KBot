@@ -1189,3 +1189,167 @@ aside > header {
   font-size: 13px;
   color: #656c5d;
 }
+#input {
+  display: block;
+  min-width: 0;
+  width: 100%;
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+  cursor: text;
+}
+#input:empty::before {
+  content: attr(data-placeholder);
+  color: #77796e;
+  pointer-events: none;
+}
+#composer {
+  position: relative;
+  border-radius: 16px;
+}
+#composer:focus-within {
+  border-color: #b4b8a4;
+}
+#composer.drag-target {
+  outline: 2px dashed #748b63;
+  background: #f2f5ec;
+}
+#attachMenu {
+  position: absolute;
+  bottom: 48px;
+  left: 10px;
+  z-index: 5;
+  min-width: 170px;
+  max-height: 260px;
+  overflow: auto;
+  padding: 5px;
+  border: 1px solid #deded3;
+  border-radius: 10px;
+  background: #fffefa;
+  box-shadow: 0 8px 30px #30332221;
+}
+#attachMenu button,
+#attachMenu small {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 7px 10px;
+}
+#attachMenu small {
+  color: #6d7263;
+  font-size: 11px;
+}
+.ref-chip {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  max-width: min(84%, 290px);
+  gap: 2px;
+  margin: 1px 2px;
+  border-radius: 5px;
+  color: #365e76;
+  background: #eaf1f5;
+  white-space: nowrap;
+  font-size: 0.92em;
+}
+.ref-chip button {
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  padding: 1px 5px;
+  min-width: 0;
+  line-height: 1.55;
+  font-size: inherit;
+}
+.ref-chip .ref-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ref-skill {
+  background: #eeeaf4;
+  color: #66527d;
+}
+.ref-folder {
+  background: #f5efdb;
+  color: #776332;
+}
+.ref-image {
+  background: #e8ede4;
+  color: #3e5844;
+}
+.ref-image img {
+  width: 34px;
+  height: 28px;
+  margin: 2px 5px 2px 0;
+  object-fit: cover;
+  border-radius: 3px;
+  vertical-align: middle;
+}
+.message .user-parts,
+.stream-text {
+  white-space: pre-wrap;
+}
+#imageViewer {
+  width: fit-content;
+  max-width: 92vw;
+}
+#imageViewer header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+}
+#fullImage {
+  display: block;
+  max-width: 84vw;
+  max-height: 74vh;
+  object-fit: contain;
+  margin-top: 10px;
+}
+#thread .message {
+  margin: 18px 0 26px;
+}
+#thread .message.mine .message-body {
+  max-width: 94%;
+}
+#thread .message.stream {
+  border: 0;
+  padding: 0;
+}
+#thread .message.stream::before {
+  display: none;
+}
+#thread .message .message-body {
+  line-height: 1.65;
+}
+#thread .message small time {
+  color: #85867c;
+  font-size: 10px;
+  font-weight: 400;
+  margin-left: 8px;
+}
+.copy-turn {
+  opacity: 0;
+  font-size: 11px;
+  padding: 1px 6px;
+  color: #64685c;
+}
+.message:hover .copy-turn,
+.message:focus-within .copy-turn,
+.copy-turn:focus-visible {
+  opacity: 1;
+}
+#thread .message-body :is(pre, table) {
+  border-radius: 6px;
+}
+#imageHint {
+  color: #785422;
+  background: #fbf2df;
+  padding: 5px 9px;
+  margin-bottom: 7px;
+  border-radius: 6px;
+  font-size: 12px;
+}

@@ -5,6 +5,7 @@ import {
   Menu,
   Notification,
   nativeImage,
+  clipboard,
   ipcMain,
   dialog,
   powerMonitor,
@@ -13,6 +14,7 @@ import {
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { extname, join } from 'node:path';
+import { describePath, clipboardPaths } from './file-references.mjs';
 const src = (p) => fileURLToPath(new URL(p, import.meta.url));
 if (process.env.KBOT_WORKBENCH_HOME)
   app.setPath('userData', join(process.env.KBOT_WORKBENCH_HOME, 'desktop'));
@@ -119,6 +121,16 @@ async function start() {
   });
   ipcMain.handle('workbench', async (e, op, args) => {
     if (!win || e.senderFrame !== win.webContents.mainFrame) throw Error('无效窗口');
+    if (op === 'describePath') return describePath(args);
+    if (op === 'pickFolder')
+      return (await dialog.showOpenDialog(win, { properties: ['openDirectory'] })).filePaths;
+    if (op === 'clipboardRefs') {
+      const paths = clipboardPaths(clipboard);
+      if (paths.length) return { paths };
+      const img = clipboard.readImage();
+      if (!img.isEmpty()) return { source: img.toDataURL() };
+      return {};
+    }
     if (op === 'hide') {
       win.hide();
       return;

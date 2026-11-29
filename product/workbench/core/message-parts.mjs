@@ -1,0 +1,96 @@
+import { isAbsolute, basename } from 'node:path';
+
+// Keep the transcript searchable. Typed references survive a restart independently of Markdown.
+export function messageParts(store) {
+  store.db
+    .exec(`CREATE TABLE IF NOT EXISTS message_parts(seq INTEGER PRIMARY KEY REFERENCES messages(seq) ON DELETE CASCADE, layout TEXT);
+    CREATE TABLE IF NOT EXISTS message_images(seq INTEGER REFERENCES messages(seq) ON DELETE CASCADE, pos INTEGER, bytes BLOB, PRIMARY KEY(seq,pos));
+    CREATE TABLE IF NOT EXISTS image_recipients(seq INTEGER REFERENCES messages(seq) ON DELETE CASCADE, bot TEXT, PRIMARY KEY(seq,bot));`);
+  function prepare(parts, skills) {
+    if (!Array.isArray(parts) || parts.length > 180) throw Error('消息引用过多');
+    let total = 0;
+    const images = [];
+    const layout = parts.map((p, pos) => {
+      if (typeof p === 'string') return p;
+      if (typeof p?.value !== 'string' || !p.value.trim() || p.value.length > 32768)
+        throw Error('无效引用');
+      if (p.kind === 'file' || p.kind === 'folder') {
+        if (!isAbsolute(p.value)) throw Error('请选择本机绝对路径');
+        return { kind: p.kind, value: p.value, label: basename(p.value) || p.value };
+      }
+      if (p.kind === 'skill') {
+        if (!Object.hasOwn(skills, p.value)) throw Error('引用的技能已移除，请重新选择');
+        return { kind: p.kind, value: p.value, label: p.value };
+      }
+      if (
+        p.kind !== 'image' ||
+        typeof p.data !== 'string' ||
+        (total += p.data.length) > 16 * 1024 * 1024 ||
+        images.length >= 8
+      )
+        throw Error('每条消息最多附 8 张图片，图片合计最多 12 MB');
+      const bytes = Buffer.from(p.data, 'base64');
+      if (!bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')))
+        throw Error('图片无法读取');
+      if (!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]{1,48000}$/.test(p.thumb))
+        throw Error('图片缩略图无效');
+      images.push({ pos, bytes });
+      return { kind: 'image', value: p.value, label: basename(p.value), thumb: p.thumb };
+    });
+    const text = layout
+      .map((p) =>
+        typeof p === 'string'
+          ? p
+          : p.kind === 'skill'
+            ? '\n[使用技能 ' + p.value + '，请用 read_skill 读取]\n'
+            : p.kind === 'image'
+              ? '\n[图片 ' + p.label + ']\n'
+              : '\n' + p.value + '\n'
+      )
+      .join('')
+      .trim();
+    return { layout, text, images, address: layout.filter((p) => typeof p === 'string').join(' ') };
+  }
+  return {
+    prepare,
+    admit(seq, bot) {
+      store.run('INSERT OR IGNORE INTO image_recipients VALUES(?,?)', seq, bot);
+    },
+    latest(chat, bot) {
+      const row = store.one(
+        'SELECT MAX(r.seq) AS seq FROM image_recipients r JOIN messages m ON m.seq=r.seq WHERE m.chat=? AND r.bot=?',
+        chat,
+        bot
+      );
+      return row?.seq;
+    },
+    blocks(seq) {
+      return store
+        .all('SELECT bytes FROM message_images WHERE seq=? ORDER BY pos', seq)
+        .map((r) => ({ type: 'image', bytes: r.bytes }));
+    },
+    save(seq, { layout, images }) {
+      store.run('INSERT INTO message_parts VALUES(?,?)', seq, JSON.stringify(layout));
+      for (const { pos, bytes } of images)
+        store.run('INSERT INTO message_images VALUES(?,?,?)', seq, pos, bytes);
+    },
+    list(chat) {
+      return store
+        .all(
+          'SELECT p.seq,p.layout FROM message_parts p JOIN messages m ON m.seq=p.seq WHERE m.chat=?',
+          chat
+        )
+        .map((r) => ({ ...r, layout: JSON.parse(r.layout) }));
+    },
+    image({ chat, seq, pos }) {
+      const row = store.one(
+        'SELECT i.bytes FROM message_images i JOIN messages m ON m.seq=i.seq WHERE m.chat=? AND i.seq=? AND pos=?',
+        chat,
+        seq,
+        pos
+      );
+      if (!row) throw Error('当前对话找不到这张图片');
+      return Buffer.from(row.bytes).toString('base64');
+    },
+  };
+}

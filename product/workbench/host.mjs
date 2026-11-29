@@ -17,6 +17,8 @@ const app = workbench({ root, engine, extras, emit: (e) => send({ event: e }) })
 const allowed = new Set([
   'snapshot',
   'previewDelivery',
+  'messageImage',
+  'imageInputIssue',
   'saveConnection',
   'removeConnection',
   'removeKey',

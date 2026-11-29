@@ -1,6 +1,7 @@
 import { softwareSettings } from './software-settings.js';
 import { createBotAvatar } from './bot-avatar/index.js';
 import { renderMarkdown } from './markdown.mjs';
+import { composer } from './composer.js';
 const $ = (id) => document.getElementById(id);
 const esc = (x) =>
   String(x ?? '').replace(
@@ -25,6 +26,16 @@ function showActivity(label, phase = '') {
   const el = $('activity');
   el.textContent = label;
   el.dataset.phase = phase;
+}
+function avatarState(phase, label = '') {
+  if (phase === 'waiting') return 'asking';
+  if (phase === 'streaming') return 'streaming';
+  if (phase === 'thinking' || phase === 'connecting') return 'thinking';
+  if (phase === 'delegating') return 'listening';
+  if (label.startsWith('读取')) return 'reading';
+  if (label.startsWith('搜索')) return 'searching';
+  if (label.startsWith('运行')) return 'running';
+  return 'working';
 }
 
 let inspecting,
@@ -52,25 +63,24 @@ function action(fn) {
 }
 const byId = (id) => state.bots.find((b) => b.id === id) ?? state.archived.find((b) => b.id === id);
 const current = () => state.chats.find((c) => c.id === selected);
-function avatar(id, size = 32, status) {
+function avatar(id, size = 32, status, historical = false) {
   const busy = state.live.find((l) => l.bot === id);
   const a = createBotAvatar({
     identity: id,
     size,
     form: 'solid',
-    static: motion.matches,
+    static: motion.matches || historical,
     ...(id === 'kbot' ? { shape: 'cube', color: 'white', eyes: 'round' } : {}),
     state:
       status ||
       (state.pending.some((p) => p.bot === id)
         ? 'waiting'
-        : busy?.text
-          ? 'streaming'
-          : busy
-            ? 'thinking'
-            : 'idle'),
+        : busy
+          ? avatarState(busy.phase, busy.label)
+          : 'idle'),
   });
   a.dataset.bot = id;
+  if (historical) a.dataset.historical = 'true';
   avatars.push(a);
   return a;
 }
@@ -99,9 +109,9 @@ const schedule = () => {
 function switchChat(id) {
   if (settings.isOpen()) settings.close();
   if (id !== selected) panel('');
-  drafts.set(selected, $('input').value);
+  drafts.set(selected, editor.parts());
   selected = id;
-  $('input').value = drafts.get(id) || '';
+  editor.set(drafts.get(id));
   refresh().catch((e) => notice(e.message));
 }
 function render() {
@@ -166,7 +176,7 @@ function render() {
       .join('');
   if (same && c.members.includes(speaker)) $('speaker').value = speaker;
   updateModelChip();
-  $('input').placeholder =
+  $('input').dataset.placeholder =
     c.kind === 'group' ? '发到' + c.title + '，输入 @ 指定同事…' : '给' + c.title + '发消息…';
   $('modelChip').hidden = c.kind === 'group' && !$('speaker').value;
   const live = state.live.find((l) => l.chat === selected);
@@ -186,7 +196,49 @@ function render() {
     .join('');
   thread.querySelectorAll('.message').forEach((el, i) => {
     const id = state.messages[i].author;
-    if (byId(id)) el.querySelector('small').prepend(avatar(id, 30));
+    if (byId(id)) el.querySelector('small').prepend(avatar(id, 30, 'idle', true));
+    const stamp = new Date(state.messages[i].stamp),
+      time = document.createElement('time');
+    time.dateTime = stamp.toISOString();
+    time.title = stamp.toLocaleString();
+    time.textContent = stamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    el.querySelector('small').append(time);
+    if (state.messages[i].author !== 'system') {
+      const copy = document.createElement('button');
+      copy.type = 'button';
+      copy.className = 'copy-turn';
+      copy.textContent = '复制';
+      copy.setAttribute('aria-label', '复制这条消息');
+      copy.onclick = action(async () => {
+        await navigator.clipboard.writeText(state.messages[i].body);
+        notice('已复制消息');
+      });
+      el.querySelector('small').append(copy);
+    }
+  });
+  const userMessages = state.messages.filter((m) => m.author === 'user');
+  const layouts = new Map(state.messageParts.map((p) => [p.seq, p.layout]));
+  thread.querySelectorAll('.message.mine').forEach((el, i) => {
+    const m = userMessages[i],
+      layout = layouts.get(m.seq);
+    if (!layout) return;
+    const body = el.querySelector('.message-body');
+    body.classList.add('user-parts');
+    body.replaceChildren(
+      ...layout.map((p, pos) =>
+        typeof p === 'string'
+          ? document.createTextNode(p)
+          : editor.chip(
+              p,
+              false,
+              action(async (ref) => {
+                if (ref.kind === 'image')
+                  openImage(ref.label, await call('messageImage', { chat: c.id, seq: m.seq, pos }));
+                else notice(ref.value);
+              })
+            )
+      )
+    );
   });
   const receiver = byId($('speaker').value || c.members[0]);
   const service =
@@ -250,7 +302,7 @@ function render() {
     block.id = 'delta';
     block.className = 'message stream';
     block.dataset.author = byId(live.bot)?.name || '';
-    block.textContent = live.text;
+    streamContents(block, live.bot, live.text, live.phase);
     thread.append(block);
   }
   const messages = new Map(
@@ -327,7 +379,8 @@ function render() {
     live?.phase || (sendingChat === selected ? 'connecting' : '')
   );
 
-  $('send').disabled = !!live || !c.members.length || !ready;
+  $('send').disabled = !!live || !c.members.length || !ready || !!editor.pending;
+  checkImageInput();
   $('stop').hidden = !live;
   const d = $('decisions');
   d.replaceChildren();
@@ -435,13 +488,9 @@ window.kbot.on((e) => {
     if (e.phase === 'waiting' || state.pending.length) showActivity('');
     else showActivity((byId(e.bot)?.name || current().title) + ' · ' + e.label, e.phase);
     for (const a of avatars)
-      if (a.dataset.bot === e.bot)
+      if (a.dataset.bot === e.bot && !a.dataset.historical)
         a.update({
-          state: e.label.includes('读取')
-            ? 'reading'
-            : e.label.includes('确认')
-              ? 'waiting'
-              : 'working',
+          state: avatarState(e.phase, e.label),
         });
   }
   if (e.type === 'text_delta') {
@@ -456,22 +505,33 @@ window.kbot.on((e) => {
       nearBottom = t.scrollHeight - t.scrollTop - t.clientHeight < 80;
     el.dataset.author = byId(e.bot)?.name || '';
     showActivity((byId(e.bot)?.name || current().title) + ' · 正在回复', 'streaming');
-    el.append(document.createTextNode(e.text));
+    if (el.dataset.actor !== e.bot) streamContents(el, e.bot, '', 'streaming');
+    el.querySelector('.stream-text').append(document.createTextNode(e.text));
+    const face = el.querySelector('[data-bot]');
+    if (face && face.dataset.phase !== 'streaming') {
+      face.update({ state: 'streaming' });
+      face.dataset.phase = 'streaming';
+    }
     if (nearBottom) t.scrollTop = t.scrollHeight;
   }
 });
 const send = action(async () => {
-  const text = $('input').value.trim();
-  if (!text || $('send').disabled) return;
+  const parts = editor.parts();
+  if (!parts.some((p) => typeof p !== 'string' || p.trim()) || $('send').disabled || editor.pending)
+    return;
   const chat = selected;
   if (sendingChat === chat) return;
   sendingChat = chat;
   $('send').disabled = true;
   showActivity('正在发送', 'connecting');
   try {
-    await call('submit', { chat, actor: $('speaker').value || undefined, text });
-    if (selected === chat && $('input').value.trim() === text) $('input').value = '';
-    drafts.delete(chat);
+    const payload = parts.every((p) => typeof p === 'string')
+      ? { text: parts.join('').trim() }
+      : { parts };
+    await call('submit', { chat, actor: $('speaker').value || undefined, ...payload });
+    if (selected === chat && JSON.stringify(editor.parts()) === JSON.stringify(parts)) editor.set();
+    if (selected === chat || JSON.stringify(drafts.get(chat)) === JSON.stringify(parts))
+      drafts.delete(chat);
   } finally {
     sendingChat = null;
     schedule();
@@ -494,27 +554,74 @@ $('input').onkeydown = (e) => {
   }
 };
 $('stop').onclick = action(() => call('stop', selected));
-function insertPaths(paths) {
-  if (!paths.length) return;
-  const input = $('input'),
-    start = input.selectionStart,
-    end = input.selectionEnd;
-  input.setRangeText(
-    (start ? '\n' : '') + paths.join('\n') + (end < input.value.length ? '\n' : ''),
-    start,
-    end,
-    'end'
+function streamContents(el, id, text, phase) {
+  el.dataset.actor = id;
+  const name = document.createElement('small');
+  name.append(
+    avatar(id, 32, avatarState(phase, state.live.find((l) => l.bot === id)?.label)),
+    byId(id)?.name || '同事'
   );
-  $('input').focus();
+  const body = document.createElement('div');
+  body.className = 'stream-text message-body';
+  body.textContent = text;
+  el.replaceChildren(name, body);
 }
-$('attach').onclick = action(async () => insertPaths(await call('pickFiles')));
-$('composer').addEventListener('dragover', (e) => {
-  if (e.dataTransfer.types.includes('Files')) e.preventDefault();
-});
-$('composer').addEventListener('drop', (e) => {
-  if (!e.dataTransfer.files.length) return;
-  e.preventDefault();
-  insertPaths(window.kbot.droppedPaths(Array.from(e.dataTransfer.files)));
+function openImage(name, data) {
+  $('imageName').textContent = name;
+  $('fullImage').alt = name;
+  $('fullImage').src = 'data:image/png;base64,' + data;
+  $('imageViewer').showModal();
+}
+$('closeImage').onclick = () => $('imageViewer').close();
+$('imageViewer').onclose = () => $('fullImage').removeAttribute('src');
+let preparing = false,
+  hintTimer,
+  hintVersion = 0;
+function checkImageInput() {
+  clearTimeout(hintTimer);
+  const version = ++hintVersion,
+    hint = $('imageHint');
+  if (!$('input').querySelector('.ref-image')) {
+    hint.hidden = true;
+    return;
+  }
+  hintTimer = setTimeout(async () => {
+    const address = editor
+      .parts()
+      .filter((p) => typeof p === 'string')
+      .join(' ');
+    let issue;
+    try {
+      issue = await call('imageInputIssue', { chat: selected, actor: $('speaker').value, address });
+    } catch (e) {
+      issue = e.message;
+    }
+    if (version === hintVersion) {
+      hint.textContent = issue;
+      hint.hidden = !issue;
+    }
+  }, 80);
+}
+const editor = composer({
+  input: $('input'),
+  menu: $('attachMenu'),
+  call,
+  chat: () => selected,
+  keepDraft: (id, items) => {
+    if (state.chats.some((c) => c.id === id)) drafts.set(id, [...(drafts.get(id) || []), ...items]);
+  },
+  skills: () => Object.keys(state.integrations.skills || {}),
+  notice,
+  inspect: (ref) => openImage(ref.label, ref.data),
+  changed: () => {
+    checkImageInput();
+    const busy = !!editor.pending;
+    if (busy !== preparing) {
+      preparing = busy;
+      if (busy) $('send').disabled = true;
+      schedule();
+    }
+  },
 });
 const option = (id, title, selected) =>
   '<option value="' +
@@ -925,7 +1032,7 @@ function drawPanel() {
           async () => {
             await call('clearChat', c.id);
             drafts.delete(c.id);
-            $('input').value = '';
+            editor.set();
           }
         )
       );

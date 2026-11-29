@@ -1,10 +1,14 @@
 import { createHash } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createAgent, Runner } from '@kodax-ai/kodax/agent';
 import { commandFailureSummary } from '../../core/local-tools.mjs';
 import {
   classifyStopReason,
   createCustomProvider,
   getProvider,
+  getModelCapabilities,
   isProviderQuotaError,
   KODAX_PROVIDER_SNAPSHOTS,
   KodaXAnthropicCompatProvider,
@@ -78,6 +82,7 @@ function resolveProvider(connection, model) {
     // The SDK requires an environment fallback name even with request-local credentials.
     apiKeyEnv: 'KBOT_WORKBENCH_REQUEST_KEY',
     reasoning: 'none',
+    imageInput: connection.imageInput === true,
     ...(protocol === 'openai' ? { maxOutputTokensField: 'max_tokens' } : {}),
   });
 }
@@ -136,7 +141,32 @@ function toolFailure(error, name) {
   }
 }
 
-export async function runTurn({ bot, connection, messages, tools = [], signal, onEvent, singleRequest = false }) {
+export function supportsImages(c) {
+  if (!Object.hasOwn(KODAX_PROVIDER_SNAPSHOTS,c.provider)) return c.imageInput === true;
+  return ['image-input','full'].includes(getModelCapabilities(c.provider,c.model)?.multimodalSupport);
+}
+export async function runTurn(turn) {
+  if(!turn.messages.some(m=>Array.isArray(m.content) && m.content.some(b=>b.type==='image' && b.bytes)))return runSdk(turn);
+  if(!supportsImages(turn.connection)) throw Error('此模型未配置图片输入');
+  const dir=await mkdtemp(join(tmpdir(),'kbot-vision-'));
+  try {
+    let index=0;
+    const messages=[];
+    for(const message of turn.messages){
+      if(!Array.isArray(message.content)){messages.push(message);continue;}
+      const content=[];
+      for(const b of message.content){
+        if(b.type!=='image'||!b.bytes){content.push(b);continue;}
+        const path=join(dir,String(index++)+'.png');
+        await writeFile(path,b.bytes,{mode:0o600,signal:turn.signal});
+        content.push({type:'image',path,mediaType:'image/png'});
+      }
+      messages.push({...message,content});
+    }
+    return await runSdk({...turn,messages});
+  } finally {await rm(dir,{recursive:true,force:true});}
+}
+async function runSdk({ bot, connection, messages, tools = [], signal, onEvent, singleRequest = false }) {
   signal?.throwIfAborted();
   const model = connection.model?.trim();
   const provider = resolveProvider(connection, model);

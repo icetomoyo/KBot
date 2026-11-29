@@ -7,6 +7,7 @@ import { localTools, schema } from './local-tools.mjs';
 import { duties } from './duties.mjs';
 import { chatManagement } from './chat-management.mjs';
 import { integrationSettings } from './integration-settings.mjs';
+import { messageParts } from './message-parts.mjs';
 
 const modes = ['ask-on-write', 'full-access', 'auto[llm]'];
 const quiet = '[静默]';
@@ -72,6 +73,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
   };
   const changed = () => event({ type: 'changed' });
   const management = chatManagement(s, active, changed);
+  const parts = messageParts(s);
   const integrations = integrationSettings(s, auth, extras);
   let integrationVersion = 0;
   const bot = (id) =>
@@ -93,6 +95,8 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       ...c,
       builtin: preset?.id || null,
       models: [...new Set([c.model, ...(preset?.models || [])])],
+      imageInput:
+        !preset && s.one('SELECT v FROM settings WHERE k=?', 'vision:' + c.id)?.v === c.model,
     };
   }
   function withCredential(c) {
@@ -112,23 +116,30 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     return withCredential({
       ...c,
       model: (b.connection && b.model) || c.model,
+      imageInput:
+        s.one('SELECT v FROM settings WHERE k=?', 'vision:' + c.id)?.v ===
+        ((b.connection && b.model) || c.model),
       apiKey: auth.get(c.id),
       credentialSource: credentialSource(c.id),
     });
   }
-  const transcript = (id, actor) =>
-    s
+  const transcript = (id, actor, vision = false) => {
+    const imageSeq = vision ? parts.latest(id, actor) : null;
+    return s
       .all(
-        'SELECT author,body FROM (SELECT * FROM messages WHERE chat=? ORDER BY seq DESC LIMIT 80) ORDER BY seq',
+        'SELECT seq,author,body FROM (SELECT * FROM messages WHERE chat=? ORDER BY seq DESC LIMIT 80) ORDER BY seq',
         id
       )
       .map((m) => ({
         role: m.author === actor ? 'assistant' : 'user',
         content:
-          m.author === actor || m.author === 'user'
-            ? m.body
-            : '[' + (bot(m.author)?.name ?? '同事') + '] ' + m.body,
+          m.seq === imageSeq
+            ? [{ type: 'text', text: m.body }, ...parts.blocks(m.seq)]
+            : m.author === actor || m.author === 'user'
+              ? m.body
+              : '[' + (bot(m.author)?.name ?? '同事') + '] ' + m.body,
       }));
+  };
   function connectionDraft(v) {
     let useEnvironment = false;
     if (v.builtin) {
@@ -178,6 +189,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       id,
       name: v.name.trim(),
       provider: v.provider || 'custom',
+      imageInput: !v.builtin && v.imageInput === true,
       protocol: v.protocol,
       baseUrl: url.href,
       model: v.model.trim(),
@@ -187,6 +199,11 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
   }
   function saveConnection(v) {
     const c = connectionDraft(v);
+    s.run(
+      'INSERT OR REPLACE INTO settings VALUES(?,?)',
+      'vision:' + c.id,
+      c.imageInput ? c.model : ''
+    );
     if (c.credentialSource === 'env' && v.useEnvironment) {
       auth.set(c.id, '');
       s.run('INSERT OR REPLACE INTO settings VALUES(?,?)', 'credential:' + c.id, 'env');
@@ -741,13 +758,14 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       }) || roster[0]
     );
   }
-  async function run({ chat: id, actor, text, scheduled }) {
+  async function run({ chat: id, actor, text, scheduled, prepared }) {
     const c = chat(id);
     if (!c) throw Error('找不到对话');
     const members = JSON.parse(c.members),
       route = c.kind === 'group' && !actor;
     if (!members.length) throw Error('请先添加群成员');
-    const b = initialResponder(c, members, actor, text);
+    const address = prepared?.address ?? text;
+    const b = initialResponder(c, members, actor, address);
     actor = b?.id;
     if (!b || !c || !JSON.parse(c.members).includes(actor)) throw Error('请选择此对话的一位成员');
     if (active.has(id)) throw Error('本对话有工作正在进行');
@@ -755,10 +773,12 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     const controller = new AbortController();
     active.set(id, { controller, duty: scheduled?.id, participants: new Set([actor]) });
     live.set(id, { chat: id, bot: actor, label: '正在连接', phase: 'connecting', text: '' });
+    let userSeq;
     try {
       if (!scheduled)
         s.atomic(() => {
-          s.append(id, 'user', text);
+          userSeq = s.append(id, 'user', text).lastInsertRowid;
+          if (prepared) parts.save(userSeq, prepared);
           s.run('INSERT INTO inflight VALUES(?,?,?)', id, actor, '');
         });
       changed();
@@ -779,10 +799,10 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
         discussion = false;
       if (route) {
         const roster = members.map((id) => ({ id, name: bot(id).name, role: bot(id).role }));
-        const addressed = mentionedMembers(text, roster);
+        const addressed = mentionedMembers(address, roster);
         if (addressed.length) {
           responders = addressed.map(bot);
-          discussion = /先别开工|先不(?:要)?开工|只讨论|仅讨论|先讨论|只聊聊/.test(text);
+          discussion = /先别开工|先不(?:要)?开工|只讨论|仅讨论|先讨论|只聊聊/.test(address);
         } else {
           let raw;
           try {
@@ -815,6 +835,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       }
       let reply = '';
       for (const member of responders) {
+        if (prepared?.images.length) parts.admit(userSeq, member.id);
         const entry = live.get(id);
         if (entry) {
           entry.bot = member.id;
@@ -834,7 +855,9 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
             discussion,
           },
           member,
-          route ? transcript(id, member.id) : messages
+          scheduled
+            ? messages
+            : transcript(id, member.id, engine.supportsImages?.(connection(member)))
         );
         if (!scheduled || reply.trim() !== quiet)
           s.atomic(() => {
@@ -899,6 +922,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
         .all('SELECT * FROM chats WHERE id NOT IN (SELECT id FROM archived_bots)')
         .map((c) => ({ ...c, members: JSON.parse(c.members) })),
       messages: s.all('SELECT * FROM messages WHERE chat=? ORDER BY seq', id),
+      messageParts: parts.list(id),
       delegations: s.all(
         'SELECT id,owner,helper,status,substr(summary,1,280) AS summary FROM delegations WHERE chat=? ORDER BY rowid',
         id
@@ -927,6 +951,10 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     };
   }
   function submit(v) {
+    const prepared = v.parts
+      ? parts.prepare(v.parts, integrations.visible().skills || {})
+      : undefined;
+    if (prepared) v = { ...v, text: prepared.text };
     if (!clean(v.text)) throw Error('请输入内容');
     const c = chat(v.chat);
     if (!c) throw Error('找不到对话');
@@ -934,9 +962,29 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     if (!members.length || !bot(v.actor || members[0])) throw Error('请先选择有效的同事');
     if (v.actor && !members.includes(v.actor)) throw Error('请选择群内同事');
     if (active.has(c.id)) throw Error('请等待当前工作或先停止');
-    connection(initialResponder(c, members, v.actor, v.text));
-    void run(v).catch(() => {});
+    const address = prepared?.address ?? v.text;
+    connection(initialResponder(c, members, v.actor, address));
+    if (prepared?.images.length) {
+      const issue = imageInputIssue({ chat: v.chat, actor: v.actor, address });
+      if (issue) throw Error(issue);
+    }
+    void run({ ...v, prepared }).catch(() => {});
     return true;
+  }
+  function imageInputIssue({ chat: id, actor, address }) {
+    const c = chat(id);
+    if (!c) return '找不到对话';
+    const members = JSON.parse(c.members);
+    const named =
+      actor && members.includes(actor) ? [actor] : mentionedMembers(address, members.map(bot));
+    const candidates = c.kind === 'direct' ? members : named.length ? named : members;
+    for (const member of candidates)
+      if (!engine.supportsImages?.(connection(bot(member))))
+        return (
+          bot(member).name +
+          ' 的当前模型未配置图片输入。请选择视觉模型、@ 支持图片的同事，或移除图片。'
+        );
+    return '';
   }
   function saveIntegrations(v) {
     integrations.save(v);
@@ -946,6 +994,8 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
   }
   return {
     ...management,
+    messageImage: parts.image,
+    imageInputIssue,
     snapshot,
     async previewDelivery({ chat, path }) {
       if (
@@ -976,6 +1026,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       s.run("DELETE FROM settings WHERE k='defaultConnection' AND v=?", id);
       s.run('UPDATE bots SET model=NULL WHERE connection=?', id);
       s.run('DELETE FROM connections WHERE id=?', id);
+      s.run('DELETE FROM settings WHERE k=?', 'vision:' + id);
       auth.set(id, '');
       s.run('DELETE FROM settings WHERE k=?', 'credential:' + id);
       changed();

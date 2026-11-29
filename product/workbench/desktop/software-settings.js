@@ -314,7 +314,10 @@ export function softwareSettings({
               option('anthropic', 'Anthropic Compatible', c.protocol)
           ) +
           field('服务地址', 'baseUrl', c.baseUrl) +
-          field('模型 ID', 'model', c.model)) +
+          field('模型 ID', 'model', c.model) +
+          '<label><input type="checkbox" name="imageInput" ' +
+          (c.imageInput ? 'checked' : '') +
+          '>此模型支持图片输入</label>') +
       field('API Key' + (c.maskedKey ? '（已保存，留空沿用）' : ''), 'apiKey', '', 'password') +
       '<button type="button" id="revealKey" aria-pressed="false">显示输入的密钥</button><p role="status" id="probeResult"></p><div class="actions">' +
       (c.id ? '<button type="button" id="removeConnection">移除配置</button>' : '') +
@@ -345,6 +348,7 @@ export function softwareSettings({
       ...Object.fromEntries(new FormData(form)),
       id: c.id,
       builtin: preset?.id,
+      imageInput: form.elements.imageInput?.checked === true,
       provider: 'custom',
     });
     let edit = 0;

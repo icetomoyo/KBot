@@ -30,7 +30,11 @@ npm run release
 
 私聊时可以把工作交给任意一位同事。输入框上方会显示接单同事正在做什么、正在请教谁。需要补充资料时，在同一私聊继续回复。交付文件挂在对应回复下，点击 Markdown 或文本文件可直接阅读磁盘正文。「查看协作过程」可展开同事的反馈。
 
-需要另一位同事复核时，打开双方所在的群，输入「@同事名 请复核这份文件」，点「引用本机文件」选取交付文件，再发送。也可以将文件拖入输入框。选择文件只把路径插入草稿，发送后 Bot 可以按其工具权限读取，读取内容可能随请求发给这位 Bot 使用的模型服务。
+需要另一位同事复核时，在群里输入「@同事名 请结合截图和报告复核」，将报告拖入输入框，粘贴截图，最后从「＋ 引用」选择技能。也可以在输入框键入 `/` 和部分技能名，再选择匹配项。文件和目录显示简称，悬停可见完整路径。点缩略图可放大，点单个引用旁的「×」可移除。切换私聊或群聊会保留各自的当前草稿。
+
+文件和目录引用把路径交给接单 Bot，后续读取遵循该 Bot 的工具权限。图片随发送进入视觉模型请求，聊天记录保留发送时的图片。输入框支持粘贴截图、拖入 PNG、JPEG、WebP 和 GIF，发送静态画面时最长边为 2560 像素。内置模型的图片能力取自 KodaX SDK，自定义连接可在模型连接卡片勾选「此模型支持图片输入」。将文本模型选为接单人时，输入框会提示更换模型、点名视觉同事或移除图片。
+
+0.1.4 桌面验收在同一条群消息里引用发布说明、粘贴截图并用 `/会` 选中「会议速记」。本机模型端点收到的 PNG 与测试剪贴板事件中的原图逐字节相同。图文专员读取了技能和文件，并以自己的身份回复版本 v8。冷重开后仍可查看原图。[输入草稿](../../docs/assets/kbot-design/space-workbench/0.1.4/mixed-composer.png) · [群聊消息](../../docs/assets/kbot-design/space-workbench/0.1.4/group-review.png) · [接单 Bot 正在协作](../../docs/assets/kbot-design/space-workbench/0.1.4/active-delegation.png)
 
 0.1.3 的 Windows 便携包在同一测试档案验证了这条路径。发布专员收到 v8 补件，生成 Markdown，图文专员从群里读取同一文件并回复 v8。验收使用 KodaX Runner 和本机回环模型。可查看[窄窗资料编辑](../../docs/assets/kbot-design/space-workbench/0.1.3/narrow-profile.png)、[实时协作](../../docs/assets/kbot-design/space-workbench/0.1.3/active-delegation.png)、[写入确认](../../docs/assets/kbot-design/space-workbench/0.1.3/write-confirmation.png)、[补件与交付](../../docs/assets/kbot-design/space-workbench/0.1.3/conversation.png)、[打开文件](../../docs/assets/kbot-design/space-workbench/0.1.3/opened-delivery.png)、[群内复核](../../docs/assets/kbot-design/space-workbench/0.1.3/group-review.png)及[实际交付文件](../../docs/assets/kbot-design/space-workbench/0.1.3/release.md)。
 
