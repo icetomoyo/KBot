@@ -1,4 +1,4 @@
-import { copyFile, mkdir } from 'node:fs/promises';
+import { copyFile, cp, mkdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 
@@ -11,3 +11,5 @@ const source = join(
 const vendor = new URL('../desktop/vendor/', import.meta.url);
 await mkdir(vendor, { recursive: true });
 await copyFile(source, new URL('markdown-it.mjs', vendor));
+await cp(dirname(require.resolve('pinyin-pro/dist/esm/index.mjs')), new URL('pinyin/', vendor), { recursive: true });
+await copyFile(join(dirname(require.resolve('pinyin-pro/package.json')), 'LICENSE'), new URL('pinyin/LICENSE', vendor));

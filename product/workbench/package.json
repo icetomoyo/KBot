@@ -1,6 +1,6 @@
 {
   "name": "@kbot/workbench",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
@@ -22,7 +22,8 @@
   },
   "dependencies": {
     "@kodax-ai/kodax": "0.7.97-rc.3",
-    "markdown-it": "15.0.3"
+    "markdown-it": "15.0.3",
+    "pinyin-pro": "3.29.5"
   },
   "devDependencies": {
     "electron": "45.3.1",

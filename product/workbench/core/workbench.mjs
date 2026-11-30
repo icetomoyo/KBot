@@ -151,12 +151,15 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     const imageSeq = vision ? parts.latest(id, actor) : null;
     return s
       .all(
-        'SELECT seq,author,body FROM (SELECT * FROM messages WHERE chat=? ORDER BY seq DESC LIMIT 80) ORDER BY seq',
+        'SELECT m.seq,m.author,m.body,p.layout FROM (SELECT * FROM messages WHERE chat=? ORDER BY seq DESC LIMIT 80) m LEFT JOIN message_parts p ON p.seq=m.seq ORDER BY m.seq',
         id
       )
       .map((m) => {
         const refs = m.author === 'user' ? parts.refs(m.seq, actor) : [];
-        const body = refs.length ? m.body + '\n[工作台附件：原图已经保存在此会话，可按下列顺序将引用直接传入 delegate_to_bot.imageRefs。文件名是显示名称，请勿在磁盘中搜索。]\n' + refs.join(' ') : m.body;
+        const mentions = m.layout && m.author === 'user' ? JSON.parse(m.layout).filter((p) => p.kind === 'bot') : [];
+        let body = m.body;
+        if (mentions.length) body += '\n[本条消息点名的同事] ' + JSON.stringify(mentions.map(({ label, value }) => ({ name: label, id: value })));
+        if (refs.length) body += '\n[工作台附件：原图已经保存在此会话，可按下列顺序将引用直接传入 delegate_to_bot.imageRefs。文件名是显示名称，请勿在磁盘中搜索。]\n' + refs.join(' ');
         return {
           role: m.author === actor ? 'assistant' : 'user',
           content:

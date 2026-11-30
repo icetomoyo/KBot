@@ -7,10 +7,12 @@ export function chatManagement(s, active, changed) {
     for (const table of ['messages', 'tool_notes', 'delegations', 'files', 'inflight'])
       s.run('DELETE FROM ' + table + ' WHERE chat=?', id);
   }
-  function updateGroup({ id, title, members }) {
+  function updateGroup({ id, title, members, expected }) {
     const old = chat(id);
     if (old?.kind !== 'group') throw Error('请选择群聊');
     idle(id);
+    if (expected && (old.title !== expected.title || old.members !== JSON.stringify(expected.members)))
+      throw Error('群名或成员刚刚发生了变化，请重新打开群成员后再保存。');
     const ids = [...new Set(members)];
     if (
       !title?.trim() ||

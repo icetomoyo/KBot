@@ -32,7 +32,7 @@ async function imageRef(source, label) {
   }
 }
 
-export function composer({ input, menu, call, skills, servers, colleagues, recentFiles, actor, manage, chat, notice, inspect, changed, keepDraft }) {
+export function composer({ input, menu, call, skills, servers, colleagues, memberRow, group, manageMembers, recentFiles, actor, manage, chat, notice, inspect, changed, keepDraft }) {
   const refs = new WeakMap();
   const keyHint = document.querySelector('.keyhint');
   const sendHint = keyHint.textContent;
@@ -172,9 +172,25 @@ export function composer({ input, menu, call, skills, servers, colleagues, recen
       put([ref, ' '], insertion);
     }
     if (token?.mark === '@') {
-      const bots = colleagues().filter((b) => match(b.name));
-      heading(bots.length ? '同事' : '没有匹配的同事');
-      for (const b of bots) button('@' + b.name, () => choose({ kind: 'bot', label: b.name, value: b.id }), null, b.role);
+      const bots = colleagues(query), limit = token.limit || 12;
+      heading(group() ? (bots.length ? '本群成员' : '本群没有匹配成员') : (bots.length ? '可协作的同事' : '没有匹配的同事'));
+      for (const b of bots.slice(0, limit)) {
+        const row = button('', () => choose({ kind: 'bot', label: b.name, value: b.id }), null, b.role);
+        row.className = 'team-option'; row.dataset.botId = b.id; row.append(...memberRow(b));
+      }
+      if (bots.length > limit) button('更多同事…', () => {
+        token.limit = limit + 12; show();
+        menu.querySelector('.highlighted')?.classList.remove('highlighted');
+        const next = menu.querySelectorAll('.team-option')[limit];
+        next.classList.add('highlighted'); next.scrollIntoView({block: 'nearest'});
+      });
+      if (group()) button('管理群成员…', () => {
+        const end = insertion.cloneRange(), id = chat();
+        end.collapse(false); hide();
+        manageMembers(query, () => {
+          if (chat() === id && input.contains(end.startContainer)) { focusRange(end); complete(); }
+        });
+      });
     }
     for (const [kind, label, names] of [['skill', '技能', skills()], ['mcp', 'MCP 服务', servers()]]) {
       if (token && token.mark !== (kind === 'skill' ? '/' : '$')) continue;
@@ -364,6 +380,9 @@ export function composer({ input, menu, call, skills, servers, colleagues, recen
     }
     const options = [...menu.querySelectorAll('button')];
     const index = options.findIndex((b) => b.classList.contains('highlighted'));
+    if (trigger?.mark === '@' && !options.length && e.key === 'Enter') {
+      e.preventDefault(); e.stopImmediatePropagation(); return;
+    }
     if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && index >= 0 && trigger) {
       e.preventDefault();
       e.stopImmediatePropagation();

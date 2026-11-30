@@ -66,6 +66,9 @@ const server = createServer(async (req, res) => {
   let out;
   if (latest.content === 'OK?' && !body.tools?.length) out = { content: 'OK' };
   else if (latest.role === 'user' && latest.content === '预算 $500') out = { content: '已收到预算金额。' };
+  else if (latest.role === 'user' && String(latest.content).startsWith('请 @预算专员')) {
+    out = { content: latest.content.includes(ids.finance) ? '已接到预算核对请求。' : '点名身份缺失' };
+  }
   else if (history.some((m) => m.role === 'user' && String(m.content).includes('引用验收') && String(m.content).includes('[引用 MCP 服务 资料查询'))) {
     const lastTool = history.at(-2)?.tool_calls?.[0]?.function?.name;
     if (latest.role !== 'tool') out = tool('list_mcp_tools', { server: '资料查询' });
@@ -295,6 +298,10 @@ async function open() {
       features: [{ name: 'prefers-reduced-motion', value }],
     });
   evaluate.typeText = (text) => command('Input.insertText', { text });
+  evaluate.findChat = async () => {
+    for (const type of ['keyDown', 'keyUp'])
+      await command('Input.dispatchKeyEvent', { type, modifiers: 2, key: 'k', code: 'KeyK', windowsVirtualKeyCode: 75 });
+  };
   evaluate.press = async (key) => {
     for (const type of ['keyDown', 'keyUp'])
       await command('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: key === 'Enter' ? 13 : 9 });
@@ -640,10 +647,10 @@ try {
   await ev.screen(false);
   await ev('document.getElementById("input").focus()');
   await ev.typeText('@');
-  assert.ok(await ev('[...document.querySelectorAll("#attachMenu button")].length > 0 && [...document.querySelectorAll("#attachMenu button")].every(b => b.textContent.startsWith("@"))'));
+  assert.ok(await ev('[...document.querySelectorAll("#attachMenu button")].length > 0 && [...document.querySelectorAll("#attachMenu .team-option .team-name")].every(b => b.textContent.startsWith("@"))'));
   await ev.typeText('图文');
-  await until(() => ev('document.querySelector("#attachMenu .highlighted")?.textContent === "@图文专员"'), '私聊未找到协作同事');
-  assert.deepEqual(await ev('[...document.querySelectorAll("#attachMenu button")].map(b=>b.textContent)'), ['@图文专员']);
+  await until(() => ev('document.querySelector("#attachMenu .highlighted .team-name")?.textContent === "@图文专员"'), '私聊未找到协作同事');
+  assert.deepEqual(await ev('[...document.querySelectorAll("#attachMenu .team-option .team-name")].map(b=>b.textContent)'), ['@图文专员']);
   await ev.press('Enter');
   await ev.typeText('请核对版本并起草说明');
   await click('send');
@@ -742,7 +749,7 @@ try {
   const groupStart = requests.length;
   await ev('document.querySelector("#input").focus()');
   await ev.typeText('＠图文');
-  await until(() => ev('!document.querySelector("#attachMenu").hidden && document.querySelector("#attachMenu .highlighted")?.textContent === "@图文专员"'), '全角 @ 未找到群成员');
+  await until(() => ev('!document.querySelector("#attachMenu").hidden && document.querySelector("#attachMenu .highlighted .team-name")?.textContent === "@图文专员"'), '全角 @ 未找到群成员');
   await ev.press('Enter');
   await until(() => ev('!!document.querySelector("#input .ref-bot")'), '回车未选中群成员');
   await ev.typeText('请复核发布说明中的版本');
@@ -1147,6 +1154,53 @@ try {
   await ev.press('Enter');
   await until(async () => (await snapshot()).messages.at(-1)?.body === '已收到预算金额。', '金额未作为原文发送到模型');
   assert.equal((await snapshot()).messages.at(-2).body, '预算 $500');
+  const addColleague = (name, role) => invoke('saveBot', { name, role, connection: textId, mode: 'ask-on-write' });
+  const buyer = await addColleague('合同审阅员', '采购合同 · 付款条款');
+  const hr = await addColleague('合同审阅员', '劳动合同 · 入职复核');
+  const finance = await addColleague('预算专员', '项目预算与成本核算');
+  ids.finance = finance;
+  const team = await invoke('createGroup', { title: '发布协作群', members: [ids.publisher, buyer] });
+  const typeQuery = async (selector, query) => {
+    await ev('document.querySelector(' + JSON.stringify(selector) + ').select()');
+    await ev.typeText(query);
+  };
+  await until(() => ev('document.querySelector("#groups").textContent.includes("发布协作群")'), '新群未进入工作台');
+  await ev.findChat();
+  await typeQuery('#directory input', 'htsy');
+  assert.equal(await ev('document.querySelectorAll("#directoryRows [role=option]").length'), 2);
+  await ev.capture('team-search-directory');
+  await btn('#directoryRows button', '劳动合同');
+  await until(async () => await ev('document.querySelector("#speaker").dataset.chat') === hr, '同名同事打开错误');
+  await ev.findChat();
+  await typeQuery('#directory input', 'fbxzq');
+  await ev.press('Enter');
+  await until(async () => await ev('document.querySelector("#speaker").dataset.chat') === team, '键盘未打开群聊');
+  await ev('document.querySelector("#input").focus()');
+  await ev.typeText('请 @预算');
+  const manage = () => btn('#attachMenu button', '管理群成员');
+  await manage();
+  assert.equal(await ev('document.querySelector("#memberQuery").value'), '预算');
+  await click('closeDialog');
+  await until(() => ev('!document.querySelector("#attachMenu").hidden && document.activeElement.id==="input"'), '取消编辑未返回原输入位置');
+  await manage();
+  await ev.press('Enter');
+  await ev.capture('team-search-members');
+  await typeQuery('#memberQuery', '采购');
+  assert.ok(await ev('document.querySelector("#memberChips").textContent.includes("预算专员")'));
+  await save({});
+  await until(() => ev('document.querySelector("#attachMenu .highlighted .team-name")?.textContent === "@预算专员"'), '加群后未在原草稿恢复点名');
+  assert.deepEqual((await snapshot()).chats.find((c) => c.id === team).members.sort(), [ids.publisher, buyer, finance].sort());
+  await ev.capture('team-search-mention');
+  await ev.press('Tab');
+  assert.ok(await ev('document.querySelector("#input").firstChild.textContent==="请 " && document.querySelector("#input .ref-chip")?.dataset.reference==="@预算专员"'));
+  assert.equal((await invoke('snapshot', team)).messages.length, 0);
+  const beforeMention = requests.length;
+  await ev.press('Enter');
+  await until(async () => {
+    const reply = (await invoke('snapshot', team)).messages.at(-1);
+    return reply?.author === finance && reply.body === '已接到预算核对请求。';
+  }, '新增成员未以本人的身份在原群回复');
+  assert.equal(requests.length - beforeMention, 1);
   console.log(
     JSON.stringify({
       desktop: true,

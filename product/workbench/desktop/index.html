@@ -17,13 +17,14 @@
         ><button id="collapse" title="折叠侧栏" aria-label="折叠侧栏">◧</button>
       </header>
       <button id="primaryBot"></button>
+      <button id="findChat" aria-label="找同事或群聊">⌕　找同事或群聊 <kbd>Ctrl K</kbd></button>
       <div class="side-scroll">
         <h3>
-          具名同事 <button id="add" title="添加具名同事" aria-label="添加具名同事">＋</button>
+          具名同事 <button id="allPeople">全部</button><button id="add" title="添加具名同事" aria-label="添加具名同事">＋</button>
         </h3>
         <div id="people"></div>
         <button id="restore" hidden>恢复已归档同事</button>
-        <h3>群聊 <button id="addGroup" title="创建群聊" aria-label="创建群聊">＋</button></h3>
+        <h3>群聊 <button id="allGroups">全部</button><button id="addGroup" title="创建群聊" aria-label="创建群聊">＋</button></h3>
         <div id="groups"></div>
       </div>
       <footer>
@@ -82,6 +83,12 @@
     <dialog id="delivery"><header><strong id="deliveryName"></strong><button id="closeDelivery" aria-label="关闭文件">×</button></header>
       <article id="deliveryBody" class="message-body"></article><footer><button id="openOriginal">用系统应用打开</button></footer></dialog>
     <dialog id="imageViewer" aria-labelledby="imageName"><header><b id="imageName"></b><button id="closeImage" aria-label="关闭图片">×</button></header><img id="fullImage" alt=""></dialog>
+    <dialog id="directory" aria-label="找同事或群聊">
+      <div class="directory-search"><input aria-label="搜索同事或群聊" placeholder="搜名称、拼音或职责" autocomplete="off" role="combobox" aria-controls="directoryRows" aria-expanded="true"><button type="button" class="close-directory" aria-label="关闭搜索">Esc</button></div>
+      <div class="team-tabs"><button data-filter="">全部</button><button data-filter="direct">同事</button><button data-filter="group">群聊</button></div>
+      <p></p><div role="listbox" id="directoryRows" aria-label="搜索结果"></div><button class="more-results" hidden>更多结果</button>
+      <footer>↑ ↓ 选择 · Enter 打开对话 · Esc 返回</footer>
+    </dialog>
     <dialog id="modal">
       <form id="form">
         <header>

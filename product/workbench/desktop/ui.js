@@ -2,6 +2,7 @@ import { softwareSettings } from './software-settings.js';
 import { createBotAvatar } from './bot-avatar/index.js';
 import { renderMarkdown } from './markdown.mjs';
 import { composer } from './composer.js';
+import { directory, findTeam, resultLabel } from './team-search.mjs';
 const $ = (id) => document.getElementById(id);
 const esc = (x) =>
   String(x ?? '').replace(
@@ -21,6 +22,9 @@ const drafts = new Map(),
 const narrow = matchMedia('(max-width: 960px)');
 const motion = matchMedia('(prefers-reduced-motion: reduce)');
 const expandedLogs = new Set();
+const recentKey = 'kbot.recentChats';
+let recentChats = [];
+try { const saved = JSON.parse(localStorage.getItem(recentKey)); if (Array.isArray(saved)) recentChats = saved.filter((id) => typeof id === 'string'); } catch {}
 let delivery, sendingChat;
 function showActivity(label, phase = '', started, steps, helper, helperState = 'working') {
   const el = $('activity');
@@ -149,6 +153,8 @@ function switchChat(id) {
   if (id !== selected) panel('');
   drafts.set(selected, editor.parts());
   selected = id;
+  recentChats = [id, ...recentChats.filter((old) => old !== id)].slice(0, 64);
+  localStorage.setItem(recentKey, JSON.stringify(recentChats));
   editor.set(drafts.get(id));
   refresh().catch((e) => notice(e.message));
 }
@@ -171,13 +177,24 @@ function render() {
   $('restore').hidden = !state.archived.length;
   $('profile').textContent = c.kind === 'group' ? '群聊资料与设置' : 'Bot 资料与设置';
   for (const id of ['people', 'groups', 'head']) $(id).replaceChildren();
-  for (const g of state.chats) {
-    if (g.id === 'kbot') continue;
+  const sidebar = new Set();
+  for (const [kind, all] of [['direct', 'allPeople'], ['group', 'allGroups']]) {
+    const chats = state.chats.filter((g) => g.kind === kind && g.id !== 'kbot');
+    $(all).textContent = '全部 ' + (kind === 'direct' ? chats.length + 1 : chats.length);
+    const ranks = new Map(recentChats.map((id,i) => [id,i]));
+    chats.sort((a,b) => (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity));
+    for (const g of chats.slice(0, 5)) sidebar.add(g);
+    for (const g of chats) if (g.id === selected || state.waitingChats.includes(g.id) || state.busyChats.includes(g.id)) sidebar.add(g);
+  }
+  for (const g of sidebar) {
     const btn = document.createElement('button');
     btn.className = 'chat' + (g.id === selected ? ' current' : '');
     btn.append(chart(g, 30));
     const label = document.createElement('span');
     label.textContent = g.title + (state.waitingChats.includes(g.id) ? ' · 等你确认' : '');
+    if (g.kind === 'direct' && state.bots.some((b) => b.id !== g.id && b.name === g.title)) {
+      label.replaceChildren(resultLabel(label.textContent, byId(g.id).role || '同事 · ' + g.id.slice(-6)));
+    }
     btn.append(label);
     if (state.busyChats.includes(g.id) && !state.waitingChats.includes(g.id))
       btn.classList.add('chat-busy');
@@ -684,7 +701,10 @@ const editor = composer({
   },
   skills: () => Object.keys(state.integrations.skills || {}),
   servers: () => Object.keys(state.integrations.servers || {}),
-  colleagues: () => state.bots.filter((b) => current()?.kind === 'group' ? current().members.includes(b.id) : b.id !== current()?.members[0]),
+  colleagues: (q) => findTeam(directoryBots().filter((b) => current()?.kind === 'group' ? current().members.includes(b.id) : b.id !== current()?.members[0]), q, recentChats),
+  memberRow: (b) => [botFace(b.id, 29), resultLabel('@' + b.name, b.role)],
+  group: () => current()?.kind === 'group',
+  manageMembers: (q, resume) => groupEditor(current(), q, resume),
   recentFiles: () => [...new Set([
     ...state.messageParts.slice().reverse().flatMap((m) => m.layout.filter((p) => ['file', 'folder'].includes(p.kind)).map((p) => p.value)),
     ...state.files.slice().reverse(),
@@ -735,7 +755,15 @@ const area = (title, name, value = '') =>
   '">' +
   esc(value) +
   '</textarea></label>';
+let returnFromDialog;
+function closeModal() {
+  $('modal').close();
+  const resume = returnFromDialog;
+  returnFromDialog = null;
+  resume?.();
+}
 function modal(title, html, submit, label = '保存') {
+  returnFromDialog = null;
   $('fields').onchange = $('fields').oninput = null;
   $('dialogTitle').textContent = title;
   $('fields').innerHTML = html;
@@ -747,7 +775,7 @@ function modal(title, html, submit, label = '保存') {
     $('save').disabled = true;
     try {
       await submit(Object.fromEntries(new FormData($('form'))));
-      $('modal').close();
+      closeModal();
       await refresh();
     } catch (err) {
       $('formError').textContent = err.message;
@@ -756,7 +784,8 @@ function modal(title, html, submit, label = '保存') {
     }
   };
 }
-$('closeDialog').onclick = () => $('modal').close();
+$('closeDialog').onclick = closeModal;
+$('modal').oncancel = (e) => { e.preventDefault(); closeModal(); };
 $('modal').addEventListener('close', () => {
   if (!$('modal').open) $('fields').replaceChildren();
 });
@@ -803,35 +832,93 @@ function botEditor(b = {}) {
   );
   bindBotModelFields($('form'), b.model);
 }
-function groupEditor(group) {
+function directoryBots() {
+  const counts = new Map();
+  const key = (b) => JSON.stringify([b.name,b.role]);
+  for (const b of state.bots) counts.set(key(b), (counts.get(key(b)) || 0) + 1);
+  return state.bots.map((b) => ({...b, kind:'direct', role: (b.role || '具名同事') + (counts.get(key(b)) > 1 ? ' · ' + b.id.slice(-6) : '')}));
+}
+const showDirectory = directory({
+  entries: () => [...directoryBots(), ...state.chats.filter((g) => g.kind === 'group').map((g) => ({
+    ...g, name:g.title, role:g.members.length + ' 位成员 · ' + g.members.slice(0,3).map((id) => byId(id)?.name).filter(Boolean).join('、')
+  }))],
+  recent: () => recentChats,
+  icon: (o) => {
+    if (o.kind !== 'group') return botFace(o.id,32);
+    const pair = document.createElement('span'); pair.className = 'group-icon';
+    for (const id of o.members.slice(0,2)) pair.append(botFace(id,22));
+    return pair;
+  },
+  openChat: (id) => {
+    if (!state.chats.some((c) => c.id === id)) { notice('这段对话已不可用'); return; }
+    switchChat(id); $('input').focus();
+  },
+});
+function openDirectory(kind) { editor.hide(); showDirectory(kind); }
+$('findChat').onclick = () => openDirectory();
+$('allPeople').onclick = () => openDirectory('direct');
+$('allGroups').onclick = () => openDirectory('group');
+
+function groupEditor(group, query = '', resume) {
+  const chosen = new Set(group?.members || []);
+  const people = directoryBots();
+  let limit = 24, cursor = 0;
+  function collect() {
+    for (const box of $('memberList').querySelectorAll('input')) {
+      if (box.checked) chosen.add(box.value); else chosen.delete(box.value);
+    }
+  }
+  function chips() {
+    const strip = $('memberChips'); strip.replaceChildren();
+    for (const b of people.filter((b) => chosen.has(b.id))) {
+      const btn = document.createElement('button'); btn.type = 'button'; btn.title = b.role;
+      btn.textContent = b.name + ' ×'; btn.setAttribute('aria-label','移除 ' + b.name + ' · ' + b.role);
+      btn.onclick = () => { collect(); chosen.delete(b.id); paint(); };
+      strip.append(btn);
+    }
+  }
+  function paint() {
+    const list = $('memberList'), items = findTeam(people, $('memberQuery').value, recentChats);
+    list.replaceChildren(); chips();
+    for (const [i,b] of items.slice(0,limit).entries()) {
+      const label = document.createElement('label'), box = document.createElement('input');
+      label.className = 'member-option'; label.classList.toggle('active', i === cursor);
+      box.type = 'checkbox'; box.name = 'member'; box.value = b.id; box.checked = chosen.has(b.id);
+      box.onchange = () => { collect(); chips(); }; label.append(box, botFace(b.id,26),resultLabel(b.name,b.role)); list.append(label);
+    }
+    if (!items.length) list.textContent = '没有匹配的同事';
+    $('moreMembers').hidden = items.length <= limit;
+  }
   modal(
     group ? '编辑群聊' : '新建群聊',
     field('群名', 'title', group?.title) +
-      '<fieldset><legend>成员</legend>' +
-      state.bots
-        .map(
-          (b) =>
-            '<label><input type="checkbox" name="member" value="' +
-            esc(b.id) +
-            '"' +
-            (group?.members.includes(b.id) ? ' checked' : '') +
-            '> ' +
-            esc(b.name) +
-            '</label>'
-        )
-        .join('') +
-      '</fieldset>',
+      '<fieldset><legend>成员</legend><input id="memberQuery" aria-label="搜索群成员" placeholder="搜名称、拼音或职责" autocomplete="off"><div id="memberChips"></div><div id="memberList"></div><button type="button" id="moreMembers">更多同事…</button></fieldset>',
     async (v) => {
-      const members = new FormData($('form')).getAll('member');
-      switchChat(
-        await call(group ? 'updateGroup' : 'createGroup', {
-          id: group?.id,
-          title: v.title,
-          members,
-        })
-      );
+      collect();
+      const id = await call(group ? 'updateGroup' : 'createGroup', {
+        id: group?.id, expected: group && { title: group.title, members: group.members }, title: v.title, members: [...chosen],
+      });
+      if (id !== selected) switchChat(id);
+      else await refresh();
     }
   );
+  const input = $('memberQuery'); input.value = query;
+  input.oninput = () => { collect(); limit=24; cursor=0; paint(); $('memberList').scrollTop=0; };
+  $('moreMembers').onclick = () => { collect(); cursor=limit; limit+=24; paint(); $('memberList').children[cursor]?.scrollIntoView({block:'nearest'}); input.focus(); };
+  input.onkeydown = (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    const list = $('memberList');
+    if (e.key === 'Enter') { e.preventDefault(); list.children[cursor]?.querySelector('input').click(); }
+    if (['ArrowUp','ArrowDown'].includes(e.key)) {
+      e.preventDefault();
+      if (e.key === 'ArrowDown' && cursor === limit-1 && !$('moreMembers').hidden) { $('moreMembers').click(); return; }
+      list.children[cursor]?.classList.remove('active');
+      cursor = Math.max(0, Math.min(list.children.length-1, cursor+(e.key==='ArrowUp'?-1:1)));
+      list.children[cursor]?.classList.add('active'); list.children[cursor]?.scrollIntoView({block:'nearest'});
+    }
+  };
+  paint();
+  if (resume) { input.focus(); returnFromDialog = resume; }
 }
 function dutyEditor() {
   const c = current();
@@ -1188,6 +1275,10 @@ $('collapse').onclick = $('expand').onclick = () => {
   $(collapsed ? 'expand' : 'collapse').focus();
 };
 document.addEventListener('keydown', (e) => {
+  if ($('directory').open) return;
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'k' && state && !document.querySelector('dialog[open]')) {
+    e.preventDefault(); openDirectory(); return;
+  }
   const aside = document.querySelector('aside');
   if (
     e.key === 'Tab' &&
