@@ -63,6 +63,7 @@ const server = createServer(async (req, res) => {
     });
   let out;
   if (latest.content === 'OK?' && !body.tools?.length) out = { content: 'OK' };
+  else if (latest.role === 'user' && latest.content === '预算 $500') out = { content: '已收到预算金额。' };
   else if (history.some((m) => m.role === 'user' && String(m.content).includes('引用验收') && String(m.content).includes('[引用 MCP 服务 资料查询'))) {
     const lastTool = history.at(-2)?.tool_calls?.[0]?.function?.name;
     if (latest.role !== 'tool') out = tool('list_mcp_tools', { server: '资料查询' });
@@ -606,7 +607,15 @@ try {
   );
   await click('dismiss');
   await ev.screen(false);
-  await send('请同事核对版本并起草说明');
+  await ev('document.getElementById("input").focus()');
+  await ev.typeText('@');
+  assert.ok(await ev('[...document.querySelectorAll("#attachMenu button")].length > 0 && [...document.querySelectorAll("#attachMenu button")].every(b => b.textContent.startsWith("@"))'));
+  await ev.typeText('图文');
+  await until(() => ev('document.querySelector("#attachMenu .highlighted")?.textContent === "@图文专员"'), '私聊未找到协作同事');
+  assert.deepEqual(await ev('[...document.querySelectorAll("#attachMenu button")].map(b=>b.textContent)'), ['@图文专员']);
+  await ev.press('Enter');
+  await ev.typeText('请核对版本并起草说明');
+  await click('send');
   try {
     await until(
       () =>
@@ -659,6 +668,7 @@ try {
     'window.kbot.call("snapshot",' + JSON.stringify(ids.publisher) + ')'
   );
   const reply = privateState.messages.at(-1);
+  assert.ok(privateState.messageParts.some((m) => m.layout.some((p) => p.kind === 'bot' && p.value === ids.writer)));
   assert.equal(reply.author, ids.publisher);
   assert.ok(privateState.replyLinks.some((x) => x.seq === reply.seq && x.ref === release));
   assert.ok(!privateState.messages.some((x) => x.author === ids.writer));
@@ -1036,21 +1046,27 @@ try {
   await invoke('clearChat', 'kbot');
   const searchFile = join(root, 'bots', 'kbot', 'workspace', '预算 说明.md');
   await writeFile(searchFile, '本机检索样例');
+  await mkdir(join(root, 'bots', 'kbot', 'workspace', '季度账册'));
   const receipt = join(root, 'mention-mcp.txt');
   await invoke('changeIntegration', { section: 'servers', name: '资料查询', value: {
     type: 'stdio', command: process.execPath, args: [fileURLToPath(new URL('./mcp-fixture.mjs', import.meta.url)), receipt],
   } });
   await ev('document.getElementById("input").focus()');
-  await ev.typeText('引用验收请@');
-  await until(() => ev('document.querySelector("#attachMenu").innerText.includes("预算 说明.md")'), '裸 @ 没有文件候选');
+  await ev.typeText('引用验收请$');
+  await until(() => ev('document.querySelector("#attachMenu").innerText.includes("预算 说明.md")'), '裸 $ 没有文件候选');
+  assert.ok(!await ev('document.querySelector("#attachMenu").innerText.match(/图文专员|会议速记/)'));
   assert.ok(await ev('document.getElementById("attachMenu").getBoundingClientRect().bottom <= document.getElementById("input").getBoundingClientRect().top'), '候选菜单遮住了正在输入的内容');
-  await ev.capture('mention-picker');
+  await ev.capture('resource-picker');
   await ev.typeText('预算');
-  await until(() => ev('document.querySelector("#attachMenu .highlighted")?.textContent === "预算 说明.md"'), '@ 未检索到接单同事工作目录中的文件');
+  await until(() => ev('document.querySelector("#attachMenu .highlighted")?.textContent === "预算 说明.md"'), '$ 未检索到接单同事工作目录中的文件');
   await ev.press('Tab');
   await until(() => ev('!!document.querySelector("#input .ref-file")'), 'Tab 未插入文件引用');
-  await ev.typeText('＠资料查');
-  await until(() => ev('document.querySelector("#attachMenu .highlighted")?.textContent.includes("资料查询")'), '全角 @ 未列出 MCP');
+  await ev.typeText(' $季度账');
+  await until(() => ev('document.querySelector("#attachMenu .highlighted")?.textContent === "季度账册"'), '$ 未列出工作目录中的文件夹');
+  await ev.press('Tab');
+  await until(() => ev('!!document.querySelector("#input .ref-folder")'), '未插入目录引用');
+  await ev.typeText(' ＄资料查');
+  await until(() => ev('document.querySelector("#attachMenu .highlighted")?.textContent.includes("资料查询")'), '全角 $ 未列出 MCP');
   await ev.press('Enter');
   await until(() => ev('!!document.querySelector("#input .ref-mcp")'), 'MCP 引用未插入');
   assert.equal((await snapshot()).messages.length, 0);
@@ -1061,6 +1077,16 @@ try {
   await btn('#decisions button', '允许一次');
   await until(() => ev('document.querySelector("#thread").innerText.includes("引用工具返回 note-41")'), '未收到所引用的 MCP 工具结果');
   assert.ok((await stat(receipt)).size > 0);
+  await idle();
+  await ev('document.getElementById("input").focus()');
+  await ev.typeText('预算 ');
+  await ev.typeText('$');
+  assert.ok(await ev('!document.getElementById("attachMenu").hidden'));
+  await ev.typeText('500');
+  assert.ok(await ev('document.getElementById("attachMenu").hidden && !document.querySelector("#input .ref-chip")'));
+  await ev.press('Enter');
+  await until(async () => (await snapshot()).messages.at(-1)?.body === '已收到预算金额。', '金额未作为原文发送到模型');
+  assert.equal((await snapshot()).messages.at(-2).body, '预算 $500');
   console.log(
     JSON.stringify({
       desktop: true,

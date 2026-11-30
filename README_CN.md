@@ -6,7 +6,7 @@
 
 **运行在本机 PC 上的个人数字同事工作台**
 
-[![Version](https://img.shields.io/badge/version-0.1.7-0084c7?style=flat-square)](product/workbench/package.json)
+[![Version](https://img.shields.io/badge/version-0.1.8-0084c7?style=flat-square)](product/workbench/package.json)
 [![KodaX SDK](https://img.shields.io/badge/KodaX%20SDK-0.7.97--rc.3-2d6a4f?style=flat-square)](product/workbench/package.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-475569?style=flat-square)](product/workbench/README.md)
 [![BotUI](https://img.shields.io/badge/avatars-BotUI-0ea5e9?style=flat-square)](https://github.com/icetomoyo/BotUI)
@@ -99,7 +99,7 @@ npm start
 
 1. 点击左下角 **「软件设置 → 模型连接」**，在内置供应商卡片中填入 API Key（或添加自定义兼容端点），点 **「测试连接」** 确认连通。
 2. 直接向常驻主 Bot **KBot** 开口，或点击侧栏 **`+`** 创建具名专员并分别配置模型与工具权限。
-3. 输入 `@` 查找同事、文件、技能或 MCP 服务，输入 `/` 查找已配置的技能和 MCP。用方向键选择，Enter 或 Tab 插入引用。也可以拖入文件和文件夹，或粘贴截图。
+3. 用 `@` 点名同事，`$` 引用文件、目录或 MCP 服务，`/` 选择技能。用方向键选择，Enter 或 Tab 插入。也可以点击「＋ 引用」、拖入文件和文件夹，或粘贴截图。`预算 $500` 可以作为普通文字直接发送。
 
 ### 常用命令与打包发行
 

@@ -56,7 +56,7 @@ export function composer({ input, menu, call, skills, servers, colleagues, recen
     chip.contentEditable = 'false';
     refs.set(chip, ref);
     chip.title = ref.kind === 'bot' ? ref.label : ref.value;
-    chip.dataset.reference = { skill: '/' + ref.value, mcp: '@' + ref.value, bot: '@' + ref.label }[ref.kind] || ref.value;
+    chip.dataset.reference = { skill: '/' + ref.value, mcp: '$' + ref.value, bot: '@' + ref.label }[ref.kind] || ref.value;
     const label = document.createElement('button');
     label.type = 'button';
     label.className = 'ref-label';
@@ -146,6 +146,7 @@ export function composer({ input, menu, call, skills, servers, colleagues, recen
     menu.hidden = false;
     document.getElementById('attachments').setAttribute('aria-expanded', 'true');
     const token = trigger;
+    const resources = !token || token.mark === '$';
     keyHint.textContent = token ? '↑ ↓ 选择 · Enter / Tab 插入 · Esc 关闭' : sendHint;
     const query = token?.filter || '';
     const match = (text) => text.toLowerCase().includes(query.toLowerCase());
@@ -172,10 +173,11 @@ export function composer({ input, menu, call, skills, servers, colleagues, recen
     }
     if (token?.mark === '@') {
       const bots = colleagues().filter((b) => match(b.name));
-      if (bots.length) heading('同事');
+      heading(bots.length ? '同事' : '没有匹配的同事');
       for (const b of bots) button('@' + b.name, () => choose({ kind: 'bot', label: b.name, value: b.id }), null, b.role);
     }
     for (const [kind, label, names] of [['skill', '技能', skills()], ['mcp', 'MCP 服务', servers()]]) {
+      if (token && token.mark !== (kind === 'skill' ? '/' : '$')) continue;
       const matches = names.filter((name) => match(name) || (kind === 'mcp' && match('MCP')) || (kind === 'skill' && (match('技能') || match('skill'))));
       if (matches.length) heading(label);
       for (const name of matches)
@@ -196,7 +198,7 @@ export function composer({ input, menu, call, skills, servers, colleagues, recen
       const option = button(name, () => insertAsync(() => loadPaths([path]), insertion), null, source + ' · ' + path);
       fileSection.append(option);
     };
-    if (token?.mark === '@') {
+    if (token?.mark === '$') {
       for (const path of recentFiles().filter(match).slice(0, 12)) addFile(path, '本对话');
       if (isPath(query)) addFile(query, '输入的路径');
       clearTimeout(searchTimer);
@@ -218,12 +220,13 @@ export function composer({ input, menu, call, skills, servers, colleagues, recen
         }
       }, 80);
     }
-    if (token?.mark !== '/' || !query || match('文件') || match('file')) {
+    if (resources) {
       button('选择文件或图片…', () => pick('pickFiles', insertion), 'attach');
       button('选择文件夹…', () => pick('pickFolder', insertion));
     }
-    if (!skills().length && !servers().length && token?.mark === '/') heading('尚未添加技能或 MCP 服务');
-    if (token?.mark === '/' || !token) button('管理技能与 MCP…', () => { hide(); manage(); });
+    if (!skills().length && token?.mark === '/') heading('尚未添加技能');
+    if (token?.mark !== '@' && !query) button(token?.mark === '/' ? '管理技能…' : '管理技能与 MCP…', () => { hide(); manage(); });
+    if (token?.mark === '/' && query && !menu.querySelector('button')) heading('没有匹配的技能');
     menu.querySelector('button')?.classList.add('highlighted');
   }
   async function loadPaths(paths) {
@@ -336,11 +339,13 @@ export function composer({ input, menu, call, skills, servers, colleagues, recen
     const match =
       r.collapsed &&
       r.startContainer.nodeType === 3 &&
-      r.startContainer.textContent.slice(0, r.startOffset).match(/(?:^|[\s\p{Script=Han}，。！？、：（(])([/@／＠])([^\s@＠／]*)$/u);
-    if (match) {
+      r.startContainer.textContent.slice(0, r.startOffset).match(/(?:^|[\s\p{Script=Han}，。！？、：（(])([/@$／＠＄])([^\s@＠$＄／]*)$/u);
+    const mark = match && match[1].normalize('NFKC');
+    // Leave currency amounts as ordinary input so Enter sends the message.
+    if (match && !(mark === '$' && /^[\d.,]+$/u.test(match[2].normalize('NFKC')))) {
       const lookup = r.cloneRange();
       lookup.setStart(r.startContainer, r.startOffset - match[2].length - 1);
-      trigger = { range: lookup, filter: match[2], mark: /[@＠]/.test(match[1]) ? '@' : '/' };
+      trigger = { range: lookup, filter: match[2], mark };
       show();
     } else hide();
   }

@@ -177,7 +177,7 @@ function render() {
   if (same && c.members.includes(speaker)) $('speaker').value = speaker;
   updateModelChip();
   $('input').dataset.placeholder =
-      c.kind === 'group' ? '发到' + c.title + '，@ 同事或文件，/ 技能与 MCP' : '给' + c.title + '发消息，@ 引用文件或同事，/ 技能与 MCP';
+    (c.kind === 'group' ? '发到' + c.title : '给' + c.title + '发消息') + '，@ 同事 · $ 文件、目录或 MCP · / 技能';
   $('modelChip').hidden = c.kind === 'group' && !$('speaker').value;
   const live = state.live.find((l) => l.chat === selected);
   const thread = $('thread'),

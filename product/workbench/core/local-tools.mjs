@@ -215,9 +215,8 @@ export function localTools({ workspace, privatePaths = [], signal, redact, skill
         if (isPrivate(file, privateLocations)) continue;
         if (entry.isDirectory()) {
           directories.push(file);
-          continue;
-        }
-        if (!entry.isFile() || (await sharesPrivateFile(await identity(file)))) continue;
+          if (!completion) continue;
+        } else if (!entry.isFile() || (await sharesPrivateFile(await identity(file)))) continue;
         if (mode === 'name') {
           const candidate = completion ? relative(root, file).split(sep).join('/') : entry.name;
           if (candidate.toLowerCase().includes(needle) && !addMatch({ path: file })) break scan;
