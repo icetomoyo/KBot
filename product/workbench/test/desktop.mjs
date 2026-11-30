@@ -308,11 +308,15 @@ async function open() {
         windowsVirtualKeyCode: 27,
       });
   };
-  evaluate.capture = async (name) => {
+  evaluate.capture = async (name, selector) => {
     if (!process.env.KBOT_UI_CAPTURE_DIR) return;
     await evaluate('document.fonts.ready.then(()=>true)');
     await until(() => evaluate('document.querySelector("#notice").hidden'), '提示未消退');
-    const { result } = await command('Page.captureScreenshot', { format: 'png' });
+    const clip = selector && await evaluate(`(() => {
+      const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+      return {x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height, scale: 1};
+    })()`);
+    const { result } = await command('Page.captureScreenshot', { format: 'png', ...(clip ? { clip } : {}) });
     await mkdir(process.env.KBOT_UI_CAPTURE_DIR, { recursive: true });
     await writeFile(
       join(process.env.KBOT_UI_CAPTURE_DIR, name + '.png'),
@@ -670,11 +674,20 @@ try {
       '接单 Bot 头像未进入倾听同事状态'
     );
     await until(() => ev('document.querySelector("#delta .reply-steps")?.innerText.includes("图文专员 · 读取文件 · notes.txt · 已完成")'), '缺少协作者实际读取的记录');
+    const helperIdentity = () => ev(`(() => {
+      const header = document.querySelector('#delta small [data-bot]');
+      const helper = document.querySelector('#activity [data-bot]');
+      const read = [...document.querySelectorAll('#delta .reply-steps li')].find(li=>li.innerText.includes('notes.txt'));
+      return [header?.dataset.bot, helper?.dataset.bot, read?.querySelector('[data-bot]')?.dataset.bot];
+    })()`);
+    assert.deepEqual(await helperIdentity(), [ids.publisher, ids.writer, ids.writer]);
     await click('primaryBot');
     await until(() => ev('!document.querySelector("#delta")'), '其他会话显示了私聊委托进展');
     await btn('#people button', '发布专员');
     await until(() => ev('document.querySelector("#delta .reply-steps")?.innerText.includes("notes.txt")'), '返回原会话未恢复工具进展');
+    assert.deepEqual(await helperIdentity(), [ids.publisher, ids.writer, ids.writer]);
     await ev.capture('active-delegation');
+    await ev.capture('identity-detail', '#delta');
   } finally {
     finishFirstConsult();
   }
@@ -809,6 +822,7 @@ try {
   await click('send');
   try {
     await until(() => ev('document.querySelector("#delta small")?.innerText.includes("图文专员") && document.querySelector("#delta .reply-steps")?.innerText.includes("读取文件 · release.md · 已完成")'), '群内接手人没有显示工具进展');
+    assert.deepEqual(await ev('[...document.querySelectorAll("#delta .reply-steps li [data-bot]")].map(a=>a.dataset.bot)'), [ids.writer, ids.writer]);
     await ev.capture('reply-group-tools');
   } finally { groupFrame.resolve(); }
   await until(
@@ -848,6 +862,10 @@ try {
     '重开后消息引用缺失'
   );
   assert.ok(await ev('!document.querySelector("#delta") && document.querySelector("#thread .worklog")?.textContent.includes("读取文件 · release.md · 已完成")'));
+  await ev('document.querySelector("#thread .worklog").open=true');
+  await until(() => ev('document.querySelectorAll("#thread .worklog[open] .reply-steps [data-bot]").length === 2'), '重开后展开过程没有恢复执行者形象');
+  assert.deepEqual(await ev('[...document.querySelectorAll("#thread .worklog[open] .reply-steps [data-bot]")].map(a=>a.dataset.bot)'), [ids.writer, ids.writer]);
+  await ev.capture('identity-history');
   await btn('#thread .ref-image button', '粘贴的图片');
   await until(() => ev('document.querySelector("#imageViewer").open'), '重开后无法查看原图');
   assert.equal(
@@ -1058,7 +1076,8 @@ try {
     await click('send');
     await until(() => ev('!!document.querySelector("#decisions .creation-card")'), '缺少创建确认卡');
     assert.equal(await ev('document.querySelector(".creation-heading strong").textContent'), '创建' + name);
-    assert.equal(await ev('document.querySelector(".creation-heading small").textContent'), proposer.name + ' 提议');
+    assert.equal(await ev('document.querySelector(".creation-heading small").lastChild.textContent'), proposer.name + ' 提议');
+    assert.equal(await ev('document.querySelector(".creation-heading small [data-bot]").dataset.bot'), requester);
     assert.deepEqual(await ev('[...document.querySelectorAll(".creation-card dl > *")].map(e=>e.textContent)'), fields);
     assert.ok(!(await snapshot()).bots.some((b) => b.name === name));
     if (allow) {

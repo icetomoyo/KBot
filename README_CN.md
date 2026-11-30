@@ -6,7 +6,7 @@
 
 **运行在本机 PC 上的个人数字同事工作台**
 
-[![Version](https://img.shields.io/badge/version-0.1.9-0084c7?style=flat-square)](product/workbench/package.json)
+[![Version](https://img.shields.io/badge/version-0.1.10-0084c7?style=flat-square)](product/workbench/package.json)
 [![KodaX SDK](https://img.shields.io/badge/KodaX%20SDK-0.7.97--rc.3-2d6a4f?style=flat-square)](product/workbench/package.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-475569?style=flat-square)](product/workbench/README.md)
 [![BotUI](https://img.shields.io/badge/avatars-BotUI-0ea5e9?style=flat-square)](https://github.com/icetomoyo/BotUI)

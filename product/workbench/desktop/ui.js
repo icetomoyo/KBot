@@ -22,10 +22,11 @@ const narrow = matchMedia('(max-width: 960px)');
 const motion = matchMedia('(prefers-reduced-motion: reduce)');
 const expandedLogs = new Set();
 let delivery, sendingChat;
-function showActivity(label, phase = '', started, steps) {
+function showActivity(label, phase = '', started, steps, helper, helperState = 'working') {
   const el = $('activity');
   if (!el) return;
-  el.firstChild.textContent = label;
+  syncFace(el.firstChild, helper, 26, helperState, false);
+  el.children[1].textContent = label;
   el.dataset.phase = phase;
   if (started) el.dataset.started = started;
   updateElapsed();
@@ -36,13 +37,34 @@ function updateElapsed() {
   if (el) el.lastChild.textContent = el.dataset.started && el.dataset.phase !== 'waiting'
     ? Math.max(0, Math.floor((Date.now() - Number(el.dataset.started)) / 1000)) + ' 秒' : '';
 }
+function showLiveActivity(live) {
+  const approval = state.pending[0];
+  const waiting = approval || live.phase === 'waiting';
+  const actor = approval ? approval.bot : live.helper;
+  const helper = actor !== live.bot ? actor : null;
+  const label = waiting ? (helper ? (byId(helper)?.name || '同事') + ' 等你确认' : '等你确认') : live.label;
+  showActivity(label, waiting ? 'waiting' : live.phase, live.started, live.steps, helper,
+    waiting ? 'asking' : avatarState(live.helperPhase, live.helperLabel || ''));
+}
 setInterval(updateElapsed, 1000);
-function drawSteps(list, steps) {
-  list.replaceChildren(...steps.map((step) => {
-    const item = document.createElement('li');
-    item.textContent = step.actor + ' · ' + step.label + ' · ' + step.status + (step.approved ? '（已获允许）' : '');
-    return item;
-  }));
+function syncFace(slot, id, size, status = 'idle', still = true) {
+  const face = slot.firstElementChild;
+  if (!id) { if (face) face.remove(); return; }
+  if (face?.dataset.bot !== id) slot.replaceChildren(botFace(id, size, status, still));
+  else if (face.dataset.avatarState !== status) face.update({ state: status });
+}
+function drawSteps(list, steps, faces = true) {
+  steps.forEach((step, i) => {
+    let item = list.children[i];
+    if (!item) {
+      item = document.createElement('li');
+      item.append(document.createElement('span'), document.createElement('span'));
+      list.append(item);
+    }
+    syncFace(item.firstChild, faces && step.actorId, 23);
+    item.lastChild.textContent = step.actor + ' · ' + step.label + ' · ' + step.status + (step.approved ? '（已获允许）' : '');
+  });
+  while (list.children.length > steps.length) list.lastChild.remove();
 }
 function avatarState(phase, label = '') {
   if (phase === 'waiting') return 'asking';
@@ -80,23 +102,22 @@ function action(fn) {
 }
 const byId = (id) => state.bots.find((b) => b.id === id) ?? state.archived.find((b) => b.id === id);
 const current = () => state.chats.find((c) => c.id === selected);
-function avatar(id, size = 32, status, historical = false) {
-  const busy = state.live.find((l) => l.bot === id);
+function botFace(id, size, status = 'idle', still = true) {
   const a = createBotAvatar({
     identity: id,
     size,
     form: 'solid',
-    static: motion.matches || historical,
+    static: motion.matches || still,
     ...(id === 'kbot' ? { shape: 'cube', color: 'sky', eyes: 'round' } : {}),
-    state:
-      status ||
-      (state.pending.some((p) => p.bot === id)
-        ? 'waiting'
-        : busy
-          ? avatarState(busy.phase, busy.label)
-          : 'idle'),
+    state: status,
   });
   a.dataset.bot = id;
+  return a;
+}
+function avatar(id, size = 32, status, historical = false) {
+  const busy = state.live.find((l) => l.bot === id);
+  const a = botFace(id, size, status || (state.pending.some((p) => p.bot === id) ? 'waiting'
+    : busy ? avatarState(busy.phase, busy.label) : 'idle'), historical);
   if (historical) a.dataset.historical = 'true';
   avatars.push(a);
   return a;
@@ -349,31 +370,28 @@ function render() {
       const details = document.createElement('details'),
         summary = document.createElement('summary');
       details.className = 'worklog';
-      summary.textContent =
-        '查看工作过程' + (work.length && c.kind === 'direct' ? ' · ' +
-        [...new Set(work.map((d) => byId(d.helper)?.name || '同事'))].join('、') : '');
-      details.append(summary);
-      if (recorded) {
-        const list = document.createElement('ol');
-        list.className = 'reply-steps';
-        drawSteps(list, JSON.parse(recorded.ref));
-        details.append(list);
+      summary.textContent = '查看工作过程';
+      if (c.kind === 'direct') for (const id of new Set(work.map((d) => d.helper))) {
+        summary.append(' · ', botFace(id, 22), byId(id)?.name || '同事');
       }
+      details.append(summary);
+      const steps = recorded ? JSON.parse(recorded.ref) : [];
+      const list = document.createElement('ol');
+      list.className = 'reply-steps';
+      if (steps.length) details.append(list);
       details.open = expandedLogs.has(seq);
+      drawSteps(list, steps, details.open);
       details.ontoggle = () => {
         if (details.isConnected) {
+          drawSteps(list, steps, details.open);
           if (details.open) expandedLogs.add(seq);
           else expandedLogs.delete(seq);
         }
       };
       for (const d of c.kind === 'direct' ? work : []) {
         const row = document.createElement('div');
-        row.textContent =
-          (byId(d.owner)?.name || '同事') +
-          ' 请教 ' +
-          (byId(d.helper)?.name || '同事') +
-          ' · ' +
-          (d.summary || d.status);
+        row.append(botFace(d.owner, 22), byId(d.owner)?.name || '同事', ' 请教 ',
+          botFace(d.helper, 22), byId(d.helper)?.name || '同事', ' · ', d.summary || d.status);
         details.append(row);
       }
       el.append(details);
@@ -393,7 +411,7 @@ function render() {
     thread.append(history);
   }
   const waiting = state.pending.length > 0;
-  if (live) showActivity(waiting ? '等你确认' : live.label, waiting ? 'waiting' : live.phase, live.started, live.steps);
+  if (live) showLiveActivity(live);
 
   $('send').disabled = !!live || !c.members.length || !ready || !!editor.pending;
   checkImageInput();
@@ -411,7 +429,7 @@ function render() {
       el.classList.add('creation-card');
       subject.textContent = '创建' + created.name;
       const proposer = document.createElement('small');
-      proposer.textContent = byId(p.bot).name + ' 提议';
+      proposer.append(botFace(p.bot, 23, 'asking'), byId(p.bot).name + ' 提议');
       const heading = document.createElement('div');
       heading.className = 'creation-heading';
       heading.append(subject, proposer);
@@ -432,6 +450,7 @@ function render() {
       const name = p.detail?.target?.split(/[\\/]/).pop();
       subject.textContent =
         byId(p.bot).name + ' 申请' + (p.detail?.action || '执行操作') + (name ? ' · ' + name : '');
+      subject.prepend(botFace(p.bot, 23, 'asking'));
       const info = document.createElement('details'), summary = document.createElement('summary');
       summary.textContent = p.detail?.preview ? '查看位置和拟写内容' : '查看操作详情';
       const path = document.createElement('p');
@@ -521,8 +540,7 @@ window.kbot.on((e) => {
   if (e.type === 'activity') {
     const block = $('delta');
     if (!block || block.dataset.actor !== e.bot) { schedule(); return; }
-    const waiting = e.phase === 'waiting' || state.pending.length;
-    showActivity(waiting ? '等你确认' : e.label, waiting ? 'waiting' : e.phase, e.started, e.steps);
+    showLiveActivity(e);
     for (const a of avatars)
       if (a.dataset.bot === e.bot && !a.dataset.historical)
         a.update({
@@ -612,7 +630,7 @@ function streamContents(el, id, text, phase) {
   status.setAttribute('role', 'status');
   const elapsed = document.createElement('time');
   elapsed.setAttribute('aria-hidden', 'true');
-  status.append(document.createElement('span'), elapsed);
+  status.append(document.createElement('span'), document.createElement('span'), elapsed);
   steps.className = 'reply-steps';
   // Preserve a mounted approval if streaming changes the responding member.
   const decisions = el.querySelector('#decisions');

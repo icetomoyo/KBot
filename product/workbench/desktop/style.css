@@ -1131,7 +1131,13 @@ aside > header {
   border-left: 1px solid #ccd7c9; color: #56624f; font-size: 13px;
 }
 .worklog .reply-steps { margin-left: 4px; }
-.reply-steps li { margin: 4px 0; overflow-wrap: anywhere; }
+.reply-steps li { display: flex; align-items: baseline; gap: 5px; margin: 4px 0; overflow-wrap: anywhere; }
+.reply-steps li > span:first-child { align-self: flex-start; line-height: 0; }
+.reply-steps li > span:last-child { align-self: center; min-width: 0; }
+.reply-steps li > span:empty, #activity > span:empty { display: none; }
+#activity > span:first-child { display: inline-flex; align-items: center; }
+#activity > span:first-child:empty { display: none; }
+.worklog kbot-avatar, #decisions kbot-avatar { vertical-align: middle; margin-right: 3px; }
 .reply-steps:empty, .stream-text:empty { display: none; }
 #delta #decisions { max-height: none; overflow: visible; margin-left: 36px; padding: 0; max-width: 490px; }
 #delta #decisions .card { background: #fffdf7; border-color: #d5c8ac; }

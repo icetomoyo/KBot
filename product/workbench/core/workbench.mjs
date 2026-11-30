@@ -350,10 +350,12 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       changed();
     });
   }
-  function activity(ctx, b, label, phase = 'tool') {
+  function activity(ctx, b, label, phase = 'tool', helper = null) {
     const entry = live.get(ctx.chat);
     if (ctx.silent || ctx.signal.aborted || entry?.bot !== ctx.chain[0]) return;
-    if (ctx.nested && phase !== 'waiting') {
+    let helperPhase = phase, helperLabel = label;
+    if (ctx.nested && (!helper || ctx.group)) helper = b.id;
+    if (ctx.nested && phase !== 'waiting' && helper === b.id) {
       label = '正在请教 ' + b.name;
       phase = 'delegating';
     }
@@ -362,11 +364,15 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       if (running) {
         label = running.actor + ' · ' + running.label;
         phase = 'tool';
+        helper = running.peerId || (running.actorId !== entry.bot ? running.actorId : null);
+        helperPhase = phase;
+        helperLabel = running.label;
       }
     }
-    Object.assign(entry, { label: auth.redact(label), phase });
+    Object.assign(entry, { label: auth.redact(label), phase, helper,
+      helperPhase: helper ? helperPhase : null, helperLabel: helper ? auth.redact(helperLabel) : '' });
     event({ type: 'activity', chat: ctx.chat, bot: entry.bot, label: entry.label, phase,
-      started: entry.started, steps: entry.steps.slice(-3) });
+      helper, helperPhase: entry.helperPhase, helperLabel: entry.helperLabel, started: entry.started, steps: entry.steps.slice(-3) });
   }
   async function permit(t, args, ctx, b, label, detail, step) {
     ctx.signal.throwIfAborted();
@@ -536,7 +542,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
             ''
           );
           ctx.links.delegations.add(id);
-          activity(ctx, b, '正在请教 ' + h.name, 'delegating');
+          activity(ctx, b, '正在请教 ' + h.name, 'delegating', h.id);
           try {
             const reply = await execute({ ...ctx, chain: [...ctx.chain, h.id], nested: true, imageRefs: refs }, h, [
               {
@@ -700,7 +706,8 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
           : ['create_bot', 'read_skill'].includes(t.name) ? args.name : '';
         const publicLabel = protectedOutput.redact([titles[t.name] || t.name,
           ctx.nested && ctx.group ? '' : subject].filter(Boolean).join(' · ')).slice(0, 160);
-        const step = { actor: protectedOutput.redact(b.name), label: publicLabel, status: '准备' };
+        const step = { actorId: b.id, actor: protectedOutput.redact(b.name), label: publicLabel, status: '准备' };
+        if (t.name === 'delegate_to_bot' && subject && !(ctx.nested && ctx.group)) step.peerId = args.botId;
         const steps = !ctx.silent && live.get(ctx.chat)?.steps;
         if (steps) {
           steps.push(step);
@@ -797,6 +804,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
         entry.text += text;
         entry.phase = 'streaming';
         entry.label = '正在回复';
+        entry.helper = null;
       }
       event({ type: 'text_delta', chat: ctx.chat, bot: b.id, text });
     });

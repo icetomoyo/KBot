@@ -180,6 +180,13 @@ test('同事求助、返回补件问题、下一条消息继续、写入权限�
   assert.equal(reopened.snapshot(owner).messages.length, 4);
   assert.equal(reopened.snapshot(owner).files[0].path, dest);
   const snapshot = reopened.snapshot(owner);
+  reopened.saveBot({ ...snapshot.bots.find((b) => b.id === helper), name: '发布' });
+  const history = JSON.parse(reopened.snapshot(owner).replyLinks.find((l) =>
+    l.seq === snapshot.messages.at(-1).seq && l.kind === 'activity').ref);
+  assert.equal(history.find((s) => s.label.startsWith('读取文件')).actorId, helper);
+  assert.equal(history.find((s) => s.label.startsWith('写入文件')).actorId, owner);
+  assert.equal(history.find((s) => s.peerId === helper).actorId, owner);
+  assert.ok(events.some((e) => e.bot === owner && e.helper === helper));
   assert.equal(
     snapshot.replyLinks.find((l) => l.kind === 'files' && l.ref === dest)?.seq,
     snapshot.messages.at(-1).seq
