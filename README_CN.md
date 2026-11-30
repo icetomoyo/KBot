@@ -6,7 +6,7 @@
 
 **运行在本机 PC 上的个人数字同事工作台**
 
-[![Version](https://img.shields.io/badge/version-0.1.8-0084c7?style=flat-square)](product/workbench/package.json)
+[![Version](https://img.shields.io/badge/version-0.1.9-0084c7?style=flat-square)](product/workbench/package.json)
 [![KodaX SDK](https://img.shields.io/badge/KodaX%20SDK-0.7.97--rc.3-2d6a4f?style=flat-square)](product/workbench/package.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-475569?style=flat-square)](product/workbench/README.md)
 [![BotUI](https://img.shields.io/badge/avatars-BotUI-0ea5e9?style=flat-square)](https://github.com/icetomoyo/BotUI)
@@ -106,7 +106,7 @@ npm start
 | 命令 | 说明 |
 | :--- | :--- |
 | `npm start` | 从源码启动 KBot 桌面工作台（关闭窗口可缩到系统托盘后台继续运行）。 |
-| `npm test` | 运行全部 34 项单元与集成测试（核心逻辑、权限闸门、本机工具、MCP、SDK 适配）。 |
+| `npm test` | 运行全部单元与集成测试（核心逻辑、权限闸门、本机工具、MCP、SDK 适配）。 |
 | `npm run test:desktop` | 用隔离档案、本地测试服务和真实 Electron 窗口跑端到端桌面回归。 |
 | `npm run build` | 在 `product/workbench/dist/win-unpacked/` 生成可直接运行的 Windows 桌面目录。 |
 | `npm run release` | 运行单测、构建 Windows x64 安装包（`.exe`）与便携 `.zip`、解压实测回归并生成 `SHA256SUMS.txt`。 |

@@ -6,7 +6,7 @@
 
 **Your Local Desktop Workbench of Named Digital Colleagues**
 
-[![Version](https://img.shields.io/badge/version-0.1.8-0084c7?style=flat-square)](product/workbench/package.json)
+[![Version](https://img.shields.io/badge/version-0.1.9-0084c7?style=flat-square)](product/workbench/package.json)
 [![KodaX SDK](https://img.shields.io/badge/KodaX%20SDK-0.7.97--rc.3-2d6a4f?style=flat-square)](product/workbench/package.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-475569?style=flat-square)](product/workbench/README.md)
 [![BotUI](https://img.shields.io/badge/avatars-BotUI-0ea5e9?style=flat-square)](https://github.com/icetomoyo/BotUI)
@@ -106,7 +106,7 @@ npm start
 | Command | Description |
 | :--- | :--- |
 | `npm start` | Launch the desktop workbench from source (closing the window keeps KBot running in the tray). |
-| `npm test` | Run all 34 unit & integration tests (core, policy gate, local tools, MCP, KodaX adapter). |
+| `npm test` | Run all unit & integration tests (core, policy gate, local tools, MCP, KodaX adapter). |
 | `npm run test:desktop` | Run end-to-end Electron desktop verification against an isolated profile and local test server. |
 | `npm run build` | Build an unpacked Windows x64 desktop bundle under `product/workbench/dist/win-unpacked/`. |
 | `npm run release` | Run tests, build the NSIS installer (`.exe`) and portable `.zip`, verify the unzipped release, and emit `SHA256SUMS.txt`. |

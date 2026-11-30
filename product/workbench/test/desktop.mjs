@@ -44,6 +44,8 @@ let reviewReads = 0,
 const firstConsult = new Promise((resolve) => {
   finishFirstConsult = resolve;
 });
+const waitFrame = Promise.withResolvers(), thinkFrame = Promise.withResolvers(), groupFrame = Promise.withResolvers();
+let firstWriter = true;
 const server = createServer(async (req, res) => {
   const chunks = [];
   for await (const c of req) chunks.push(c);
@@ -149,9 +151,12 @@ const server = createServer(async (req, res) => {
       (m) => m.role === 'user' && String(m.content).includes('来自 发布专员')
     );
     if (delegated) {
-      await firstConsult;
       const version = String(delegated.content).match(/明细 (v\d+)/)?.[1];
-      out = { content: version ? '明细显示 ' + version + '。' : '需要补充发布版本。' };
+      if (!version && latest.role !== 'tool') out = tool('read_file', { path: notes });
+      else {
+        await firstConsult;
+        out = { content: version ? '明细显示 ' + version + '。' : '需要补充发布版本。' };
+      }
     } else if (latest.role !== 'tool') out = tool('read_file', { path: notes });
     else if (history.at(-2)?.tool_calls?.[0]?.function?.name === 'read_file')
       out = tool('write_file', { path: minutes, content: '# 行动项\n图文专员 · 周五' });
@@ -185,6 +190,13 @@ const server = createServer(async (req, res) => {
     res.write(
       'data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + '\n\n'
     );
+  if (body.model === 'writer' && firstWriter && body.tools?.length && out.tool_calls?.[0]?.function.name === 'read_file') {
+    firstWriter = false;
+    await waitFrame.promise;
+    chunk({ reasoning_content: 'fixture-private-thinking' }, null);
+    await thinkFrame.promise;
+  }
+  if (out.content?.includes('文件正文中的版本是')) await groupFrame.promise;
   chunk(out, null);
   chunk({}, out.tool_calls ? 'tool_calls' : 'stop');
   res.end('data: [DONE]\n\n');
@@ -541,7 +553,19 @@ try {
         ),
       '对话未完成'
     );
-  await send('读取会议笔记并写行动项 ' + notes);
+  await ev('document.querySelector("#input").focus()');
+  await ev.typeText('请读取会议笔记，整理成一份行动项。');
+  await ev.dropFiles([notes]);
+  await until(() => ev('!!document.querySelector("#input .ref-file") && !document.querySelector("#send").disabled'), '会议笔记未就绪');
+  await click('send');
+  try {
+    await until(() => ev('!!document.querySelector("#delta #activity[data-phase=connecting]")'), '首字前没有回复位置的状态');
+    await ev.capture('reply-wait');
+    waitFrame.resolve();
+    await until(() => ev('!!document.querySelector("#delta #activity[data-phase=thinking]")'), '未显示供应商发出的思考信号');
+    assert.ok(!await ev('document.querySelector("#thread").textContent.includes("fixture-private-thinking")'));
+    await ev.capture('reply-thinking');
+  } finally { waitFrame.resolve(); thinkFrame.resolve(); }
   await until(
     () => ev('document.querySelector("#decisions").innerText.includes("允许一次")'),
     '未观察到写入决定'
@@ -557,7 +581,10 @@ try {
   );
   await ev.capture('write-confirmation');
   await ev.screen(false);
-  assert.equal(await ev('document.querySelector("#activity").textContent'), '');
+  await ev('document.querySelector("#decisions details").open=false');
+  await ev.capture('reply-approval');
+  assert.ok(await ev('!!document.querySelector("#delta #decisions .decision-actions") && document.querySelector("#activity").dataset.phase === "waiting"'));
+  assert.equal(await ev('getComputedStyle(document.querySelector("#activity"),"::before").animationName'), 'none');
   await btn('#decisions button', '拒绝');
   await idle();
   await assert.rejects(stat(minutes));
@@ -568,7 +595,7 @@ try {
   );
   await btn('#decisions button', '允许一次');
   await until(
-    () => ev('document.querySelector("#thread").innerText.includes("actions.md")'),
+    () => ev('document.querySelector("#thread .file")?.innerText.includes("actions.md")'),
     '文件未交付'
   );
   assert.match(await readFile(minutes, 'utf8'), /图文专员 · 周五/);
@@ -620,7 +647,7 @@ try {
     await until(
       () =>
         ev(
-          'document.querySelector("#activity").textContent.includes("发布专员 · 正在请教 图文专员")'
+          'document.querySelector("#delta small").innerText.includes("发布专员") && document.querySelector("#delta #activity").textContent.includes("正在请教 图文专员")'
         ),
       '接单人缺少协作进展'
     );
@@ -642,6 +669,11 @@ try {
       () => ev('!!document.querySelector("#head [data-avatar-state=listening]")'),
       '接单 Bot 头像未进入倾听同事状态'
     );
+    await until(() => ev('document.querySelector("#delta .reply-steps")?.innerText.includes("图文专员 · 读取文件 · notes.txt · 已完成")'), '缺少协作者实际读取的记录');
+    await click('primaryBot');
+    await until(() => ev('!document.querySelector("#delta")'), '其他会话显示了私聊委托进展');
+    await btn('#people button', '发布专员');
+    await until(() => ev('document.querySelector("#delta .reply-steps")?.innerText.includes("notes.txt")'), '返回原会话未恢复工具进展');
     await ev.capture('active-delegation');
   } finally {
     finishFirstConsult();
@@ -653,7 +685,7 @@ try {
   await idle();
   await send('补充明细，版本 v8');
   await until(
-    () => ev('document.querySelector("#thread").innerText.includes("release.md")'),
+    () => ev('document.querySelector("#thread .file")?.innerText.includes("release.md")'),
     '原私聊未交付'
   );
   assert.match(await readFile(release, 'utf8'), /明细显示 v8/);
@@ -775,6 +807,10 @@ try {
   await until(() => ev('!document.querySelector("#send").disabled'), '草稿未恢复发送');
   assert.equal(requests.length, groupStart);
   await click('send');
+  try {
+    await until(() => ev('document.querySelector("#delta small")?.innerText.includes("图文专员") && document.querySelector("#delta .reply-steps")?.innerText.includes("读取文件 · release.md · 已完成")'), '群内接手人没有显示工具进展');
+    await ev.capture('reply-group-tools');
+  } finally { groupFrame.resolve(); }
   await until(
     () => ev('document.querySelector("#thread").innerText.includes("文件正文中的版本是 v8")'),
     '原群没有收到具名复核'
@@ -811,6 +847,7 @@ try {
     () => ev('document.querySelectorAll("#thread .message.mine .ref-chip").length===4'),
     '重开后消息引用缺失'
   );
+  assert.ok(await ev('!document.querySelector("#delta") && document.querySelector("#thread .worklog")?.textContent.includes("读取文件 · release.md · 已完成")'));
   await btn('#thread .ref-image button', '粘贴的图片');
   await until(() => ev('document.querySelector("#imageViewer").open'), '重开后无法查看原图');
   assert.equal(
@@ -1049,7 +1086,7 @@ try {
   await mkdir(join(root, 'bots', 'kbot', 'workspace', '季度账册'));
   const receipt = join(root, 'mention-mcp.txt');
   await invoke('changeIntegration', { section: 'servers', name: '资料查询', value: {
-    type: 'stdio', command: process.execPath, args: [fileURLToPath(new URL('./mcp-fixture.mjs', import.meta.url)), receipt],
+    type: 'stdio', command: process.execPath, args: [fileURLToPath(new URL('./mcp-fixture.mjs', import.meta.url)), receipt, receipt + '.finish'],
   } });
   await ev('document.getElementById("input").focus()');
   await ev.typeText('引用验收请$');
@@ -1075,6 +1112,10 @@ try {
   await until(() => ev('document.querySelector("#decisions").innerText.includes("调用 MCP")'), '引用 MCP 未走工具权限')
     .catch(async (error) => { throw Error(error.message + ' ' + await ev('JSON.stringify([document.querySelector("#notice").innerText,document.querySelector("#thread").innerText])')); });
   await btn('#decisions button', '允许一次');
+  try {
+    await until(async () => (await stat(receipt)).size > 0 && await ev('document.querySelector("#delta #activity")?.textContent.includes("lookup_note")'), '实际 MCP 执行时缺少工具名称');
+    await ev.capture('reply-tool-running');
+  } finally { await writeFile(receipt + '.finish', 'done'); }
   await until(() => ev('document.querySelector("#thread").innerText.includes("引用工具返回 note-41")'), '未收到所引用的 MCP 工具结果');
   assert.ok((await stat(receipt)).size > 0);
   await idle();

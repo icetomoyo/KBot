@@ -1,5 +1,6 @@
 import { createInterface } from 'node:readline';
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 const lines = createInterface({ input: process.stdin });
 for await (const line of lines) {
   const m = JSON.parse(line);
@@ -23,6 +24,10 @@ for await (const line of lines) {
     };
   if (m.method === 'tools/call') {
     writeFileSync(process.argv[2], 'once');
+    if (process.argv[3]) {
+      const until = Date.now() + 15000;
+      while (!existsSync(process.argv[3]) && Date.now() < until) await delay(30);
+    }
     result = { content: [{ type: 'text', text: 'note-41 ' + (process.env.KBOT_TEST_NOTE_KEY ?? '') }] };
   }
   console.log(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }));

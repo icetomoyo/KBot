@@ -47,6 +47,9 @@ test('只读零次策略推理，重开后只有原同事取回拒写的目标�
   app.close();
   phase = 1;
   app = workbench({ root, engine });
+  const trail = app.snapshot(group).replyLinks.find((link) => link.kind === 'activity');
+  assert.equal(JSON.parse(trail.ref).at(-1).status, '未获允许');
+  assert.ok(!trail.ref.includes(root) && !trail.ref.includes('draft-unique-40'));
   const other = await app.run({ chat: group, actor: 'kbot', text: '之前发生了什么' });
   assert.doesNotMatch(other, /draft-unique-40/);
   const recall = await app.run({ chat: group, actor, text: '刚才被拒绝的操作是什么' });

@@ -22,10 +22,27 @@ const narrow = matchMedia('(max-width: 960px)');
 const motion = matchMedia('(prefers-reduced-motion: reduce)');
 const expandedLogs = new Set();
 let delivery, sendingChat;
-function showActivity(label, phase = '') {
+function showActivity(label, phase = '', started, steps) {
   const el = $('activity');
-  el.textContent = label;
+  if (!el) return;
+  el.firstChild.textContent = label;
   el.dataset.phase = phase;
+  if (started) el.dataset.started = started;
+  updateElapsed();
+  if (steps) drawSteps(el.nextElementSibling, steps.slice(-3));
+}
+function updateElapsed() {
+  const el = $('activity');
+  if (el) el.lastChild.textContent = el.dataset.started && el.dataset.phase !== 'waiting'
+    ? Math.max(0, Math.floor((Date.now() - Number(el.dataset.started)) / 1000)) + ' 秒' : '';
+}
+setInterval(updateElapsed, 1000);
+function drawSteps(list, steps) {
+  list.replaceChildren(...steps.map((step) => {
+    const item = document.createElement('li');
+    item.textContent = step.actor + ' · ' + step.label + ' · ' + step.status + (step.approved ? '（已获允许）' : '');
+    return item;
+  }));
 }
 function avatarState(phase, label = '') {
   if (phase === 'waiting') return 'asking';
@@ -182,6 +199,8 @@ function render() {
   const live = state.live.find((l) => l.chat === selected);
   const thread = $('thread'),
     bottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
+  const d = $('decisions');
+  if (thread.contains(d)) $('composer').before(d);
   thread.innerHTML = state.messages
     .map(
       (m) =>
@@ -325,14 +344,21 @@ function render() {
       .filter((l) => l.kind === 'delegations')
       .map((l) => helpers.get(l.ref))
       .filter(Boolean);
-    if (c.kind === 'direct' && work.length) {
+    const recorded = links.find((l) => l.kind === 'activity');
+    if (recorded || (c.kind === 'direct' && work.length)) {
       const details = document.createElement('details'),
         summary = document.createElement('summary');
       details.className = 'worklog';
       summary.textContent =
-        '查看协作过程 · ' +
-        [...new Set(work.map((d) => byId(d.helper)?.name || '同事'))].join('、');
+        '查看工作过程' + (work.length && c.kind === 'direct' ? ' · ' +
+        [...new Set(work.map((d) => byId(d.helper)?.name || '同事'))].join('、') : '');
       details.append(summary);
+      if (recorded) {
+        const list = document.createElement('ol');
+        list.className = 'reply-steps';
+        drawSteps(list, JSON.parse(recorded.ref));
+        details.append(list);
+      }
       details.open = expandedLogs.has(seq);
       details.ontoggle = () => {
         if (details.isConnected) {
@@ -340,7 +366,7 @@ function render() {
           else expandedLogs.delete(seq);
         }
       };
-      for (const d of work) {
+      for (const d of c.kind === 'direct' ? work : []) {
         const row = document.createElement('div');
         row.textContent =
           (byId(d.owner)?.name || '同事') +
@@ -353,7 +379,7 @@ function render() {
       el.append(details);
     }
     for (const link of links.filter((l) => l.kind === 'files')) {
-      el.append(fileCard(link.ref, c.id));
+      el.insertBefore(fileCard(link.ref, c.id), el.querySelector('.worklog'));
       linkedFiles.add(link.ref);
     }
   }
@@ -366,24 +392,14 @@ function render() {
     history.append(title, ...older.map((f) => fileCard(f.path, c.id)));
     thread.append(history);
   }
-  if (bottom) thread.scrollTop = thread.scrollHeight;
   const waiting = state.pending.length > 0;
-  showActivity(
-    waiting
-      ? ''
-      : live
-        ? (byId(live.bot)?.name || c.title) + ' · ' + live.label
-        : sendingChat === selected
-          ? '正在发送'
-          : '',
-    live?.phase || (sendingChat === selected ? 'connecting' : '')
-  );
+  if (live) showActivity(waiting ? '等你确认' : live.label, waiting ? 'waiting' : live.phase, live.started, live.steps);
 
   $('send').disabled = !!live || !c.members.length || !ready || !!editor.pending;
   checkImageInput();
   $('stop').hidden = !live;
-  const d = $('decisions');
   d.replaceChildren();
+  if (live && waiting) $('delta').append(d);
   for (const p of state.pending) {
     const el = document.createElement('div');
     el.className = 'card';
@@ -447,8 +463,9 @@ function render() {
       b.onclick = action(() => call('suggestion', { ...p, choice }));
       el.append(b);
     }
-    d.append(el);
+    (live && waiting ? thread : d).append(el);
   }
+  if (bottom) thread.scrollTop = thread.scrollHeight;
   if (panelMode && !settings.isOpen() && !$('botForm')) drawPanel();
   settings.refreshExtensions();
 }
@@ -498,17 +515,14 @@ window.kbot.on((e) => {
   }
   if (e.chat !== selected) return;
   if (e.type === 'tool_preamble') {
-    const block = $('delta');
-    if (block) {
-      block.removeAttribute('id');
-      block.classList.remove('stream');
-      block.textContent = e.text;
-    }
+    if ($('delta')) $('delta').querySelector('.stream-text').textContent = '';
     return;
   }
   if (e.type === 'activity') {
-    if (e.phase === 'waiting' || state.pending.length) showActivity('');
-    else showActivity((byId(e.bot)?.name || current().title) + ' · ' + e.label, e.phase);
+    const block = $('delta');
+    if (!block || block.dataset.actor !== e.bot) { schedule(); return; }
+    const waiting = e.phase === 'waiting' || state.pending.length;
+    showActivity(waiting ? '等你确认' : e.label, waiting ? 'waiting' : e.phase, e.started, e.steps);
     for (const a of avatars)
       if (a.dataset.bot === e.bot && !a.dataset.historical)
         a.update({
@@ -526,8 +540,8 @@ window.kbot.on((e) => {
     const t = $('thread'),
       nearBottom = t.scrollHeight - t.scrollTop - t.clientHeight < 80;
     el.dataset.author = byId(e.bot)?.name || '';
-    showActivity((byId(e.bot)?.name || current().title) + ' · 正在回复', 'streaming');
     if (el.dataset.actor !== e.bot) streamContents(el, e.bot, '', 'streaming');
+    if (!state.pending.length) showActivity('正在回复', 'streaming');
     el.querySelector('.stream-text').append(document.createTextNode(e.text));
     const face = el.querySelector('[data-bot]');
     if (face && face.dataset.phase !== 'streaming') {
@@ -545,7 +559,16 @@ const send = action(async () => {
   if (sendingChat === chat) return;
   sendingChat = chat;
   $('send').disabled = true;
-  showActivity('正在发送', 'connecting');
+  if (!$('delta')) {
+    const owner = current().kind === 'direct' ? current().members[0] : $('speaker').value || parts.find((p) => p.kind === 'bot')?.value;
+    const block = document.createElement('div');
+    block.id = 'delta';
+    block.className = 'message stream';
+    streamContents(block, owner, '', 'connecting');
+    $('thread').append(block);
+    showActivity('正在发送', 'connecting', Date.now());
+    block.scrollIntoView({ block: 'nearest' });
+  }
   try {
     const payload = parts.every((p) => typeof p === 'string')
       ? { text: parts.join('').trim() }
@@ -579,14 +602,22 @@ $('stop').onclick = action(() => call('stop', selected));
 function streamContents(el, id, text, phase) {
   el.dataset.actor = id;
   const name = document.createElement('small');
-  name.append(
-    avatar(id, 32, avatarState(phase, state.live.find((l) => l.bot === id)?.label)),
-    byId(id)?.name || '同事'
-  );
+  if (id) name.append(avatar(id, 32, avatarState(phase, state.live.find((l) => l.bot === id)?.label)));
+  name.append(byId(id)?.name || '群聊');
   const body = document.createElement('div');
   body.className = 'stream-text message-body';
   body.textContent = text;
-  el.replaceChildren(name, body);
+  const status = document.createElement('div'), steps = document.createElement('ol');
+  status.id = 'activity';
+  status.setAttribute('role', 'status');
+  const elapsed = document.createElement('time');
+  elapsed.setAttribute('aria-hidden', 'true');
+  status.append(document.createElement('span'), elapsed);
+  steps.className = 'reply-steps';
+  // Preserve a mounted approval if streaming changes the responding member.
+  const decisions = el.querySelector('#decisions');
+  el.replaceChildren(name, status, steps, body);
+  if (decisions) el.append(decisions);
 }
 function openImage(name, data) {
   $('imageName').textContent = name;

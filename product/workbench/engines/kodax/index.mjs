@@ -200,6 +200,7 @@ async function runSdk({ bot, connection, messages, tools = [], signal, onEvent, 
     async llm(transcript) {
       signal?.throwIfAborted();
       let streamedText = '';
+      let thinking = false;
       const stream = await runWithProviderCredential(provider.name, apiKey, () => provider.stream(
         [...transcript], wireTools, instructions, false, {
           modelOverride: model,
@@ -207,7 +208,14 @@ async function runSdk({ bot, connection, messages, tools = [], signal, onEvent, 
           singleAttempt: true,
           env: {},
           fetch: (input, init) => globalThis.fetch(input, { ...init, redirect: 'error' }),
+          onThinkingDelta(delta) {
+            if (!signal?.aborted && delta && !thinking) {
+              thinking = true;
+              onEvent?.({ type: 'thinking' });
+            }
+          },
           onTextDelta(text) {
+            thinking = false;
             if (!signal?.aborted && onEvent) {
               streamedText += text;
               onEvent({ type: 'text_delta', text });

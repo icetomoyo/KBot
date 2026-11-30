@@ -351,20 +351,24 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     });
   }
   function activity(ctx, b, label, phase = 'tool') {
-    if (ctx.silent) return;
-    const owner = bot(ctx.chain[0]);
-    if (ctx.nested && phase !== 'waiting') phase = 'delegating';
-    const e = {
-      type: 'activity',
-      chat: ctx.chat,
-      bot: owner.id,
-      phase,
-      label: auth.redact(ctx.nested ? '正在请教 ' + b.name : label),
-    };
-    live.set(ctx.chat, { ...live.get(ctx.chat), label: e.label, phase });
-    event(e);
+    const entry = live.get(ctx.chat);
+    if (ctx.silent || ctx.signal.aborted || entry?.bot !== ctx.chain[0]) return;
+    if (ctx.nested && phase !== 'waiting') {
+      label = '正在请教 ' + b.name;
+      phase = 'delegating';
+    }
+    if (phase === 'connecting') {
+      const running = entry.steps.findLast((step) => step.status === '执行中');
+      if (running) {
+        label = running.actor + ' · ' + running.label;
+        phase = 'tool';
+      }
+    }
+    Object.assign(entry, { label: auth.redact(label), phase });
+    event({ type: 'activity', chat: ctx.chat, bot: entry.bot, label: entry.label, phase,
+      started: entry.started, steps: entry.steps.slice(-3) });
   }
-  async function permit(t, args, ctx, b, label, detail) {
+  async function permit(t, args, ctx, b, label, detail, step) {
     ctx.signal.throwIfAborted();
     const participants = ctx.chain.map((id) => bot(id).mode);
     const mode =
@@ -402,15 +406,18 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
         });
         ctx.signal.throwIfAborted();
         if (ctx.chain.some((id, i) => bot(id).mode !== participants[i]))
-          return permit(t, args, ctx, b, label, detail);
+          return permit(t, args, ctx, b, label, detail, step);
         if (verdict.trim() === 'DENY') return false;
         if (verdict.trim() === 'ALLOW') return true;
       } catch {
         ctx.signal.throwIfAborted();
       }
     }
-    activity(ctx, b, '等待你确认', 'waiting');
-    return approve(ctx, b, label, detail);
+    step.status = '待确认';
+    activity(ctx, b, '等你确认', 'waiting');
+    const allowed = await approve(ctx, b, label, detail);
+    step.approved = allowed;
+    return allowed;
   }
   const mk = (name, effect, description, fields, execute, required) => ({
     name,
@@ -657,6 +664,9 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
           write_file: '写入文件',
           run_command: '执行命令',
           delegate_to_bot: '请教同事',
+          read_skill: '读取技能',
+          list_mcp_tools: '查询 MCP 工具',
+          list_bots: '查看同事名册',
           schedule_task: '建立长期职责',
           call_mcp: '调用 MCP',
         };
@@ -683,6 +693,19 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
           truncated: safePreview.length > 1200,
         };
         const proposal = t.name === 'create_bot' ? botCreation(args) : null;
+        // The reply records action labels only. Raw commands, paths and MCP arguments stay out of chat history.
+        const subject = args.path ? String(args.path).split(/[\\/]/).pop()
+          : t.name === 'delegate_to_bot' ? bot(args.botId)?.name
+          : args.server ? [args.server, args.tool].filter(Boolean).join(' / ')
+          : ['create_bot', 'read_skill'].includes(t.name) ? args.name : '';
+        const publicLabel = protectedOutput.redact([titles[t.name] || t.name,
+          ctx.nested && ctx.group ? '' : subject].filter(Boolean).join(' · ')).slice(0, 160);
+        const step = { actor: protectedOutput.redact(b.name), label: publicLabel, status: '准备' };
+        const steps = !ctx.silent && live.get(ctx.chat)?.steps;
+        if (steps) {
+          steps.push(step);
+          if (steps.length > 100) steps.shift();
+        }
         if (proposal) {
           const { profile, providerName, effectiveModel } = proposal;
           detail.newBot = {
@@ -691,7 +714,9 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
             mode: profile.mode, defaultConnection: !profile.connection, defaultModel: !profile.model,
           };
         }
-        if (ctx.denied.has(actionId) || !(await permit(t, args, ctx, b, label, detail))) {
+        if (ctx.denied.has(actionId) || !(await permit(t, args, ctx, b, label, detail, step))) {
+          step.status = '未获允许';
+          activity(ctx, b, '正在等待模型响应', 'connecting');
           ctx.denied.add(actionId);
           remember(
             '未执行（拒绝） ' +
@@ -713,14 +738,19 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
         }
         let result;
         try {
-          activity(ctx, b, label);
+          step.status = '执行中';
+          activity(ctx, b, publicLabel);
           result = proposal ? await t.execute(args, proposal) : await t.execute(args);
         } catch (error) {
+          step.status = '失败';
+          activity(ctx, b, '正在等待模型响应', 'connecting');
           const detail = auth.redact(error.code ?? error.name ?? '失败');
           remember('失败 ' + label + ' · ' + detail);
           // Only the adapter exposes bounded diagnostics to a model.
           throw error;
         }
+        step.status = '已完成';
+        activity(ctx, b, '正在等待模型响应', 'connecting');
         if (t.name === 'write_file' || t.name === 'edit_file') {
           s.run('INSERT OR IGNORE INTO files VALUES(?,?)', ctx.chat, result);
           ctx.links.files.add(result);
@@ -759,7 +789,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     ]
       .filter(Boolean)
       .join('\n');
-    activity(ctx, b, '正在思考', 'thinking');
+    activity(ctx, b, '正在等待模型响应', 'connecting');
     const stream = protectedOutput.stream((text) => {
       if (ctx.nested || ctx.silent || ctx.signal.aborted) return;
       const entry = live.get(ctx.chat);
@@ -787,6 +817,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       tools,
       signal: ctx.signal,
       onEvent: (e) => {
+        if (e.type === 'thinking') activity(ctx, b, '正在思考', 'thinking');
         if (e.type === 'text_delta') stream.push(e.text);
         if (e.type === 'tool_preamble' && !ctx.nested && !ctx.silent) {
           stream.finish();
@@ -834,7 +865,13 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     connection(b);
     const controller = new AbortController();
     active.set(id, { controller, duty: scheduled?.id, participants: new Set([actor]) });
-    live.set(id, { chat: id, bot: actor, label: '正在连接', phase: 'connecting', text: '' });
+    const routing = route && !prepared?.mentions.length && !mentionedMembers(address, members.map(bot)).length;
+    live.set(id, { chat: id, bot: routing ? null : actor, label: routing ? '正在选择接单同事' : '正在等待模型响应',
+      phase: 'connecting', started: clock(), steps: [], text: '' });
+    function saveActivity(seq) {
+      const steps = live.get(id)?.steps || [];
+      if (steps.length) s.run('INSERT INTO reply_links VALUES(?,?,?)', seq, 'activity', JSON.stringify(steps));
+    }
     let userSeq;
     try {
       if (!scheduled)
@@ -902,11 +939,14 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
         if (entry) {
           entry.bot = member.id;
           entry.text = '';
+          entry.started = clock();
+          entry.steps = [];
         }
         const links = { files: new Set(), delegations: new Set() };
         reply = await execute(
           {
             chat: id,
+            group: c.kind === 'group',
             goal: text,
             links,
             chain: [member.id],
@@ -924,6 +964,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
         if (!scheduled || reply.trim() !== quiet)
           s.atomic(() => {
             const seq = s.append(id, member.id, reply).lastInsertRowid;
+            saveActivity(seq);
             for (const [kind, refs] of Object.entries(links))
               for (const ref of refs)
                 s.run('INSERT INTO reply_links VALUES(?,?,?)', seq, kind, ref);
@@ -932,14 +973,19 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       }
       return reply;
     } catch (e) {
-      if (!scheduled)
-        s.append(
+      if (!scheduled) s.atomic(() => {
+        for (const step of live.get(id)?.steps || []) {
+          if (['准备', '待确认', '执行中'].includes(step.status)) step.status = '已中断，请核对';
+        }
+        const message = s.append(
           id,
           'system',
           controller.signal.aborted
             ? '已取消'
             : ('未完成 · ' + auth.redact(e.message)).slice(0, 700)
         );
+        saveActivity(message.lastInsertRowid);
+      });
       throw e;
     } finally {
       if (!scheduled) s.run('DELETE FROM inflight WHERE chat=?', id);
