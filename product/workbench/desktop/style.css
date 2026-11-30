@@ -1249,11 +1249,12 @@ aside > header {
 }
 #attachMenu {
   position: absolute;
-  bottom: 48px;
+  bottom: calc(100% + 6px);
   left: 10px;
   z-index: 5;
-  min-width: 170px;
-  max-height: 260px;
+  min-width: min(260px, 90%);
+  max-width: min(420px, 90%);
+  max-height: min(390px, 44vh);
   overflow: auto;
   padding: 5px;
   border: 1px solid #deded3;
@@ -1271,6 +1272,9 @@ aside > header {
 #attachMenu small {
   color: #6d7263;
   font-size: 11px;
+}
+#attachMenu .highlighted {
+  background: #e8eddf;
 }
 .ref-chip {
   display: inline-flex;

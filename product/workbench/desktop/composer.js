@@ -32,12 +32,14 @@ async function imageRef(source, label) {
   }
 }
 
-export function composer({ input, menu, call, skills, chat, notice, inspect, changed, keepDraft }) {
+export function composer({ input, menu, call, skills, servers, colleagues, recentFiles, actor, manage, chat, notice, inspect, changed, keepDraft }) {
   const refs = new WeakMap();
+  const keyHint = document.querySelector('.keyhint');
+  const sendHint = keyHint.textContent;
   let anchor,
     pending = 0,
     generation = 0,
-    slash;
+    trigger, searchTimer;
   function range() {
     const sel = getSelection();
     if (sel.rangeCount && input.contains(sel.anchorNode) && input.contains(sel.focusNode))
@@ -53,12 +55,12 @@ export function composer({ input, menu, call, skills, chat, notice, inspect, cha
     chip.className = 'ref-chip ref-' + ref.kind;
     chip.contentEditable = 'false';
     refs.set(chip, ref);
-    chip.title = ref.value;
-    chip.dataset.reference = ref.kind === 'skill' ? '/' + ref.value : ref.value;
+    chip.title = ref.kind === 'bot' ? ref.label : ref.value;
+    chip.dataset.reference = { skill: '/' + ref.value, mcp: '@' + ref.value, bot: '@' + ref.label }[ref.kind] || ref.value;
     const label = document.createElement('button');
     label.type = 'button';
     label.className = 'ref-label';
-    label.textContent = { file: '▤ ', folder: '▱ ', skill: '/ ', image: '' }[ref.kind] + ref.label;
+    label.textContent = { file: '▤ ', folder: '▱ ', skill: '/ ', mcp: 'MCP · ', bot: '@', image: '' }[ref.kind] + ref.label;
     if (ref.kind === 'image') {
       const img = document.createElement('img');
       img.src = ref.thumb;
@@ -133,42 +135,96 @@ export function composer({ input, menu, call, skills, chat, notice, inspect, cha
   }
   function hide() {
     menu.hidden = true;
-    slash = null;
+    keyHint.textContent = sendHint;
+    trigger = null;
+    clearTimeout(searchTimer);
     document.getElementById('attachments').setAttribute('aria-expanded', 'false');
   }
-  function show(onlySkills = false) {
+  function show() {
     anchor = range();
     menu.replaceChildren();
     menu.hidden = false;
     document.getElementById('attachments').setAttribute('aria-expanded', 'true');
-    const button = (label, fn, id) => {
+    const token = trigger;
+    keyHint.textContent = token ? '↑ ↓ 选择 · Enter / Tab 插入 · Esc 关闭' : sendHint;
+    const query = token?.filter || '';
+    const match = (text) => text.toLowerCase().includes(query.toLowerCase());
+    const insertion = token?.range || anchor;
+    const heading = (text) => {
+      const h = document.createElement('small');
+      h.textContent = text;
+      menu.append(h);
+    };
+    const button = (label, fn, id, title) => {
       const b = document.createElement('button');
       b.type = 'button';
       if (id) b.id = id;
       b.textContent = label;
+      if (title) b.title = title;
       b.onmousedown = (e) => e.preventDefault();
       b.onclick = fn;
       menu.append(b);
+      return b;
     };
-    if (!onlySkills) {
-      button('文件或图片…', () => pick('pickFiles'), 'attach');
-      button('文件夹…', () => pick('pickFolder'));
+    function choose(ref) {
+      hide();
+      put([ref, ' '], insertion);
     }
-    const names = skills().filter(
-      (n) => !slash || n.toLowerCase().includes(slash.filter.toLowerCase())
-    );
-    if (names.length) {
-      const h = document.createElement('small');
-      h.textContent = '技能';
-      menu.append(h);
+    if (token?.mark === '@') {
+      const bots = colleagues().filter((b) => match(b.name));
+      if (bots.length) heading('同事');
+      for (const b of bots) button('@' + b.name, () => choose({ kind: 'bot', label: b.name, value: b.id }), null, b.role);
     }
-    for (const name of names)
-      button('/ ' + name, () => {
-        const r = slash?.range || range();
-        hide();
-        put([{ kind: 'skill', label: name, value: name }, ' '], r);
-      });
-    if (onlySkills && !names.length) hide();
+    for (const [kind, label, names] of [['skill', '技能', skills()], ['mcp', 'MCP 服务', servers()]]) {
+      const matches = names.filter((name) => match(name) || (kind === 'mcp' && match('MCP')) || (kind === 'skill' && (match('技能') || match('skill'))));
+      if (matches.length) heading(label);
+      for (const name of matches)
+        button((kind === 'skill' ? '/ ' : 'MCP · ') + name, () => choose({ kind, label: name, value: name }));
+    }
+    const paths = new Set();
+    const fileSection = document.createElement('div');
+    menu.append(fileSection);
+    const addFile = (path, source) => {
+      if (paths.has(path)) return;
+      if (!paths.size) {
+        const h = document.createElement('small');
+        h.textContent = '文件与目录';
+        fileSection.append(h);
+      }
+      paths.add(path);
+      const name = path.split(/[\\/]/).pop() || path;
+      const option = button(name, () => insertAsync(() => loadPaths([path]), insertion), null, source + ' · ' + path);
+      fileSection.append(option);
+    };
+    if (token?.mark === '@') {
+      for (const path of recentFiles().filter(match).slice(0, 12)) addFile(path, '本对话');
+      if (isPath(query)) addFile(query, '输入的路径');
+      clearTimeout(searchTimer);
+      token.loading = true;
+      searchTimer = setTimeout(async () => {
+        try {
+          const files = await call('mentionFiles', { chat: chat(), actor: actor(), query });
+          if (trigger !== token) return;
+          const previous = menu.querySelector('.highlighted');
+          for (const path of files) addFile(path, 'Bot 工作目录');
+          if (files.length && previous?.id === 'attach' && !token.navigated) {
+            previous.classList.remove('highlighted');
+            menu.querySelector('button')?.classList.add('highlighted');
+          }
+        } catch (error) { if (trigger === token) notice(error.message); }
+        finally {
+          token.loading = false;
+          if (trigger === token && token.acceptWhenReady) menu.querySelector('.highlighted')?.click();
+        }
+      }, 80);
+    }
+    if (token?.mark !== '/' || !query || match('文件') || match('file')) {
+      button('选择文件或图片…', () => pick('pickFiles', insertion), 'attach');
+      button('选择文件夹…', () => pick('pickFolder', insertion));
+    }
+    if (!skills().length && !servers().length && token?.mark === '/') heading('尚未添加技能或 MCP 服务');
+    if (token?.mark === '/' || !token) button('管理技能与 MCP…', () => { hide(); manage(); });
+    menu.querySelector('button')?.classList.add('highlighted');
   }
   async function loadPaths(paths) {
     const items = [];
@@ -178,10 +234,10 @@ export function composer({ input, menu, call, skills, chat, notice, inspect, cha
     }
     return items;
   }
-  async function insertAsync(work) {
+  async function insertAsync(work, insertion = trigger?.range || range()) {
     const id = chat(),
       epoch = generation,
-      r = range();
+      r = insertion;
     hide();
     pending++;
     changed();
@@ -199,8 +255,8 @@ export function composer({ input, menu, call, skills, chat, notice, inspect, cha
       changed();
     }
   }
-  function pick(op) {
-    return insertAsync(async () => loadPaths(await call(op)));
+  function pick(op, insertion) {
+    return insertAsync(async () => loadPaths(await call(op)), insertion);
   }
   async function files(items) {
     const result = [];
@@ -229,7 +285,7 @@ export function composer({ input, menu, call, skills, chat, notice, inspect, cha
           return [text];
         }
       });
-    } else if (text) put([text]);
+    } else if (text) { put([text]); complete(); }
     else
       void insertAsync(async () => {
         const c = await call('clipboardRefs');
@@ -269,36 +325,58 @@ export function composer({ input, menu, call, skills, chat, notice, inspect, cha
   });
   document.addEventListener('selectionchange', () => {
     const sel = getSelection();
-    if (sel.rangeCount && input.contains(sel.anchorNode) && input.contains(sel.focusNode))
+    if (sel.rangeCount && input.contains(sel.anchorNode) && input.contains(sel.focusNode)) {
       anchor = sel.getRangeAt(0).cloneRange();
+      if (trigger && (!anchor.collapsed || anchor.startContainer !== trigger.range.endContainer ||
+          anchor.startOffset !== trigger.range.endOffset)) hide();
+    }
   });
-  input.oninput = (e) => {
-    changed();
-    if (e.isComposing) return;
+  function complete() {
     const r = range();
     const match =
       r.collapsed &&
       r.startContainer.nodeType === 3 &&
-      r.startContainer.textContent.slice(0, r.startOffset).match(/(?:^|\s)\/([^\s/]*)$/);
+      r.startContainer.textContent.slice(0, r.startOffset).match(/(?:^|[\s\p{Script=Han}，。！？、：（(])([/@／＠])([^\s@＠／]*)$/u);
     if (match) {
       const lookup = r.cloneRange();
-      lookup.setStart(r.startContainer, r.startOffset - match[1].length - 1);
-      slash = { range: lookup, filter: match[1] };
-      show(true);
+      lookup.setStart(r.startContainer, r.startOffset - match[2].length - 1);
+      trigger = { range: lookup, filter: match[2], mark: /[@＠]/.test(match[1]) ? '@' : '/' };
+      show();
     } else hide();
+  }
+  input.oninput = (e) => {
+    changed();
+    if (e.isComposing) hide();
+    else complete();
   };
+  input.addEventListener('compositionend', complete);
   input.addEventListener('keydown', (e) => {
-    if (e.isComposing || menu.hidden) return;
+    if (e.isComposing || e.keyCode === 229 || menu.hidden) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopImmediatePropagation();
       hide();
     }
-    if (e.key === 'ArrowDown') {
+    const options = [...menu.querySelectorAll('button')];
+    const index = options.findIndex((b) => b.classList.contains('highlighted'));
+    if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && index >= 0 && trigger) {
       e.preventDefault();
-      menu.querySelector('button')?.focus();
+      e.stopImmediatePropagation();
+      if (trigger.loading && trigger.filter && !trigger.navigated && options[index].id === 'attach')
+        trigger.acceptWhenReady = true;
+      else options[index].click();
+      return;
     }
-  });
+    if (['ArrowDown', 'ArrowUp'].includes(e.key) && options.length) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      options[index]?.classList.remove('highlighted');
+      const next = options[(index + (e.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length];
+      if (trigger) trigger.navigated = true;
+      next.classList.add('highlighted');
+      next.scrollIntoView({ block: 'nearest' });
+    }
+  }, true);
   menu.onkeydown = (e) => {
     const buttons = [...menu.querySelectorAll('button')];
     const i = buttons.indexOf(document.activeElement);

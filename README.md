@@ -6,7 +6,7 @@
 
 **Your Local Desktop Workbench of Named Digital Colleagues**
 
-[![Version](https://img.shields.io/badge/version-0.1.6-0084c7?style=flat-square)](product/workbench/package.json)
+[![Version](https://img.shields.io/badge/version-0.1.7-0084c7?style=flat-square)](product/workbench/package.json)
 [![KodaX SDK](https://img.shields.io/badge/KodaX%20SDK-0.7.97--rc.3-2d6a4f?style=flat-square)](product/workbench/package.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-475569?style=flat-square)](product/workbench/README.md)
 [![BotUI](https://img.shields.io/badge/avatars-BotUI-0ea5e9?style=flat-square)](https://github.com/icetomoyo/BotUI)
@@ -99,7 +99,7 @@ npm start
 
 1. Open **Settings → Model Connections** (bottom-left) and add an API key for any built-in provider—or add your own OpenAI / Anthropic-compatible endpoint. Click **Test Connection** to verify.
 2. Start talking directly to **KBot**, or click **`+`** in the sidebar to create named specialists with their own models and permission modes.
-3. Drag files or folders into the composer, paste screenshots, or type `/` to attach a local skill.
+3. Type `@` to find a colleague, file, skill, or MCP service. Type `/` for configured skills and MCP services. Use the arrow keys and Enter or Tab to insert a reference. You can also drag in files and folders or paste a screenshot.
 
 ### Scripts & Packaging
 

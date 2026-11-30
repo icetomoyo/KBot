@@ -9,6 +9,23 @@ import { describePath } from '../desktop/file-references.mjs';
 
 const png =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6hhQAAAAASUVORK5CYII=';
+test('引用按当前同事和 MCP 设置解析，文件路径和服务名不参与群路由', async () => {
+  const store = openStore(await mkdtemp(join(tmpdir(), 'kbot-mentions-')));
+  try {
+    const { prepare } = messageParts(store);
+    const ref = { kind: 'bot', value: 'colleague-id', label: '旧名' };
+    const service = { kind: 'mcp', value: '材料查询' };
+    const input = prepare([ref, ' 核对 ', {kind:'file', value:join(tmpdir(), '@另一位.md')}, service],
+      {}, { 材料查询: { headers: { Authorization: 'private-header' } } }, [{id: ref.value, name:'资料员'}]);
+    assert.deepEqual(input.mentions, ['colleague-id']);
+    assert.equal(input.address, ' 核对 ');
+    assert.match(input.text, /@资料员/);
+    assert.match(input.text, /list_mcp_tools/);
+    assert.doesNotMatch(JSON.stringify(input), /旧名|private-header/);
+    assert.throws(() => prepare([ref], {}), /同事已不可用/);
+    assert.throws(() => prepare([service], {}), /MCP 服务已移除/);
+  } finally { store.db.close(); }
+});
 test('文件引用保留真实路径，图片快照只进入原接收人的历史并随消息清除', async () => {
   const root = await mkdtemp(join(tmpdir(), 'kbot-references-'));
   const path = join(root, '@旁观者 的截图.png');

@@ -155,10 +155,10 @@ export function localTools({ workspace, privatePaths = [], signal, redact, skill
     return actual;
   }
 
-  async function search({ path = '.', query, mode = 'name', limit = 20 }) {
+  async function search({ path = '.', query, mode = 'name', limit = 20 }, completion = false) {
     if (
       typeof query !== 'string' ||
-      !query ||
+      (!query && !completion) ||
       query.length > 256 ||
       !['name', 'content'].includes(mode) ||
       !Number.isInteger(limit) ||
@@ -219,7 +219,8 @@ export function localTools({ workspace, privatePaths = [], signal, redact, skill
         }
         if (!entry.isFile() || (await sharesPrivateFile(await identity(file)))) continue;
         if (mode === 'name') {
-          if (entry.name.toLowerCase().includes(needle) && !addMatch({ path: file })) break scan;
+          const candidate = completion ? relative(root, file).split(sep).join('/') : entry.name;
+          if (candidate.toLowerCase().includes(needle) && !addMatch({ path: file })) break scan;
           continue;
         }
         try {
@@ -411,7 +412,8 @@ export function localTools({ workspace, privatePaths = [], signal, redact, skill
         },
         ['query']
       ),
-      execute: search,
+      execute: (args) => search(args),
+      completeNames: async (query) => JSON.parse(await search({ query: query.replaceAll('\\', '/'), limit: 12 }, true)).matches.map((m) => m.path),
     },
     {
       name: 'run_command',

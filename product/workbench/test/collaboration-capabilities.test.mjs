@@ -64,6 +64,22 @@ test('创建卡展示继承配置，默认连接更改后不能用旧卡创建',
   assert.equal(app.snapshot().bots.length, 1);
 });
 
+test('候选点名按所选成员 ID 路由，私聊仍由原接单人答复', async (t) => {
+  const turns = [];
+  const { app } = await setup(t, async (turn) => { turns.push(turn.bot.id); return '收到'; });
+  const first = app.saveBot({ name: '校对员', role: '文字', mode: 'ask-on-write' });
+  const second = app.saveBot({ name: '校对员', role: '数字', mode: 'ask-on-write' });
+  const group = app.createGroup({ title: '校对', members: [first, second] });
+  const parts = [{ kind: 'bot', value: second }, ' 请核对'];
+  for (const chat of [group, 'kbot']) {
+    app.submit({ chat, parts });
+    while (app.snapshot(chat).busyChats.length) await delay(5);
+  }
+  assert.deepEqual(turns, [second, 'kbot']);
+  app.updateGroup({ id: group, title: '校对', members: [first] });
+  assert.throws(() => app.submit({ chat: group, parts }), /同事已不可用/);
+});
+
 test('无 @ 的混合群将实时名册交给模型，文本发言者不能向文本同事交付原图', async (t) => {
   let visualBot, textBot, routing = 0;
   const seen = [];

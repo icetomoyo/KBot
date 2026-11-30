@@ -18,6 +18,7 @@ const allowed = new Set([
   'snapshot',
   'previewDelivery',
   'messageImage',
+  'mentionFiles',
   'imageInputIssue',
   'saveConnection',
   'removeConnection',

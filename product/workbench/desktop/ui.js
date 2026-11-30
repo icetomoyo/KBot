@@ -177,7 +177,7 @@ function render() {
   if (same && c.members.includes(speaker)) $('speaker').value = speaker;
   updateModelChip();
   $('input').dataset.placeholder =
-    c.kind === 'group' ? '发到' + c.title + '，输入 @ 指定同事…' : '给' + c.title + '发消息…';
+      c.kind === 'group' ? '发到' + c.title + '，@ 同事或文件，/ 技能与 MCP' : '给' + c.title + '发消息，@ 引用文件或同事，/ 技能与 MCP';
   $('modelChip').hidden = c.kind === 'group' && !$('speaker').value;
   const live = state.live.find((l) => l.chat === selected);
   const thread = $('thread'),
@@ -608,13 +608,14 @@ function checkImageInput() {
     return;
   }
   hintTimer = setTimeout(async () => {
-    const address = editor
-      .parts()
+    const parts = editor.parts();
+    const address = parts
       .filter((p) => typeof p === 'string')
       .join(' ');
     let issue;
     try {
-      issue = await call('imageInputIssue', { chat: selected, actor: $('speaker').value, address });
+      const mentions = parts.filter((p) => p.kind === 'bot').map((p) => p.value);
+      issue = await call('imageInputIssue', { chat: selected, actor: $('speaker').value, address, mentions });
     } catch (e) {
       issue = e.message;
     }
@@ -633,6 +634,18 @@ const editor = composer({
     if (state.chats.some((c) => c.id === id)) drafts.set(id, [...(drafts.get(id) || []), ...items]);
   },
   skills: () => Object.keys(state.integrations.skills || {}),
+  servers: () => Object.keys(state.integrations.servers || {}),
+  colleagues: () => state.bots.filter((b) => current()?.kind === 'group' ? current().members.includes(b.id) : b.id !== current()?.members[0]),
+  recentFiles: () => [...new Set([
+    ...state.messageParts.slice().reverse().flatMap((m) => m.layout.filter((p) => ['file', 'folder'].includes(p.kind)).map((p) => p.value)),
+    ...state.files.slice().reverse(),
+  ])],
+  actor: () => {
+    if ($('speaker').value) return $('speaker').value;
+    const mentioned = editor.parts().filter((p) => p.kind === 'bot');
+    return mentioned.length === 1 && current()?.kind === 'group' ? mentioned[0].value : undefined;
+  },
+  manage: () => settings.open('extensions'),
   notice,
   inspect: (ref) => openImage(ref.label, ref.data),
   changed: () => {

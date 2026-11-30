@@ -827,7 +827,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       route = c.kind === 'group' && !actor;
     if (!members.length) throw Error('请先添加群成员');
     const address = prepared?.address ?? text;
-    const b = initialResponder(c, members, actor, address);
+    const b = initialResponder(c, members, actor || (route && prepared?.mentions?.[0]), address);
     actor = b?.id;
     if (!b || !c || !JSON.parse(c.members).includes(actor)) throw Error('请选择此对话的一位成员');
     if (active.has(id)) throw Error('本对话有工作正在进行');
@@ -861,7 +861,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
         discussion = false;
       if (route) {
         const roster = members.map((id) => publicBot(bot(id)));
-        const addressed = mentionedMembers(address, roster);
+        const addressed = [...new Set([...(prepared?.mentions || []), ...mentionedMembers(address, roster)])];
         if (addressed.length) {
           responders = addressed.map(bot);
           discussion = /先别开工|先不(?:要)?开工|只讨论|仅讨论|先讨论|只聊聊/.test(address);
@@ -1013,28 +1013,32 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     };
   }
   function submit(v) {
-    const prepared = v.parts
-      ? parts.prepare(v.parts, integrations.visible().skills || {})
-      : undefined;
-    if (prepared) v = { ...v, text: prepared.text };
-    if (!clean(v.text)) throw Error('请输入内容');
     const c = chat(v.chat);
     if (!c) throw Error('找不到对话');
     const members = JSON.parse(c.members);
+    let prepared;
+    if (v.parts) {
+      const { skills = {}, servers = {} } = integrations.visible();
+      const colleagues = c.kind === 'group' ? members.map(bot).filter(Boolean)
+        : s.all('SELECT id,name FROM bots WHERE id NOT IN (SELECT id FROM archived_bots)');
+      prepared = parts.prepare(v.parts, skills, servers, colleagues);
+      v = { ...v, text: prepared.text };
+    }
+    if (!clean(v.text)) throw Error('请输入内容');
     if (!members.length || !bot(v.actor || members[0])) throw Error('请先选择有效的同事');
     if (v.actor && !members.includes(v.actor)) throw Error('请选择群内同事');
     if (active.has(c.id)) throw Error('请等待当前工作或先停止');
     const address = prepared?.address ?? v.text;
-    connection(initialResponder(c, members, v.actor, address));
+    connection(initialResponder(c, members, v.actor || (c.kind === 'group' && prepared?.mentions[0]), address));
     void run({ ...v, prepared }).catch(() => {});
     return true;
   }
-  function imageInputIssue({ chat: id, actor, address }) {
+  function imageInputIssue({ chat: id, actor, address, mentions = [] }) {
     const c = chat(id);
     if (!c) return '找不到对话';
     const members = JSON.parse(c.members);
     const named =
-      actor && members.includes(actor) ? [actor] : mentionedMembers(address, members.map(bot));
+      actor && members.includes(actor) ? [actor] : [...new Set([...mentions.filter((id) => members.includes(id)), ...mentionedMembers(address, members.map(bot))])];
     const candidates = c.kind === 'direct' ? members : named.length ? named : members;
     for (const member of candidates)
       if (!publicBot(bot(member)).capabilities.imageInput)
@@ -1052,6 +1056,17 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
   }
   return {
     ...management,
+    async mentionFiles({ chat: id, actor, query }) {
+      const c = chat(id);
+      if (!c || typeof query !== 'string' || query.length > 256) return [];
+      const members = JSON.parse(c.members);
+      const owner = actor || (c.kind === 'direct' && members[0]);
+      if (!owner || !members.includes(owner) || !bot(owner)) return [];
+      const workspace = join(root, 'bots', owner, 'workspace');
+      const search = localTools({ workspace, privatePaths }).find((t) => t.name === 'search_files');
+      try { return await search.completeNames(query); }
+      catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+    },
     messageImage: parts.image,
     imageInputIssue,
     snapshot,

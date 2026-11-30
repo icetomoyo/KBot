@@ -63,6 +63,17 @@ const server = createServer(async (req, res) => {
     });
   let out;
   if (latest.content === 'OK?' && !body.tools?.length) out = { content: 'OK' };
+  else if (history.some((m) => m.role === 'user' && String(m.content).includes('引用验收') && String(m.content).includes('[引用 MCP 服务 资料查询'))) {
+    const lastTool = history.at(-2)?.tool_calls?.[0]?.function?.name;
+    if (latest.role !== 'tool') out = tool('list_mcp_tools', { server: '资料查询' });
+    else if (lastTool === 'list_mcp_tools' && latest.content.includes('lookup_note'))
+      out = tool('call_mcp', { server: '资料查询', tool: 'lookup_note', args: {} });
+    else if (lastTool === 'call_mcp' && latest.content.includes('note-41')) {
+      const message = history.find((m) => m.role === 'user' && String(m.content).includes('引用验收'));
+      out = tool('read_file', { path: message.content.split('\n').find((line) => line.endsWith('预算 说明.md')) });
+    } else out = { content: lastTool === 'read_file' && latest.content.includes('本机检索样例')
+      ? '引用工具返回 note-41，已读取选中的文件。' : '未取得引用材料' };
+  }
   else if (latest.role === 'user' && String(latest.content).startsWith('请创建同事：')) {
     out = tool('create_bot', { name: latest.content.split('：')[1], role: '核对图片中的数字，向接单同事反馈结果。', connection: ids.visualService, model: 'vision-review' });
   } else if (latest.role === 'tool' && history.at(-2)?.tool_calls?.[0]?.function?.name === 'create_bot')
@@ -271,6 +282,10 @@ async function open() {
       features: [{ name: 'prefers-reduced-motion', value }],
     });
   evaluate.typeText = (text) => command('Input.insertText', { text });
+  evaluate.press = async (key) => {
+    for (const type of ['keyDown', 'keyUp'])
+      await command('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: key === 'Enter' ? 13 : 9 });
+  };
   evaluate.escape = async () => {
     for (const type of ['keyDown', 'keyUp'])
       await command('Input.dispatchKeyEvent', {
@@ -352,6 +367,11 @@ try {
   assert.equal(await ev('document.querySelector("#expand").getClientRects().length'), 1);
   await click('expand');
   const snapshot = () => ev('window.kbot.call("snapshot","kbot")');
+  await ev('document.querySelector("#input").focus()');
+  await ev.typeText('/');
+  await until(() => ev('!document.querySelector("#attachMenu").hidden && document.querySelector("#attachMenu").innerText.includes("尚未添加")'), '空档案的 / 应提供配置入口');
+  await ev.escape();
+  await ev('document.querySelector("#input").textContent=""');
   await ev('document.querySelector("#input").textContent="尚未发送的委托"');
   await btn('#thread button', '添加模型连接');
   const openBuiltin = (label = '添加密钥') =>
@@ -666,7 +686,11 @@ try {
   );
   const groupStart = requests.length;
   await ev('document.querySelector("#input").focus()');
-  await ev.typeText('@图文专员 请复核发布说明中的版本');
+  await ev.typeText('＠图文');
+  await until(() => ev('!document.querySelector("#attachMenu").hidden && document.querySelector("#attachMenu .highlighted")?.textContent === "@图文专员"'), '全角 @ 未找到群成员');
+  await ev.press('Enter');
+  await until(() => ev('!!document.querySelector("#input .ref-bot")'), '回车未选中群成员');
+  await ev.typeText('请复核发布说明中的版本');
   if (process.platform === 'win32') {
     await click('attachments');
     await click('attach');
@@ -698,7 +722,7 @@ try {
         ))
     );
   });
-  await ev.typeText(' /会');
+  await ev.typeText(' ／会');
   await until(() => ev('!document.querySelector("#attachMenu").hidden'), '斜杠没有打开技能列表');
   await btn('#attachMenu button', '会议速记');
   await ev(`(async()=>{
@@ -719,7 +743,7 @@ try {
   await btn('#people button', '发布专员');
   await btn('#groups button', '协作群');
   await until(
-    () => ev('document.querySelectorAll("#input .ref-chip").length===3'),
+    () => ev('document.querySelectorAll("#input .ref-chip").length===4'),
     '切换会话后混合草稿丢失'
   );
   await ev.capture('mixed-composer');
@@ -736,7 +760,7 @@ try {
     '发送前缺少视觉能力提示'
   );
   assert.equal(await ev('document.querySelector("#send").disabled'), false);
-  assert.equal(await ev('document.querySelectorAll("#input .ref-chip").length'), 3);
+  assert.equal(await ev('document.querySelectorAll("#input .ref-chip").length'), 4);
   await ev('document.querySelector("#speaker").value=""');
   await until(() => ev('!document.querySelector("#send").disabled'), '草稿未恢复发送');
   assert.equal(requests.length, groupStart);
@@ -774,7 +798,7 @@ try {
   ev = await open();
   await btn('#groups button', '协作群');
   await until(
-    () => ev('document.querySelectorAll("#thread .message.mine .ref-chip").length===3'),
+    () => ev('document.querySelectorAll("#thread .message.mine .ref-chip").length===4'),
     '重开后消息引用缺失'
   );
   await btn('#thread .ref-image button', '粘贴的图片');
@@ -1007,6 +1031,36 @@ try {
     if (allow) assert.deepEqual([result.role, result.connection, result.model, result.mode], [fields[1], ids.visualService, 'vision-review', 'ask-on-write']);
     else assert.equal(result, undefined);
   }
+  await ev.screen(false);
+  await click('primaryBot');
+  await invoke('clearChat', 'kbot');
+  const searchFile = join(root, 'bots', 'kbot', 'workspace', '预算 说明.md');
+  await writeFile(searchFile, '本机检索样例');
+  const receipt = join(root, 'mention-mcp.txt');
+  await invoke('changeIntegration', { section: 'servers', name: '资料查询', value: {
+    type: 'stdio', command: process.execPath, args: [fileURLToPath(new URL('./mcp-fixture.mjs', import.meta.url)), receipt],
+  } });
+  await ev('document.getElementById("input").focus()');
+  await ev.typeText('引用验收请@');
+  await until(() => ev('document.querySelector("#attachMenu").innerText.includes("预算 说明.md")'), '裸 @ 没有文件候选');
+  assert.ok(await ev('document.getElementById("attachMenu").getBoundingClientRect().bottom <= document.getElementById("input").getBoundingClientRect().top'), '候选菜单遮住了正在输入的内容');
+  await ev.capture('mention-picker');
+  await ev.typeText('预算');
+  await until(() => ev('document.querySelector("#attachMenu .highlighted")?.textContent === "预算 说明.md"'), '@ 未检索到接单同事工作目录中的文件');
+  await ev.press('Tab');
+  await until(() => ev('!!document.querySelector("#input .ref-file")'), 'Tab 未插入文件引用');
+  await ev.typeText('＠资料查');
+  await until(() => ev('document.querySelector("#attachMenu .highlighted")?.textContent.includes("资料查询")'), '全角 @ 未列出 MCP');
+  await ev.press('Enter');
+  await until(() => ev('!!document.querySelector("#input .ref-mcp")'), 'MCP 引用未插入');
+  assert.equal((await snapshot()).messages.length, 0);
+  await until(() => ev('!document.getElementById("send").disabled'), '引用还未就绪');
+  await click('send');
+  await until(() => ev('document.querySelector("#decisions").innerText.includes("调用 MCP")'), '引用 MCP 未走工具权限')
+    .catch(async (error) => { throw Error(error.message + ' ' + await ev('JSON.stringify([document.querySelector("#notice").innerText,document.querySelector("#thread").innerText])')); });
+  await btn('#decisions button', '允许一次');
+  await until(() => ev('document.querySelector("#thread").innerText.includes("引用工具返回 note-41")'), '未收到所引用的 MCP 工具结果');
+  assert.ok((await stat(receipt)).size > 0);
   console.log(
     JSON.stringify({
       desktop: true,

@@ -11,7 +11,7 @@ export function messageParts(store) {
       store.db.exec('ALTER TABLE message_images ADD COLUMN ref TEXT');
     store.db.exec("UPDATE message_images SET ref='img:' || lower(hex(randomblob(16))) WHERE ref IS NULL; CREATE UNIQUE INDEX IF NOT EXISTS image_ref ON message_images(ref)");
   });
-  function prepare(parts, skills) {
+  function prepare(parts, skills, servers = {}, colleagues = []) {
     if (!Array.isArray(parts) || parts.length > 180) throw Error('消息引用过多');
     let total = 0;
     const images = [];
@@ -26,6 +26,15 @@ export function messageParts(store) {
       if (p.kind === 'skill') {
         if (!Object.hasOwn(skills, p.value)) throw Error('引用的技能已移除，请重新选择');
         return { kind: p.kind, value: p.value, label: p.value };
+      }
+      if (p.kind === 'mcp') {
+        if (!Object.hasOwn(servers, p.value)) throw Error('引用的 MCP 服务已移除，请重新选择');
+        return { kind: 'mcp', value: p.value, label: p.value };
+      }
+      if (p.kind === 'bot') {
+        const colleague = colleagues.find((b) => b.id === p.value);
+        if (!colleague) throw Error('引用的同事已不可用，请重新选择');
+        return { kind: 'bot', value: colleague.id, label: colleague.name };
       }
       if (
         p.kind !== 'image' ||
@@ -48,13 +57,18 @@ export function messageParts(store) {
           ? p
           : p.kind === 'skill'
             ? '\n[使用技能 ' + p.value + '，请用 read_skill 读取]\n'
+            : p.kind === 'mcp'
+              ? '\n[引用 MCP 服务 ' + p.value + '，可用 list_mcp_tools 查询工具，按任务需要调用]\n'
+            : p.kind === 'bot'
+              ? '@' + p.label
             : p.kind === 'image'
               ? '\n[图片 ' + p.label + ']\n'
               : '\n' + p.value + '\n'
       )
       .join('')
       .trim();
-    return { layout, text, images, address: layout.filter((p) => typeof p === 'string').join(' ') };
+    return { layout, text, images, mentions: layout.filter((p) => p.kind === 'bot').map((p) => p.value),
+      address: layout.filter((p) => typeof p === 'string').join(' ') };
   }
   return {
     prepare,
