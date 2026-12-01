@@ -6,6 +6,9 @@ import {join} from 'node:path';
 import {workbench} from '../core/workbench.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fixtureTools} from './fixture-tools.mjs';
+import fs from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
+import {DatabaseSync} from 'node:sqlite';
 
 const call=(turn,name,args={})=>turn.tools.find(t=>t.name===name).execute(args);
 async function until(check) {
@@ -19,6 +22,96 @@ async function fixture(t,runTurn,clock) {
   app.saveConnection({name:'fixture',model:'text',protocol:'openai',baseUrl:'http://localhost:19000',apiKey:'fixture-secret'});
   return {root,app};
 }
+
+test('按需查询新旧交付的有界大纲，名册不读文件，跨会话只概括交付内容',async t=>{
+  let pm,report,stage='write';
+  const {root,app}=await fixture(t,async turn=>{
+    if(stage==='write'){
+      await call(turn,'write_file',{path:report,content:'# 年度估算\n```md\n## 示例伪标题\n```\n## 已核实范围\n待复核事项'});
+      return '核心答复：两项已核实\n私聊答复正文';
+    }
+    if(stage==='roster') return call(turn,'list_bots');
+    return JSON.stringify({
+      work:JSON.parse(await call(turn,'get_bot_work',{botId:pm})).recent,
+      files:JSON.parse(await call(turn,'list_team_deliverables',{botId:pm})),
+    });
+  });
+  pm=app.saveBot({name:'产品经理',mode:'full-access'});
+  report=join(root,'report.md');
+  await app.run({chat:pm,text:'私聊任务目标\n私聊原始材料'});
+  const db=new DatabaseSync(join(root,'workbench.sqlite'));
+  t.after(()=>db.close());
+  const seq=db.prepare("INSERT INTO messages(chat,author,body,stamp) VALUES(?,?,?,?)").run(pm,pm,'历史私聊原文',Date.now()).lastInsertRowid;
+  const linkFile=db.prepare("INSERT INTO reply_links(seq,kind,ref) VALUES(?,'files',?)");
+  function legacy(name,content) {
+    const path=join(root,name);
+    if(content!==null) fs.writeFileSync(path,content);
+    linkFile.run(seq,path);
+  }
+  legacy('old.md','# 早期估算\n## fixture-secret\n'+ 'a'.repeat(16360)+'\n## 界外标题\n');
+  legacy('brief.txt','\n第一项\n第二项\n第三项');
+  legacy('invalid.md',Buffer.from([35,32,65,10,255]));
+  legacy('binary.txt',Buffer.from([65,0,66]));
+  legacy('long.md',Array.from({length:15},(_,i)=>'## '+String(i).padStart(2,'0')+'长'.repeat(30)).join('\n'));
+  legacy('missing.md',null);
+  linkFile.run(seq,join(root,'auth.json'));
+  const reads=[];
+  const read=fs.readSync;
+  const spy=t.mock.method(fs,'readSync',function(fd,buffer,offset,length,position){
+    reads.push({length,position});
+    return read.call(this,fd,buffer,offset,length,position);
+  });
+  syncBuiltinESMExports();
+  t.after(()=>{spy.mock.restore();syncBuiltinESMExports();});
+  stage='roster';
+  const roster=JSON.parse(await app.run({chat:'kbot',text:'查看名册'}));
+  assert.equal(reads.length,0);
+  assert.doesNotMatch(JSON.stringify(roster.find(b=>b.id===pm)),/outline|早期估算|私聊任务目标/);
+  stage='inspect';
+  const {work,files}=JSON.parse(await app.run({chat:'kbot',text:'最近做了什么'}));
+  assert.ok(reads.length>0 && reads.every(r=>r.position===0 && r.length<=16384));
+  assert.doesNotMatch(JSON.stringify({work,files}),/fixture-secret|界外标题|示例伪标题|私聊任务目标|私聊原|核心答复|missing\.md|auth\.json/);
+  const recent=work.find(r=>r.origin==='direct'),old=work.find(r=>r.origin==='legacy');
+  assert.equal(recent.topic,'年度估算');
+  assert.equal(recent.summary,'年度估算 · 已核实范围');
+  assert.equal(recent.deliverables[0].outline,recent.summary);
+  assert.equal(old.attribution,'早期记录');
+  const byName=Object.fromEntries(files.map(f=>[f.name,f]));
+  assert.equal(byName['old.md'].outline,'早期估算 · [已隐藏]');
+  assert.equal(byName['old.md'].topic,'早期估算');
+  assert.equal(byName['old.md'].summary,byName['old.md'].outline);
+  assert.equal(byName['old.md'].attribution,'早期记录');
+  assert.equal(byName['old.md'].botId,null);
+  assert.equal(old.deliverables.find(f=>f.name==='old.md').outline,byName['old.md'].outline);
+  assert.equal(byName['brief.txt'].outline,'第一项 · 第二项');
+  assert.equal(byName['invalid.md'].outline,'');
+  assert.equal(byName['binary.txt'].outline,'');
+  assert.ok(byName['long.md'].outline.length===240 && byName['long.md'].summary.length<=160);
+  const own=JSON.parse(await app.run({chat:pm,text:'回顾自己的交付'})).files.find(f=>f.name==='report.md');
+  assert.equal(own.topic,'私聊任务目标');
+  assert.equal(own.summary,'核心答复：两项已核实');
+});
+
+test('在群内查名册、工作和交付时隐藏私下委托的标题、答复、文件名与大纲',async t=>{
+  let pm,group;
+  const {root,app}=await fixture(t,async turn=>{
+    const roster=JSON.parse(await call(turn,'list_bots')).find(b=>b.id===pm);
+    const work=JSON.parse(await call(turn,'get_bot_work',{botId:pm}));
+    const files=JSON.parse(await call(turn,'list_team_deliverables',{botId:pm}));
+    return JSON.stringify({roster,work,files});
+  });
+  pm=app.saveBot({name:'审阅员',mode:'full-access'});
+  group=app.createGroup({title:'公开组',members:['kbot',pm]});
+  const db=new DatabaseSync(join(root,'workbench.sqlite'));
+  t.after(()=>db.close());
+  const path=join(root,'私下交付.md');
+  fs.writeFileSync(path,'# 私下大纲');
+  const insert=db.prepare("INSERT INTO bot_work(id,chat,bot,origin,requester,state,started,topic,summary,outputs) VALUES(?,?,?,'delegation',?,'已完成',1,'私下题目','私下答复',?)");
+  for(const chat of [pm,group]) insert.run(chat,chat,pm,'kbot',JSON.stringify([path]));
+  const reply=await app.run({chat:group,actor:'kbot',text:'近期工作'});
+  assert.ok(JSON.parse(reply).work.recent.some(r=>r.origin==='delegation'));
+  assert.doesNotMatch(reply,/私下(交付|大纲|题目|答复)/);
+});
 
 test('私聊交付由本人记住，主 Bot 可查名册并请教本人，群发言沿用本人工作索引',async t=>{
   let stage='write',pm,report;

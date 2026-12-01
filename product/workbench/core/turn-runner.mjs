@@ -416,7 +416,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
     });
     const prompt = [
       b.role,
-      '询问同事工作先查 list_bots 或 get_bot_work，需要结论可请本人用 read_my_work 核对。空记录只表示本次可见范围，已回复和实际交付要区分。快问用 delegate_to_bot，独立后台工作用 assign_task，长期职责用 schedule_task。查团队产物用 list_team_deliverables，回答内容前读取实际文件。',
+      '汇报同事近况用 get_bot_work，查交付用 list_team_deliverables。优先根据 topic、summary 和 outline 简报；目录只说明覆盖范围，不据此推断结论。用户未要求细读时不通读全文；追问细节时用 delegate_to_bot 请本人核实或检索相关章节。空记录仅代表当前可见范围。独立后台工作用 assign_task，长期职责用 schedule_task。',
       '联网调研时，在关键结论旁用 Markdown 链接标出实际依据的具体网页，优先一手来源。区分已读取的原文与仅见的检索摘要；未能核实的结论标为待核实，不要猜测或补造链接。',
       '当前模型：' + (connection(b)?.model || b.model || engine.name) + '；图片输入：' + (publicBot(b).capabilities.imageInput ? '支持' : '仅接收附件引用，图片理解需有视觉能力的同事协助') + '。',
       '你可以自己工作，也可以按需要用 list_bots 查询同事当前职责、模型、可用状态和能力，再决定是否委托。只有收到原图才可自行判断图中内容；只有引用时可通过 delegate_to_bot 的 imageRefs 交给合适的同事。按用户指定的分享范围办。没有合适同事时，可用 list_model_connections 查模型，再提议或创建合适的同事；无可用模型时请用户配置。',
