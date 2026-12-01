@@ -567,11 +567,17 @@ window.kbot.on((e) => {
     return;
   }
   if (e.chat !== selected) return;
+  const live = state?.live.find(l => l.chat === e.chat && l.bot === e.bot);
   if (e.type === 'tool_preamble') {
+    if (live) live.text = '';
     if ($('delta')) setStreamText($('delta').querySelector('.stream-text'), '');
     return;
   }
   if (e.type === 'activity') {
+    if (live) Object.assign(live, {
+      phase: e.phase, label: e.label, helper: e.helper, helperPhase: e.helperPhase,
+      helperLabel: e.helperLabel, started: e.started, steps: e.steps,
+    });
     const block = $('delta');
     if (!block || block.dataset.actor !== e.bot) { schedule(); return; }
     showLiveActivity(e);
@@ -582,6 +588,7 @@ window.kbot.on((e) => {
         });
   }
   if (e.type === 'text_delta') {
+    if (live) { live.text += e.text; live.phase = 'streaming'; }
     let el = $('delta');
     if (!el) {
       el = document.createElement('div');
@@ -1063,7 +1070,7 @@ function drawerFocus() {
 }
 narrow.addEventListener('change', drawerFocus);
 motion.addEventListener('change', () => {
-  if (state) render();
+  if (state) refresh().catch(e => notice(e.message));
 });
 function clearDrawer() {
   avatars = avatars.filter((a) => {

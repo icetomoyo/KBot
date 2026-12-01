@@ -1,3 +1,4 @@
+import { fixtureTools } from './fixture-tools.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, stat } from 'node:fs/promises';
@@ -25,7 +26,7 @@ test('只读零次策略推理，重开后只有原同事取回拒写的目标�
     file = join(root, 'draft.md');
   let judges = 0,
     phase = 0;
-  const engine = {
+  const engine = { nativeTools: fixtureTools,
     listProviders: () => [],
     async runTurn(t) {
       if (!t.tools.length) {
@@ -61,7 +62,7 @@ test('只读零次策略推理，重开后只有原同事取回拒写的目标�
 test('重开补查中断的只读轮次，保留会话新要求；可能有副作用的轮次停下', async () => {
   const root = await profile();
   let dispatched = 0;
-  const engine = {
+  const engine = { nativeTools: fixtureTools,
     listProviders: () => [],
     async runTurn(t) {
       dispatched++;
@@ -92,7 +93,7 @@ test('重开补查中断的只读轮次，保留会话新要求；可能有副�
 
 test('前置说明与最终回复分开显示并分别保留', async () => {
   const root = await profile();
-  const engine = {
+  const engine = { nativeTools: fixtureTools,
     listProviders: () => [],
     async runTurn(t) {
       t.onEvent({ type: 'text_delta', text: '我先核对。' });
@@ -133,7 +134,7 @@ test('同事求助、返回补件问题、下一条消息继续、写入权限�
     owner,
     step = 0;
   const events = [];
-  const engine = {
+  const engine = { nativeTools: fixtureTools,
     listProviders: () => [],
     async runTurn(t) {
       if (t.bot.id === helper) {
@@ -206,7 +207,7 @@ test('长期职责合并、静默、文件变化、建议去重、撤销与重�
   let now = 1000,
     visits = 0,
     suggest = false;
-  const engine = {
+  const engine = { nativeTools: fixtureTools,
     listProviders: () => [],
     async runTurn(t) {
       visits++;
@@ -272,7 +273,7 @@ test('auto 判断不确定时在同一工具入口询问，拒绝不改文件', 
   const root = await profile(),
     file = join(root, 'declined.txt');
   let verdict = 'ASK';
-  const engine = {
+  const engine = { nativeTools: fixtureTools,
     listProviders: () => [],
     async runTurn(t) {
       if (!t.tools.length) return verdict;
@@ -303,7 +304,7 @@ test('同档案组合技能、MCP、文件、命令、记忆与定时，并拦�
     receipt = join(root, 'mcp-called.txt');
   await writeFile(skill, '核对发件人的记录');
   const extras = extensions();
-  const engine = {
+  const engine = { nativeTools: fixtureTools,
     listProviders: () => [],
     async runTurn(t) {
       assert.match(await tool(t, 'read_skill', { name: '核对材料' }), /发件人/);
@@ -380,7 +381,7 @@ test('群按职责选择两位发言人，讨论不执行工具', async () => {
   const seen = [];
   let routes = 0,
     malformed = false;
-  const engine = {
+  const engine = { nativeTools: fixtureTools,
     listProviders: () => [],
     async runTurn(t) {
       if (t.bot.role.startsWith('为当前群')) {

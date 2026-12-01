@@ -317,7 +317,8 @@ export function softwareSettings({
           field('模型 ID', 'model', c.model) +
           '<label><input type="checkbox" name="imageInput" ' +
           (c.imageInput ? 'checked' : '') +
-          '>此模型支持图片输入</label>') +
+          '>此模型支持图片输入</label><label><input type="checkbox" name="reasoning" ' +
+          (c.reasoning ? 'checked' : '') + '>此端点支持推理强度（medium）</label>') +
       field('API Key' + (c.maskedKey ? '（已保存，留空沿用）' : ''), 'apiKey', '', 'password') +
       '<button type="button" id="revealKey" aria-pressed="false">显示输入的密钥</button><p role="status" id="probeResult"></p><div class="actions">' +
       (c.id ? '<button type="button" id="removeConnection">移除配置</button>' : '') +
@@ -349,6 +350,7 @@ export function softwareSettings({
       id: c.id,
       builtin: preset?.id,
       imageInput: form.elements.imageInput?.checked === true,
+      reasoning: form.elements.reasoning?.checked === true,
       provider: 'custom',
     });
     let edit = 0;

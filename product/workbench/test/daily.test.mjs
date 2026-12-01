@@ -1,3 +1,4 @@
+import { fixtureTools } from './fixture-tools.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
@@ -14,7 +15,7 @@ import { webLink } from '../desktop/web-link.mjs';
 
 async function fixture(t, runTurn, options = {}) {
   const root = await mkdtemp(join(tmpdir(), 'kbot-daily-'));
-  const app = workbench({ root, engine: { runTurn, listProviders: () => [] }, ...options });
+  const app = workbench({ root, engine: { nativeTools: fixtureTools, runTurn, listProviders: () => [] }, ...options });
   t.after(async () => {
     app.close();
     await rm(root, { recursive: true, force: true });

@@ -9,11 +9,12 @@ const root = resolve(
   process.env.KBOT_WORKBENCH_HOME ||
     join(process.env.LOCALAPPDATA || homedir(), 'KBot', 'workbench')
 );
+const enginePrivatePaths = engine.initializeHost(root);
 const extras = extensions();
 const send = (m) => {
   if (process.connected) process.send(m);
 };
-const app = workbench({ root, engine, extras, emit: (e) => send({ event: e }) });
+const app = workbench({ root, engine, extras, enginePrivatePaths, emit: (e) => send({ event: e }) });
 const allowed = new Set([
   'snapshot',
   'previewDelivery',

@@ -2,8 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createAgent, Runner } from '@kodax-ai/kodax/agent';
-import { commandFailureSummary } from '../../core/local-tools.mjs';
+import { managedTurn } from './managed.mjs';
 import {
   classifyStopReason,
   createCustomProvider,
@@ -73,7 +72,7 @@ function resolveProvider(connection, model) {
   }
 
   if (typeof connection.id !== 'string' || !connection.id) throw new Error('自定义模型连接缺少 ID');
-  const connectionHash = createHash('sha256').update(connection.id).digest('hex');
+  const connectionHash = createHash('sha256').update(JSON.stringify([connection.id, baseUrl, model, protocol, !!connection.reasoning, !!connection.imageInput])).digest('hex');
   return createCustomProvider({
     name: `kbot-workbench-${connectionHash}`,
     protocol,
@@ -81,7 +80,7 @@ function resolveProvider(connection, model) {
     model,
     // The SDK requires an environment fallback name even with request-local credentials.
     apiKeyEnv: 'KBOT_WORKBENCH_REQUEST_KEY',
-    reasoning: 'none',
+    reasoning: connection.reasoning ? { efforts: ['medium'], default: 'medium' } : 'none',
     imageInput: connection.imageInput === true,
     ...(protocol === 'openai' ? { maxOutputTokensField: 'max_tokens' } : {}),
   });
@@ -113,9 +112,11 @@ function toolFailure(error, name) {
   // Tool errors can contain paths, commands, remote responses and credentials.
   const code = error?.code;
   if (name === 'run_command' && Number.isSafeInteger(code) && code !== 0) {
-    return [`命令执行失败（退出码 ${code}）。请检查命令与参数。`, commandFailureSummary(error)].filter(Boolean).join('\n');
+    return [`命令执行失败（退出码 ${code}）。请检查命令与参数。`, error.safeSummary].filter(Boolean).join('\n');
   }
   switch (code) {
+    case 'E_COMMAND_UNAVAILABLE': return 'KodaX 沙箱无法隔离工作台私有数据，命令未启动。请选择专用文件或联网工具。';
+    case 'E_COMMAND_UNKNOWN': return '命令执行结果未知，请先核对结果。';
     case 'E_BOT_UNKNOWN': return '找不到指定同事。请用 list_bots 核对当前同事及 ID，或向用户确认人选。';
     case 'E_IMAGE_REF': return '图片引用无效、已清除或不属于本次会话中交给你的附件。请使用消息所附的原始引用。';
     case 'E_BOT_VISION': return '目标同事当前模型不支持图片输入。请用 list_bots 查找已配置且能接收图片的同事，或调整方案。';
@@ -169,88 +170,26 @@ export async function runTurn(turn) {
     return await runSdk({...turn,messages});
   } finally {await rm(dir,{recursive:true,force:true});}
 }
-async function runSdk({ bot, connection, messages, tools = [], signal, onEvent, singleRequest = false }) {
+async function runSdk(turn) {
+  const { bot, connection, messages, signal, singleRequest } = turn;
   signal?.throwIfAborted();
   const model = connection.model?.trim();
   const provider = resolveProvider(connection, model);
   const apiKey = connection.apiKey?.trim();
   if (!model || !apiKey) throw new Error('请在此供应商的卡片中配置有效的 API Key');
   const instructions = [`你是 ${bot.name}。`, bot.role].filter(Boolean).join('\n');
-  const definitions = (singleRequest ? [] : tools).map(({ name, description, inputSchema, execute }) => ({
-    name,
-    description,
-    input_schema: inputSchema,
-    async execute(args) {
-      signal?.throwIfAborted();
-      try {
-        const content = await execute(args);
-        signal?.throwIfAborted();
-        return { content };
-      } catch (error) {
-        signal?.throwIfAborted();
-        return { content: toolFailure(error, name), isError: true };
-      }
-    },
-  }));
-  const wireTools = definitions.map(({ name, description, input_schema }) => ({ name, description, input_schema }));
-  const agent = createAgent({ id: bot.id, name: bot.name, instructions, tools: definitions });
-  const result = await Runner.run(agent, messages, {
-    tracer: null,
-    abortSignal: signal,
-    async llm(transcript) {
-      signal?.throwIfAborted();
-      let streamedText = '';
-      let thinking = false;
-      const stream = await runWithProviderCredential(provider.name, apiKey, () => provider.stream(
-        [...transcript], wireTools, instructions, false, {
-          modelOverride: model,
-          ...(singleRequest ? { maxOutputTokensOverride: 128 } : {}),
-          singleAttempt: true,
-          env: {},
-          fetch: (input, init) => globalThis.fetch(input, { ...init, redirect: 'error' }),
-          onThinkingDelta(delta) {
-            if (!signal?.aborted && delta && !thinking) {
-              thinking = true;
-              onEvent?.({ type: 'thinking' });
-            }
-          },
-          onTextDelta(text) {
-            thinking = false;
-            if (!signal?.aborted && onEvent) {
-              streamedText += text;
-              onEvent({ type: 'text_delta', text });
-            }
-          },
-        }, signal,
-      )).catch((error) => {
-        signal?.throwIfAborted();
-        throw modelFailure(error);
-      });
-      signal?.throwIfAborted();
-
-      if (singleRequest && stream.toolBlocks.length) throw new Error('连接测试收到意外的工具调用');
-      const stop = classifyStopReason(stream.stopReason);
-      if (singleRequest && stop === 'truncated')
-        return { text: '服务已响应，连接探测达到输出上限', toolCalls: [], stopReason: 'end_turn' };
-      if (stop === 'truncated') throw new Error('模型回复达到输出上限');
-      if (stop === 'refused') throw new Error('模型拒绝回复');
-      if (stop !== 'end' && stop !== 'tool') throw new Error('模型回复未正常结束');
-      const text = stream.textBlocks.map((block) => block.text).join('');
-      if (!stream.toolBlocks.length && (stop === 'tool' || !text.trim())) {
-        throw new Error('模型未返回完整回复');
-      }
-      if (stream.toolBlocks.length) onEvent?.({ type: 'tool_preamble', text: streamedText });
-      return {
-        text,
-        toolCalls: stream.toolBlocks,
-        stopReason: stream.stopReason,
-        contentBlocks: stream.contentBlocks,
-        thinkingBlocks: stream.thinkingBlocks,
-        nativeHistory: stream.nativeHistory,
-      };
-    },
-  });
-  signal?.throwIfAborted();
-  if (typeof result.output !== 'string' || !result.output.trim()) throw new Error('模型未返回最终正文');
-  return result.output;
+  if (!singleRequest && !turn.lightweight)
+    return managedTurn(turn, provider, instructions, toolFailure, modelFailure);
+  const result = await runWithProviderCredential(provider.name, apiKey, () => provider.stream(
+    messages, [], instructions, undefined, {
+      modelOverride: model, maxOutputTokensOverride: singleRequest ? 128 : 512,
+      singleAttempt: true, env: {}, fetch: (url, init) => fetch(url, {...init, redirect:'error'}),
+    }, signal
+  )).catch(error => { signal?.throwIfAborted(); throw modelFailure(error); });
+  const stop = classifyStopReason(result.stopReason);
+  if (singleRequest && stop === 'truncated') return '服务已响应，连接探测达到输出上限';
+  if (result.toolBlocks.length) throw Error(singleRequest ? '连接测试收到意外的工具调用' : '模型返回意外的工具调用');
+  if (stop !== 'end') throw Error('模型未返回完整回复');
+  return result.textBlocks.map(b => b.text).join('');
 }
+export { nativeTools, initializeHost } from './managed.mjs';

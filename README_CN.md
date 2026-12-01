@@ -7,7 +7,7 @@
 **运行在本机 PC 上的个人数字同事工作台**
 
 [![Version](https://img.shields.io/badge/version-0.1.12-0084c7?style=flat-square)](product/workbench/package.json)
-[![KodaX SDK](https://img.shields.io/badge/KodaX%20SDK-0.7.97--rc.3-2d6a4f?style=flat-square)](product/workbench/package.json)
+[![KodaX SDK](https://img.shields.io/badge/KodaX%20SDK-0.7.97--rc.7-2d6a4f?style=flat-square)](product/workbench/package.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-475569?style=flat-square)](product/workbench/README.md)
 [![BotUI](https://img.shields.io/badge/avatars-BotUI-0ea5e9?style=flat-square)](https://github.com/icetomoyo/BotUI)
 [![License](https://img.shields.io/badge/license-KAI--FCL%201.1-b45309?style=flat-square)](LICENSE)
@@ -70,14 +70,14 @@
 
 ## 架构设计：统一助理层 + 可插拔执行底座
 
-KBot 将**“上层同事协作与工作连续性”**与**“下层 Agent 执行引擎”**彻底解耦。整个 `core/` 核心层**零导入** `@kodax-ai/kodax`，所有 SDK 细节封装在极薄的适配器 `engines/kodax/` 内。首版基于 KodaX SDK 进程内 Runner 稳定交付，并为后续接入 RSIH、Codex、Gemini CLI、Pi 等多种引擎留好接缝——未来同一团队的不同同事甚至可以分别绑定不同的执行底座。
+KBot 将**“上层同事协作与工作连续性”**与**“下层 Agent 执行引擎”**彻底解耦。整个 `core/` 核心层**零导入** `@kodax-ai/kodax`，所有 SDK 细节封装在极薄的适配器 `engines/kodax/` 内。首版基于 KodaX SDK 进程内托管 Agent 执行，并为后续接入 RSIH、Codex、Gemini CLI、Pi 等多种引擎留好接缝——未来同一团队的不同同事甚至可以分别绑定不同的执行底座。
 
 ```mermaid
 flowchart LR
   UI["Electron 桌面 · Space 布局与 BotUI"] --> Host["KBot 本机 Host<br/>Bot 身份 · 会话与群聊 · 平等委托 · 长期职责"]
   Clock["定时 · 文件监听 · 托盘唤醒"] --> Host
   Host --> Adapter["AgentEngine 适配层<br/>engines/kodax（首版） · 未来多引擎扩展"]
-  Adapter --> SDK["KodaX SDK Runner<br/>@kodax-ai/kodax"]
+  Adapter --> SDK["KodaX SDK Managed Agent<br/>@kodax-ai/kodax"]
   SDK --> Models["逐 Bot 多供应商模型<br/>独立 auth.json（按请求隔离）"]
   SDK --> Gate["统一工具策略闸门<br/>full-access · ask-on-write · auto[llm]"]
   Gate --> Tools["本机文件 · 命令 · MCP · 技能 · 同事协作工具"]

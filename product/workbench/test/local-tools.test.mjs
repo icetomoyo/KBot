@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { localTools } from '../core/local-tools.mjs';
+import { fixtureTools as localTools } from './fixture-tools.mjs';
 import { runTurn } from '../engines/kodax/index.mjs';
 
 async function setup(t, redact) {
@@ -221,7 +221,7 @@ test(
     assert.match(content, /退出码 23/);
     assert.match(content, /stderr：ERR Authorization: \[已隐藏\].*ANTHROPIC_API_KEY=\[已隐藏\]/);
     assert.match(content, /stdout：OUT \[已隐藏\]/);
-    assert.ok(content.length < 1300);
+    assert.ok(content.split('\nContent:\n').at(-1).split('\n\nMetadata:')[0].length < 1300);
     for (const value of [
       savedKey,
       bearer,

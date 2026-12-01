@@ -53,3 +53,7 @@ npm run release
 0.1.3 的 Windows 便携包在同一测试档案验证了这条路径。发布专员收到 v8 补件，生成 Markdown，图文专员从群里读取同一文件并回复 v8。验收使用 KodaX Runner 和本机回环模型。可查看[窄窗资料编辑](../../docs/assets/kbot-design/space-workbench/0.1.3/narrow-profile.png)、[实时协作](../../docs/assets/kbot-design/space-workbench/0.1.3/active-delegation.png)、[写入确认](../../docs/assets/kbot-design/space-workbench/0.1.3/write-confirmation.png)、[补件与交付](../../docs/assets/kbot-design/space-workbench/0.1.3/conversation.png)、[打开文件](../../docs/assets/kbot-design/space-workbench/0.1.3/opened-delivery.png)、[群内复核](../../docs/assets/kbot-design/space-workbench/0.1.3/group-review.png)及[实际交付文件](../../docs/assets/kbot-design/space-workbench/0.1.3/release.md)。
 
 新档案默认在 `%LOCALAPPDATA%\KBot\workbench`。需要独立验证时，在启动前将 `KBOT_WORKBENCH_HOME` 指向测试目录。
+
+## 托管 Agent 与联网调研
+
+工作台使用 KodaX SDK 0.7.97-rc.7。给已配置模型的同事发送普通私聊即可开始调研或处理文件。在「软件设置 → 模型服务」中，可为确实支持推理强度的自定义连接开启推理。内置供应商使用 SDK 模型配置。Windows 下通用 Shell 受 SDK 私有路径隔离能力限制。真机验证和可复跑的命令见[验收记录](../../docs/execution/workbench-managed-rc7.md)。

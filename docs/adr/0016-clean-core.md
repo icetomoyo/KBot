@@ -1,4 +1,4 @@
-# ADR 0016 · 精简内核与 KodaX Runner 单轨
+# ADR 0016 · 精简内核与 KodaX 托管 Agent 单轨
 
 2026-11-29 采纳，实施进度以 [开发计划](../DEVELOPMENT_PLAN.md) 为准。
 
@@ -6,4 +6,6 @@
 
 **决定。** KBot 工作台在 `product/workbench/` 以独立源码、独立 SQLite schema 和独立本机档案运行，保持 `core/` 与执行引擎适配器彻底隔离；支持多供应商模型配置、逐 Bot 工具权限模式，以及文件、命令、记忆、MCP、技能和长期职责在同一正常档案中共存。
 
-**底座。** 首版采用正式包 `@kodax-ai/kodax@0.7.97-rc.3`，只在 `engines/kodax/` 适配器内使用进程内 Runner；核心层和桌面层不直接导入 `@kodax-ai/kodax`。Bot 配置预留 `engine` 字段，便于后续按实际用户需求扩展其他 Agent 引擎适配器。
+**底座。** 首版采用正式包 `@kodax-ai/kodax@0.7.97-rc.7`，只在 `engines/kodax/` 适配器内使用进程内托管 Agent；核心层和桌面层不直接导入 `@kodax-ai/kodax`。Bot 配置预留 `engine` 字段，便于后续按实际用户需求扩展其他 Agent 引擎适配器。
+
+2026-12-01 更新。普通私聊、群成员、受托同事和长期职责调用同一进程内的 `runManagedTask`。SDK 维护单个同事的执行过程，KBot 保留同事身份、分工、授权和可见范围。连接探测、轻量路由和授权裁判可以发单轮请求。详细接口与 Windows 命令能力见 [DD](../DD.md#一轮-agent-执行)。

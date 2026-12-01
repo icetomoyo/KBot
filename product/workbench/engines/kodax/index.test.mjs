@@ -9,6 +9,10 @@ import { workbench } from '../../core/workbench.mjs';
 import { KodaXOpenAICompatProvider } from '@kodax-ai/kodax/llm';
 import { environmentCredential, listProviders, runTurn } from './index.mjs';
 
+function toolContent(text) {
+  return text.split('\nContent:\n').at(-1).split('\n\nMetadata:')[0];
+}
+
 const bot = { id: 'quality', name: '质量专员', role: '核对来源' };
 const history = [
   { role: 'user', content: '首条' },
@@ -162,12 +166,12 @@ for (const protocol of ['openai', 'anthropic']) {
     const conversation = first.messages.filter(({ role }) => role !== 'system');
     assert.deepEqual(conversation.map(({ role, content }) => ({
       role, content: typeof content === 'string' ? content : content.map(({ text }) => text).join(''),
-    })), history);
+    })).filter(m => !m.content.startsWith('=== Managed Run Context ===')), history);
     assert.deepEqual(first.tools.map((tool) => tool.input_schema ?? tool.function.parameters), [inputSchema, inputSchema]);
     const results = protocol === 'anthropic'
       ? second.messages.at(-1).content.map(({ tool_use_id, content }) => [tool_use_id, content])
       : second.messages.slice(-2).map(({ tool_call_id, content }) => [tool_call_id, content]);
-    assert.deepEqual(results, [['call_0', '来源 0'], ['call_1', '来源 1']]);
+    assert.deepEqual(results.map(([id, text]) => [id, toolContent(text)]), [['call_0', '来源 0'], ['call_1', '来源 1']]);
   });
 }
 
@@ -205,7 +209,7 @@ test('SDK built-in DeepSeek and Zhipu routes keep their models and request-local
   const root = await mkdtemp(join(tmpdir(), 'kbot-provider-route-'));
   const engine = { listProviders, runTurn };
   let app = workbench({root,engine});
-  t.after(async()=>{ app.close(); await rm(root,{recursive:true,force:true}); });
+  t.after(async()=>{ app.close(); await rm(root,{recursive:true,force:true,maxRetries:8}); });
   const services = Object.fromEntries(presets.map(({id}) =>
     [id,app.saveConnection({builtin:id,apiKey:'fixture-key-for-'+id})]));
   const specialist = app.saveBot({name:'审阅员',mode:'ask-on-write',connection:services.deepseek,model:expected.get('deepseek')});
@@ -236,7 +240,7 @@ test('environment credentials require explicit selection and the canonical SDK e
   const engine={listProviders:()=>[preset], environmentCredential: c=>environmentCredential(c,env),
     runTurn:async({connection})=>{if(!connection.apiKey)throw Error('无密钥');return '已使用 '+connection.apiKey;}};
   const app=workbench({root,engine});
-  t.after(async()=>{app.close();await rm(root,{recursive:true,force:true});});
+  t.after(async()=>{app.close();await rm(root,{recursive:true,force:true,maxRetries:8});});
   assert.equal(environmentCredential({...preset,provider:preset.id,baseUrl:'https://example.invalid'},env),'');
   const id=app.saveConnection({builtin:preset.id,useEnvironment:true});
   assert.equal(app.snapshot().connections[0].credentialSource,'env');
@@ -292,7 +296,7 @@ test('HTTP errors use SDK metadata for safe hints and never retry', { timeout: 1
   for (const [model, [, hint]] of cases) {
     await assert.rejects(runTurn({
       bot, connection: { id: 'custom', protocol: 'openai', baseUrl, model, apiKey },
-      messages: history, signal: AbortSignal.timeout(5000),
+      messages: history, singleRequest:true, signal: AbortSignal.timeout(5000),
     }), (error) => {
       assert.match(error.message, hint);
       const details = JSON.stringify(error, Object.getOwnPropertyNames(error));
@@ -308,7 +312,7 @@ test('HTTP errors use SDK metadata for safe hints and never retry', { timeout: 1
 
 test('custom provider names are stable per connection and tool failures are safe to replay', { timeout: 10000 }, async (t) => {
   const failures = [
-    { name: 'read', args: {}, hint: /找不到指定路径.*检查路径/ },
+    { name: 'read_fixture', args: {}, hint: /找不到指定路径.*检查路径/ },
     { name: 'delegate_to_bot', args: { botId: 'missing' }, hint: /找不到指定同事.*list_bots/ },
     { name: 'delegate_to_bot', args: { botId: 'cycle' }, hint: /同一委托链.*选链外同事/ },
     { name: 'run_command', args: { command: 'fixture-command' }, hint: /^命令执行失败（退出码 23）。请检查命令与参数。$/ },
@@ -322,7 +326,7 @@ test('custom provider names are stable per connection and tool failures are safe
   const apiKeys = new Map([['Bearer fixture-key-a', 'a'], ['Bearer fixture-key-b', 'b']]);
   const streams = KodaXOpenAICompatProvider.prototype.stream;
   t.mock.method(KodaXOpenAICompatProvider.prototype, 'stream', function (...args) {
-    const content = args[0].find(({ role }) => role === 'user').content;
+    const content = args[0].find(({ role, content }) => role === 'user' && ['a','b'].includes(content))?.content ?? '';
     const label = typeof content === 'string' ? content : content[0].text;
     const names = observedNames.get(label) ?? [];
     names.push(this.name);
@@ -347,7 +351,7 @@ test('custom provider names are stable per connection and tool failures are safe
         assert.equal(replies.length, failures.length);
         for (const [index, { hint }] of failures.entries()) {
           const reply = replies.find(({ tool_call_id }) => tool_call_id === `call_${index}`);
-          assert.match(reply?.content, hint);
+          assert.match(toolContent(reply.content), hint);
           assert.doesNotMatch(reply.content, /private-|fixture-key-a/);
         }
       }
@@ -362,7 +366,7 @@ test('custom provider names are stable per connection and tool failures are safe
     messages: [{ role: 'user', content: label }], signal: AbortSignal.timeout(5000),
     ...(label === 'a' ? {
       tools: [
-        { name: 'read', description: '读取', inputSchema: { type: 'object' }, execute: () => fail('ENOENT') },
+        { name: 'read_fixture', description: '读取', inputSchema: { type: 'object' }, execute: () => fail('ENOENT') },
         { name: 'delegate_to_bot', description: '委托', inputSchema: { type: 'object', properties: { botId: { type: 'string' } } },
           execute: ({ botId }) => fail(botId === 'missing' ? 'E_BOT_UNKNOWN' : 'E_DELEGATION_CYCLE') },
         { name: 'run_command', description: '运行命令', inputSchema: { type: 'object', properties: { command: { type: 'string' } } },

@@ -4,6 +4,7 @@ import { mkdirSync } from 'node:fs';
 import { openStore } from './store.mjs';
 import { authStore } from './auth-store.mjs';
 import { localTools, schema } from './local-tools.mjs';
+import { readablePathGuard } from './path-policy.mjs';
 import { duties } from './duties.mjs';
 import { chatManagement } from './chat-management.mjs';
 import { integrationSettings } from './integration-settings.mjs';
@@ -33,17 +34,19 @@ function mentionedMembers(text, roster) {
   }
   return [...ids];
 }
-export function workbench({ root, engine, emit = () => {}, extras, clock = Date.now }) {
+export function workbench({ root, engine, enginePrivatePaths = [], emit = () => {}, extras, clock = Date.now }) {
   const s = openStore(root),
     auth = authStore(root);
   const privatePaths = [
     'auth.json',
     'auth.json.tmp',
     'workbench.sqlite',
+    'workbench.sqlite-journal',
     'workbench.sqlite-wal',
     'workbench.sqlite-shm',
     'mcp-cache',
-  ].map((f) => join(root, f));
+    'engine-state',
+  ].map((f) => join(root, f)).concat(enginePrivatePaths);
   const pending = new Map(),
     active = new Map(),
     live = new Map();
@@ -94,6 +97,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     return {
       ...c,
       builtin: preset?.id || null,
+      reasoning: !preset && s.one('SELECT v FROM settings WHERE k=?', 'reasoning:' + c.id)?.v === c.model,
       models: [...new Set([c.model, ...(preset?.models || [])])],
       imageInput:
         !preset && s.one('SELECT v FROM settings WHERE k=?', 'vision:' + c.id)?.v === c.model,
@@ -117,6 +121,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     return withCredential({
       ...c,
       model: (b.connection && b.model) || c.model,
+      reasoning: s.one('SELECT v FROM settings WHERE k=?', 'reasoning:' + c.id)?.v === ((b.connection && b.model) || c.model),
       imageInput:
         s.one('SELECT v FROM settings WHERE k=?', 'vision:' + c.id)?.v ===
         ((b.connection && b.model) || c.model),
@@ -221,6 +226,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       name: v.name.trim(),
       provider: v.provider || 'custom',
       imageInput: !v.builtin && v.imageInput === true,
+      reasoning: !v.builtin && v.reasoning === true,
       protocol: v.protocol,
       baseUrl: url.href,
       model: v.model.trim(),
@@ -230,6 +236,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
   }
   function saveConnection(v) {
     const c = connectionDraft(v);
+    s.run('INSERT OR REPLACE INTO settings VALUES(?,?)', 'reasoning:' + c.id, c.reasoning ? c.model : '');
     s.run(
       'INSERT OR REPLACE INTO settings VALUES(?,?)',
       'vision:' + c.id,
@@ -390,6 +397,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     if (mode === 'auto[llm]') {
       try {
         const verdict = await engine.runTurn({
+          lightweight: true,
           bot: {
             ...b,
             role: '你评估这项具体工具动作。遵照用户目标和明确限制；可自动放行仅答 ALLOW，需用户确认答 ASK，明确禁止答 DENY。',
@@ -442,13 +450,11 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     mkdirSync(workspace, { recursive: true });
     const toolVersion = integrationVersion,
       settings = integrations.resolved();
-    const built = localTools({
-      workspace,
-      skills: settings.skills,
-      privatePaths,
-      signal: ctx.signal,
-      redact: protectedOutput.redact,
-    });
+    const toolContext = {
+      workspace, skills: settings.skills, privatePaths, signal:ctx.signal, redact:protectedOutput.redact,
+    };
+    const built = [...(engine.nativeTools?.(toolContext) || []),
+      ...localTools(toolContext).filter(t => t.name === 'read_skill')];
     built.push(
       mk('list_bots', 'internal', '查询同事当前职责、模型、就绪状态、权限和能力', {}, async () =>
         JSON.stringify(
@@ -651,11 +657,12 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
         owner
       );
     }
-    const tools = (ctx.discussion ? [] : built).map((t) => ({
-      ...t,
-      execute: async (args) => {
+    const tools = (ctx.discussion ? [] : built).map((entry) => {
+      const t = { ...entry, name: entry.kind || entry.name };
+      async function admit(args) {
         const hint =
           args.path ||
+          args.query || args.url || args.pattern ||
           args.command ||
           args.goal ||
           args.group ||
@@ -678,6 +685,8 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
           list_bots: '查看同事名册',
           schedule_task: '建立长期职责',
           call_mcp: '调用 MCP',
+          web_search: '联网搜索',
+          web_fetch: '读取网页',
         };
         const target =
           ['read_file', 'write_file', 'edit_file', 'list_files', 'search_files'].includes(t.name) &&
@@ -692,7 +701,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
           t.name === 'write_file'
             ? args.content
             : t.name === 'edit_file'
-              ? '原文：' + args.oldText + '\n替换为：' + args.newText
+              ? JSON.stringify(args.edits || {old: args.oldText ?? args.old_string, replacement: args.newText ?? args.new_string})
               : '';
         const safePreview = protectedOutput.redact(preview);
         const detail = {
@@ -733,7 +742,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
               label +
               (t.name === 'write_file' ? '，拟写内容：' + String(args.content).slice(0, 800) : '')
           );
-          return '用户或授权策略拒绝了此动作，未执行。';
+          return null;
         }
         ctx.signal.throwIfAborted();
         if (
@@ -746,40 +755,45 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
             s.run("UPDATE duties SET state='执行中' WHERE id=? AND state='巡查中'", ctx.duty);
           else s.run('UPDATE inflight SET action=? WHERE chat=?', label, ctx.chat);
         }
-        let result;
-        try {
-          step.status = '执行中';
-          activity(ctx, b, publicLabel);
-          result = proposal ? await t.execute(args, proposal) : await t.execute(args);
-        } catch (error) {
+        step.status = '执行中';
+        activity(ctx, b, publicLabel);
+        function failed(error) {
           step.status = '失败';
           activity(ctx, b, '正在等待模型响应', 'connecting');
           const detail = auth.redact(error.code ?? error.name ?? '失败');
           remember('失败 ' + label + ' · ' + detail);
           // Only the adapter exposes bounded diagnostics to a model.
-          throw error;
         }
-        step.status = '已完成';
-        activity(ctx, b, '正在等待模型响应', 'connecting');
-        if (t.name === 'write_file' || t.name === 'edit_file') {
-          s.run('INSERT OR IGNORE INTO files VALUES(?,?)', ctx.chat, result);
-          ctx.links.files.add(result);
-          changed();
+        function completed(result) {
+          step.status = '已完成';
+          activity(ctx, b, '正在等待模型响应', 'connecting');
+          if (t.name === 'write_file' || t.name === 'edit_file') {
+            const path = entry.native ? resolve(workspace, args.path) : result;
+            s.run('INSERT OR IGNORE INTO files VALUES(?,?)', ctx.chat, path);
+            ctx.links.files.add(path);
+            changed();
+          }
+          const summary =
+            t.name === 'delegate_to_bot'
+              ? '，同事 ' + args.botId + ' 回复：' + result
+              : t.name === 'read_file'
+                ? (entry.native ? '，读取摘录：' : '，从字符 ' + (args.offset ?? 0) + ' 起读取，摘录：') +
+                  (entry.native ? String(result) : JSON.parse(result).text).slice(0, 400)
+                : '';
+          remember('已执行 ' + label + summary);
+          ctx.signal.throwIfAborted();
+          return protectedOutput.redact(typeof result === 'string' ? result : JSON.stringify(result));
         }
-        const summary =
-          t.name === 'delegate_to_bot'
-            ? '，同事 ' + args.botId + ' 回复：' + result
-            : t.name === 'read_file'
-              ? '，从字符 ' +
-                (args.offset ?? 0) +
-                ' 起读取，摘录：' +
-                JSON.parse(result).text.slice(0, 400)
-              : '';
-        remember('已执行 ' + label + summary);
-        ctx.signal.throwIfAborted();
-        return protectedOutput.redact(typeof result === 'string' ? result : JSON.stringify(result));
-      },
-    }));
+        return { completed, failed, perform: async () => {
+          try { return completed(await t.execute(args, proposal)); }
+          catch (error) { failed(error); throw error; }
+        } };
+      }
+      return { ...entry, admit, execute: async args => {
+        const admitted = await admit(args);
+        return admitted ? admitted.perform() : '用户或授权策略拒绝了此动作，未执行。';
+      } };
+    });
     const prompt = [
       b.role,
       '当前模型：' + connection(b).model + '；图片输入：' + (engine.supportsImages?.(connection(b)) ? '支持' : '仅接收附件引用，图片理解需有视觉能力的同事协助') + '。',
@@ -812,6 +826,8 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
       event({ type: 'text_delta', chat: ctx.chat, bot: b.id, text });
     });
     const answer = await engine.runTurn({
+      workspace, engineHome: join(root, 'engine-state', b.id),
+      assertPath: readablePathGuard(workspace, privatePaths),
       bot: { ...b, role: prompt },
       connection: connection(b),
       messages: notes.length
@@ -917,6 +933,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
           let raw;
           try {
             raw = await engine.runTurn({
+              lightweight: true,
               bot: {
                 ...b,
                 role: '为当前群选择适合发言的成员。只输出 JSON {"members":["成员ID"],"discussion":true}。普通讨论或先别开工用 true，明确委托做事用 false。通知可无人回应。根据任务和实时职责、就绪状态及能力选择，需直接看图时优先选择有图片输入能力的同事，其他人可参与文字讨论。',

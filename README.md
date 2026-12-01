@@ -7,7 +7,7 @@
 **Your Local Desktop Workbench of Named Digital Colleagues**
 
 [![Version](https://img.shields.io/badge/version-0.1.12-0084c7?style=flat-square)](product/workbench/package.json)
-[![KodaX SDK](https://img.shields.io/badge/KodaX%20SDK-0.7.97--rc.3-2d6a4f?style=flat-square)](product/workbench/package.json)
+[![KodaX SDK](https://img.shields.io/badge/KodaX%20SDK-0.7.97--rc.7-2d6a4f?style=flat-square)](product/workbench/package.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-475569?style=flat-square)](product/workbench/README.md)
 [![BotUI](https://img.shields.io/badge/avatars-BotUI-0ea5e9?style=flat-square)](https://github.com/icetomoyo/BotUI)
 [![License](https://img.shields.io/badge/license-KAI--FCL%201.1-b45309?style=flat-square)](LICENSE)
@@ -77,7 +77,7 @@ flowchart LR
   UI["Electron Desktop · Space UI & BotUI"] --> Host["KBot Local Host<br/>Bots · Chats · Peer Delegation · Duties · Policy Gate"]
   Clock["Timers · File Watch · Tray Wake"] --> Host
   Host --> Adapter["AgentEngine Adapter<br/>engines/kodax (first-class) · future engines"]
-  Adapter --> SDK["KodaX SDK Runner<br/>@kodax-ai/kodax"]
+  Adapter --> SDK["KodaX SDK Managed Agent<br/>@kodax-ai/kodax"]
   SDK --> Models["Per-Bot Multi-Provider Models<br/>auth.json (request-scoped)"]
   SDK --> Gate["Unified Tool Policy Gate<br/>full-access · ask-on-write · auto[llm]"]
   Gate --> Tools["Local Files · Shell · MCP · Skills · Team Tools"]

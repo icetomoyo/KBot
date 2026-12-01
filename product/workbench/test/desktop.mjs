@@ -64,6 +64,9 @@ const server = createServer(async (req, res) => {
         },
       ],
     });
+  // Run-scoped capability results include an SDK retrieval envelope on the wire.
+  if (latest.role === 'tool' && latest.content.startsWith('Retrieval result for '))
+    latest.content = latest.content.split('\nContent:\n').at(-1).split('\n\nMetadata:')[0];
   let out;
   if (latest.content === '请整理这次排版验收的结果。') {
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -75,7 +78,7 @@ const server = createServer(async (req, res) => {
     chunk('> 本次在桌面窗口核对。\n\n- [x] 检查表格和任务列表\n\n<details><summary>查看依据</summary><p>流式正文和完成后的消息使用同一套排版。</p></details>\n\n[Markdown 规范](https://spec.commonmark.org/)');
     chunk('', 'stop'); res.end('data: [DONE]\n\n'); return;
   }
-  if (latest.content === '请生成 **HTML 阅读样例**。') out = tool('write_file', {
+  if (latest.content === '请生成 **HTML 阅读样例**。') out = tool('write', {
     path: join(root, 'reading.html'),
     content: '<!doctype html><html><body><h1>交付摘要</h1><details open><summary>核对依据</summary><p>原始记录</p></details><pre>reading.html</pre></body></html>',
   });
@@ -93,8 +96,8 @@ const server = createServer(async (req, res) => {
       out = tool('call_mcp', { server: '资料查询', tool: 'lookup_note', args: {} });
     else if (lastTool === 'call_mcp' && latest.content.includes('note-41')) {
       const message = history.find((m) => m.role === 'user' && String(m.content).includes('引用验收'));
-      out = tool('read_file', { path: message.content.split('\n').find((line) => line.endsWith('预算 说明.md')) });
-    } else out = { content: lastTool === 'read_file' && latest.content.includes('本机检索样例')
+      out = tool('read', { path: message.content.split('\n').find((line) => line.endsWith('预算 说明.md')) });
+    } else out = { content: lastTool === 'read' && latest.content.includes('本机检索样例')
       ? '引用工具返回 note-41，已读取选中的文件。' : '未取得引用材料' };
   }
   else if (latest.role === 'user' && String(latest.content).startsWith('请创建同事：')) {
@@ -124,9 +127,9 @@ const server = createServer(async (req, res) => {
   ) {
     if (latest.role !== 'tool') {
       dutyChecks++;
-      out = tool('read_file', { path: notes });
+      out = tool('read', { path: notes });
     } else if (
-      history.at(-2)?.tool_calls?.[0]?.function?.name === 'read_file' &&
+      history.at(-2)?.tool_calls?.[0]?.function?.name === 'read' &&
       String(latest.content).includes('缺负责人')
     ) {
       out = tool('suggest', { topic: 'missing-owner', body: '记录缺负责人，需要补查负责人吗？' });
@@ -151,7 +154,7 @@ const server = createServer(async (req, res) => {
       out = tool('read_skill', { name: '会议速记' });
     } else if (history.at(-2)?.tool_calls?.[0]?.function?.name === 'read_skill') {
       if (String(latest.content).includes('交付日')) skillReads++;
-      out = tool('read_file', {
+      out = tool('read', {
         path: prompt
           .split('\n')
           .find((line) => line.trim().endsWith('release.md'))
@@ -172,14 +175,14 @@ const server = createServer(async (req, res) => {
     );
     if (delegated) {
       const version = String(delegated.content).match(/明细 (v\d+)/)?.[1];
-      if (!version && latest.role !== 'tool') out = tool('read_file', { path: notes });
+      if (!version && latest.role !== 'tool') out = tool('read', { path: notes });
       else {
         await firstConsult;
         out = { content: version ? '明细显示 ' + version + '。' : '需要补充发布版本。' };
       }
-    } else if (latest.role !== 'tool') out = tool('read_file', { path: notes });
-    else if (history.at(-2)?.tool_calls?.[0]?.function?.name === 'read_file')
-      out = tool('write_file', { path: minutes, content: '# 行动项\n图文专员 · 周五' });
+    } else if (latest.role !== 'tool') out = tool('read', { path: notes });
+    else if (history.at(-2)?.tool_calls?.[0]?.function?.name === 'read')
+      out = tool('write', { path: minutes, content: '# 行动项\n图文专员 · 周五' });
     else
       out = {
         content: String(latest.content).includes('拒绝') ? '已保留原文件。' : '已交付行动项。',
@@ -199,7 +202,7 @@ const server = createServer(async (req, res) => {
     else if (history.at(-2)?.tool_calls?.[0]?.function?.name === 'delegate_to_bot')
       out = String(latest.content).includes('需要补充')
         ? { content: '需要补充发布版本。' }
-        : tool('write_file', { path: release, content: '# 发布说明\n' + latest.content });
+        : tool('write', { path: release, content: '# 发布说明\n' + latest.content });
     else
       out = {
         content: '# 发布说明已交付。\n已根据补件确认版本为 ' + version + '。\n\n    release.md',
@@ -210,7 +213,7 @@ const server = createServer(async (req, res) => {
     res.write(
       'data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + '\n\n'
     );
-  if (body.model === 'writer' && firstWriter && body.tools?.length && out.tool_calls?.[0]?.function.name === 'read_file') {
+  if (body.model === 'writer' && firstWriter && body.tools?.length && out.tool_calls?.[0]?.function.name === 'read') {
     firstWriter = false;
     await waitFrame.promise;
     chunk({ reasoning_content: 'fixture-private-thinking' }, null);
@@ -221,9 +224,12 @@ const server = createServer(async (req, res) => {
   chunk({}, out.tool_calls ? 'tool_calls' : 'stop');
   res.end('data: [DONE]\n\n');
 });
-server.listen(0, '127.0.0.1');
-await once(server, 'listening');
-const baseUrl = 'http://127.0.0.1:' + server.address().port + '/v1';
+let baseUrl;
+if (process.env.KBOT_MANAGED_LIVE !== '1') {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  baseUrl = 'http://127.0.0.1:' + server.address().port + '/v1';
+}
 const delay = (n) => new Promise((r) => setTimeout(r, n));
 async function until(fn, desc) {
   let last;
@@ -374,8 +380,7 @@ async function close() {
   }
   logs = '';
 }
-try {
-  let ev = await open();
+async function verifyOffline(ev) {
   const click = (id) => ev('document.getElementById(' + JSON.stringify(id) + ').click()');
   const btn = async (selector, word) => {
     await until(
@@ -697,7 +702,11 @@ try {
       () => ev('!!document.querySelector("#head [data-avatar-state=listening]")'),
       '接单 Bot 头像未进入倾听同事状态'
     );
-    await until(() => ev('document.querySelector("#delta .reply-steps")?.innerText.includes("图文专员 · 读取文件 · notes.txt · 已完成")'), '缺少协作者实际读取的记录');
+    await until(() => ev('document.querySelector("#delta .reply-steps")?.innerText.includes("图文专员 · 读取文件 · notes.txt · 已完成")'), '缺少协作者实际读取的记录').catch(async error=>{
+      const state=await ev('window.kbot.call("snapshot",'+JSON.stringify(ids.publisher)+')');
+      console.error('协作活动',JSON.stringify({steps:state.live[0]?.steps,shown:await ev("document.querySelector('#delta .reply-steps')?.innerText")}));
+      throw error;
+    });
     const helperIdentity = () => ev(`(() => {
       const header = document.querySelector('#delta small [data-bot]');
       const helper = document.querySelector('#activity [data-bot]');
@@ -1258,11 +1267,18 @@ try {
       pauseStoppedReads: true,
     })
   );
+}
+try {
+  const ev = await open();
+  if (process.env.KBOT_MANAGED_LIVE === '1') {
+    const { verifyManagedDesktop } = await import('./managed-live.mjs');
+    await verifyManagedDesktop(ev,root);
+  } else await verifyOffline(ev);
 } catch (e) {
   console.error(logs);
   throw e;
 } finally {
   await close();
   server.closeAllConnections();
-  server.close();
+  if (server.listening) server.close();
 }

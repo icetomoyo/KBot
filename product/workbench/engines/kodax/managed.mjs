@@ -1,0 +1,232 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { commandTool } from './command.mjs';
+import { KODAX_TOOLS, resolveWorkMode, runManagedTask, setAgentConfigHome, resolveToolOutputDir } from '@kodax-ai/kodax/coding';
+import { getModelCapabilities, registerModelProvider, runWithProviderCredential } from '@kodax-ai/kodax/llm';
+
+// One Host serves one profile. This boot-time setting is shared by that profile's Bots.
+export function initializeHost(root) {
+  setAgentConfigHome(join(root, 'engine-state'));
+  return [resolveToolOutputDir()];
+}
+
+const native = {
+  read: ['read_file', 'read'],
+  write: ['write_file', 'write'],
+  edit: ['edit_file', 'write'],
+  glob: ['list_files', 'read'],
+  grep: ['search_files', 'read'],
+  web_search: ['web_search', 'read'],
+  web_fetch: ['web_fetch', 'read'],
+};
+export function nativeTools(toolContext) {
+  return KODAX_TOOLS.filter((t) => Object.hasOwn(native, t.name))
+    .map((t) => ({
+      name: t.name,
+      kind: native[t.name][0],
+      effect: native[t.name][1],
+      native: true,
+    }))
+    .concat(commandTool(toolContext));
+}
+const excluded = [
+  'spawn_agent',
+  'list_dispatchable_agents',
+  'run_workflow',
+  'send_message',
+  'followup_task',
+  'wait_agent',
+  'list_agents',
+  'interrupt_agent',
+  'agent_output',
+];
+const registrations = new Map();
+function attachProvider(provider) {
+  if (!provider.name.startsWith('kbot-workbench-')) return () => {};
+  let entry = registrations.get(provider.name);
+  if (!entry) {
+    entry = { users: 0, detach: registerModelProvider(provider.name, () => provider) };
+    registrations.set(provider.name, entry);
+  }
+  entry.users++;
+  return () => {
+    if (--entry.users === 0) {
+      entry.detach();
+      registrations.delete(provider.name);
+    }
+  };
+}
+
+export async function managedTurn(turn, provider, instructions, toolFailure, modelFailure) {
+  const { bot, connection, messages, onEvent } = turn;
+  // A capped reply is incomplete. Stop before the SDK's optional paid continuation.
+  const limit = new AbortController();
+  const signal = turn.signal ? AbortSignal.any([turn.signal, limit.signal]) : limit.signal;
+  const tools = new Map((turn.tools || []).map((t) => [t.name, t]));
+  const scoped = [...tools.values()]
+    .filter((t) => !t.native)
+    .map((t) => ({
+      name: t.name,
+      description: t.description,
+      inputSchema: t.inputSchema,
+      capabilityId: t.name,
+      sideEffect:
+        { read: 'readonly', internal: 'readonly', write: 'mutates-state', external: 'mutates-network' }[
+          t.effect
+        ] || 'mutates-state',
+      planModeAllowed: t.effect === 'read' || t.effect === 'internal',
+    }));
+  const leases = new Map(),
+    operations = new Map();
+  const key = (name, args) => JSON.stringify([name, args]);
+  const extensionRuntime = {
+    listRunTools: (id) => (id === 'mcp' ? scoped : []),
+    async executeCapability(id, name, args) {
+      signal?.throwIfAborted();
+      const admitted = leases.get(key(name, args))?.shift();
+      if (id !== 'mcp' || !admitted) return { kind: 'tool', isError: true, content: '本轮工具未获授权' };
+      try {
+        return { kind: 'tool', content: await admitted.perform() };
+      } catch (e) {
+        signal?.throwIfAborted();
+        return { kind: 'tool', isError: true, content: toolFailure(e, name) };
+      }
+    },
+  };
+  const scratch = turn.workspace ? null : await mkdtemp(join(tmpdir(), 'kbot-managed-'));
+  const cwd = turn.workspace || scratch;
+  const writeRoots = new Set();
+  const last = messages.at(-1)?.content;
+  const prompt =
+    typeof last === 'string'
+      ? last
+      : (last || [])
+          .filter((b) => b.type === 'text')
+          .map((b) => b.text)
+          .join('\n');
+  const artifacts = Array.isArray(last)
+    ? last
+        .filter((b) => b.type === 'image')
+        .map((b) => ({ kind: 'image', path: b.path, mediaType: b.mediaType, source: 'user-inline' }))
+    : [];
+  const profile =
+    provider.name === connection.provider
+      ? getModelCapabilities(connection.provider, connection.model)?.reasoningProfile
+      : undefined;
+  const detach = attachProvider(provider);
+  let segment = '',
+    thinking = false,
+    sawTool = false;
+  const options = {
+    provider: provider.name,
+    model: connection.model,
+    effort: profile?.defaultEffort || (connection.reasoning ? 'medium' : undefined),
+    workMode: 'agent',
+    abortSignal: signal,
+    session: { initialMessages: messages.slice(0, -1) },
+    context: {
+      workModePolicy: 'intersect',
+      agentProfile: { id: bot.id, name: bot.name, instructions },
+      prompt: { kodaxGuidance: 'omit' },
+      hostMemory: 'off',
+      executionCwd: cwd,
+      gitRoot: null,
+      projectRulesRoot: cwd,
+      configHome: turn.engineHome || scratch,
+      managedTaskWorkspaceDir: scratch || join(turn.engineHome || cwd, crypto.randomUUID()),
+      workspaceSandboxRoots: {
+        list: () => [...writeRoots],
+        async register() {
+          throw Error('工具不能自行添加写入范围');
+        },
+        async unregister(root) {
+          writeRoots.delete(root);
+        },
+      },
+      inputArtifacts: artifacts,
+      excludeTools: excluded,
+      toolVisibilityPolicy: (t) => tools.has(t.name),
+      assertReadablePath: turn.assertPath,
+    },
+    extensionRuntime,
+    events: {
+      onRetry(reason) {
+        if (/output budget reached|max_tokens|output token limit/i.test(reason))
+          limit.abort(Error('模型达到输出上限，回复未完成'));
+      },
+      onThinkingDelta(delta) {
+        if (delta && !thinking) {
+          thinking = true;
+          onEvent?.({ type: 'thinking' });
+        }
+      },
+      onTextDelta(text) {
+        if (!text) return;
+        thinking = false;
+        sawTool = false;
+        segment += text;
+        onEvent?.({ type: 'text_delta', text });
+      },
+      async beforeToolExecute(name, args, meta) {
+        signal?.throwIfAborted();
+        const t = tools.get(name);
+        if (!t) return false;
+        if (!sawTool) {
+          onEvent?.({ type: 'tool_preamble', text: segment });
+          segment = '';
+          sawTool = true;
+        }
+        // SDK capacity recovery issues opaque, in-memory text capabilities. Its read tool
+        // validates these itself and applies assertReadablePath to every filesystem fallback.
+        const pagedRead = name === 'read' && /^kodax-transient:\/\/text\/[a-f0-9]{64}$/.test(args.path);
+        if (t.native && !pagedRead && name !== 'web_fetch' && name !== 'web_search') {
+          try {
+            turn.assertPath?.(args.path || '.');
+          } catch {
+            return '工作台路径未获允许';
+          }
+        }
+        const admission = t.admit ? await t.admit(args) : { perform: () => t.execute(args) };
+        if (!admission) return '用户或授权策略拒绝了此动作，未执行。';
+        if (t.native) {
+          if (name === 'write' || name === 'edit') {
+            const target = turn.assertPath?.(args.path) || resolve(cwd, args.path);
+            writeRoots.add(dirname(target));
+          }
+          operations.set(meta?.executionId || meta?.toolId, admission);
+        } else {
+          const k = key(name, args);
+          if (!leases.has(k)) leases.set(k, []);
+          leases.get(k).push(admission);
+        }
+        return true;
+      },
+      onToolResult(result, meta) {
+        const id = operations.has(meta?.executionId) ? meta.executionId : result.id;
+        const receipt = operations.get(id);
+        if (!receipt) return;
+        operations.delete(id);
+        if (result.toolResult?.is_error || /^\[(?:Tool )?Error\]/i.test(result.content))
+          receipt.failed(Error('工具未完成'));
+        else receipt.completed(result.content);
+      },
+    },
+  };
+  try {
+    if (resolveWorkMode(options) !== 'agent') throw Error('KodaX 未进入托管 Agent 模式');
+    const result = await runWithProviderCredential(provider.name, connection.apiKey, () =>
+      runManagedTask(options, prompt)
+    );
+    signal?.throwIfAborted();
+    if (!result.success || result.interrupted || result.limitReached || !result.lastText?.trim())
+      throw Error('托管 Agent 未形成完整交付');
+    return result.lastText;
+  } catch (e) {
+    signal?.throwIfAborted();
+    throw modelFailure(e);
+  } finally {
+    detach();
+    if (scratch) await rm(scratch, { recursive: true, force: true, maxRetries: 4 });
+  }
+}
