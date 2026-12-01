@@ -44,7 +44,7 @@ const allowed = new Set([
   'restoreBot',
   'updateGroup',
   'deleteGroup',
-  'clearChat',
+  'clearChat','setChatPinned',
   'deleteDuty',
   'runDuty',
 ]);

@@ -456,8 +456,12 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
       ),pending,false),
       archived: s.all('SELECT id,name FROM bots WHERE id IN (SELECT id FROM archived_bots)'),
       chats: s
-        .all('SELECT * FROM chats WHERE id NOT IN (SELECT id FROM archived_bots)')
-        .map((c) => ({ ...c, members: JSON.parse(c.members) })),
+        .all(`SELECT c.*, p.chat IS NOT NULL AS pinned, m.stamp AS lastMessageAt FROM chats c
+          LEFT JOIN pinned_chats p ON p.chat=c.id
+          LEFT JOIN messages m ON m.seq=(SELECT seq FROM messages WHERE chat=c.id ORDER BY stamp DESC,seq DESC LIMIT 1)
+          WHERE c.id NOT IN (SELECT id FROM archived_bots)
+          ORDER BY m.stamp DESC,m.seq DESC,c.rowid DESC`)
+        .map((c) => ({ ...c, pinned: Boolean(c.pinned), members: JSON.parse(c.members) })),
       messages: s.all('SELECT * FROM messages WHERE chat=? ORDER BY seq', id),
       messageParts: parts.list(id),
       delegations: s.all(

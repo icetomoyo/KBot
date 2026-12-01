@@ -464,7 +464,7 @@ async function verifyOffline(ev) {
     await ev('document.querySelector("#primaryBot").innerText.includes("常驻主 Bot")'),
     true
   );
-  assert.equal(await ev('document.querySelector("#people").childElementCount'), 0);
+  assert.equal(await ev('document.querySelector("#recentList").childElementCount'), 0);
   await click('collapse');
   assert.equal(await ev('document.querySelector("#expand").getClientRects().length'), 1);
   await click('expand');
@@ -703,15 +703,15 @@ async function verifyOffline(ev) {
   await idle();
   await send('把独立汇总派到图文专员后台');
   await btn('#decisions button','允许一次');
-  await until(()=>ev('document.querySelector("#thread").innerText.includes("已接到后台派单") && document.querySelector("#people").innerText.includes("图文专员 · 等你确认")'),'原私聊或侧栏缺少后台任务状态');
+  await until(()=>ev('document.querySelector("#thread").innerText.includes("已接到后台派单") && document.querySelector("#recentList").innerText.includes("图文专员 · 等你确认")'),'原私聊或侧栏缺少后台任务状态');
   await send('预算 $500');
   await until(()=>ev('document.querySelector("#thread .message:last-child")?.innerText.includes("已收到预算金额")'),'后台任务阻塞了主 Bot');
-  await btn('#people button','图文专员');
+  await btn('#recentList .chat','图文专员');
   await btn('#decisions button','允许一次');
   await click('primaryBot');
   await until(()=>ev('document.querySelector("#speaker").dataset.chat==="kbot" && [...document.querySelectorAll("#thread .system .file")].some(b=>b.textContent.includes("background-note.md"))'),'后台交付未返回来源私聊');
   assert.equal(await readFile(join(root,'background-note.md'),'utf8'),'本次后台核对为 17 台');
-  await btn('#people button','图文专员');
+  await btn('#recentList .chat','图文专员');
   await until(()=>ev('document.querySelector("#head").innerText.includes("图文专员")'),'专员私聊未打开');
   if (process.platform === 'win32') {
     const workspace = join(root, 'bots', ids.writer, 'workspace');
@@ -813,7 +813,7 @@ async function verifyOffline(ev) {
     assert.deepEqual(await helperIdentity(), [ids.publisher, ids.writer, ids.writer]);
     await click('primaryBot');
     await until(() => ev('!document.querySelector("#delta")'), '其他会话显示了私聊委托进展');
-    await btn('#people button', '发布专员');
+    await btn('#recentList .chat', '发布专员');
     await until(() => ev('document.querySelector("#delta .reply-steps")?.innerText.includes("notes.txt")'), '返回原会话未恢复工具进展');
     assert.deepEqual(await helperIdentity(), [ids.publisher, ids.writer, ids.writer]);
     await ev.capture('active-delegation');
@@ -928,8 +928,15 @@ async function verifyOffline(ev) {
       ),
     '截图未就绪'
   );
-  await btn('#people button', '发布专员');
-  await btn('#groups button', '协作群');
+  await btn('#recentList .chat', '发布专员');
+  await btn('#recentList .chat', '协作群');
+  await until(()=>ev('document.querySelector("#head .context")?.textContent==="群聊"'),'未切换到群聊');
+  const groupId=await ev('document.querySelector("#speaker").dataset.chat');
+  await click('pin-'+groupId);
+  await until(()=>ev('!document.querySelector("#pinnedSection").hidden && document.querySelector("#pinnedChats .chat").textContent.includes("协作群")'),'群聊未进入置顶');
+  await ev.capture('sidebar-pinned','#sidebar');
+  await click('pin-'+groupId);
+  await until(()=>ev('document.querySelector("#pinnedSection").hidden && document.querySelector("#recentList .chat.current")?.textContent.includes("协作群")'),'取消置顶未恢复最近会话');
   await until(
     () => ev('document.querySelectorAll("#input .ref-chip").length===4'),
     '切换会话后混合草稿丢失'
@@ -963,7 +970,7 @@ async function verifyOffline(ev) {
     () => ev('[...document.querySelectorAll("#thread .message[data-seq] .message-body")].some(m=>m.innerText.includes("文件正文中的版本是 v8"))'),
     '原群没有收到具名复核'
   );
-  const groupId = (await snapshot()).chats.find((c) => c.title === '协作群').id;
+  assert.equal(groupId,(await snapshot()).chats.find((c) => c.title === '协作群').id);
   const groupState = await ev('window.kbot.call("snapshot",' + JSON.stringify(groupId) + ')');
   assert.equal(groupState.messages.at(-1).author, ids.writer);
   assert.deepEqual(requests.slice(groupStart), ['writer', 'writer', 'writer']);
@@ -1011,7 +1018,7 @@ async function verifyOffline(ev) {
   assert.ok(await ev('!document.querySelector("#thread").innerText.includes("此前发言 1") && document.querySelector("#thread").innerText.includes("历史调研报告")'));
   await ev('document.querySelector('+JSON.stringify(historical+' summary')+').click()');
   await until(()=>ev('document.querySelectorAll('+JSON.stringify(historical+' details[open] .legacy-note strong')+').length===5'),'旧私聊的五段原文未能展开');
-  await btn('#groups button', '协作群');
+  await btn('#recentList .chat', '协作群');
   await until(
     () => ev('document.querySelectorAll("#thread .message.mine .ref-chip").length===4'),
     '重开后消息引用缺失'
@@ -1030,7 +1037,7 @@ async function verifyOffline(ev) {
     '重开后的图片与粘贴截图不符'
   );
   await click('closeImage');
-  await btn('#people button', '发布专员');
+  await btn('#recentList .chat', '发布专员');
   await until(
     () => ev('document.querySelector("#thread").innerText.includes("release.md")'),
     '重开未恢复'
@@ -1089,7 +1096,7 @@ async function verifyOffline(ev) {
   await close();
   await writeFile(notes, '缺负责人。');
   ev = await open();
-  await btn('#people button', '发布专员');
+  await btn('#recentList .chat', '发布专员');
   await until(
     () => ev('document.querySelector("#decisions").innerText.includes("需要补查负责人")'),
     '重开没有补查变更'
@@ -1131,7 +1138,7 @@ async function verifyOffline(ev) {
     'navigator.clipboard.writeText=async value=>{window.copiedCode=value};document.querySelector("#thread .copy-code").click()'
   );
   assert.equal(await ev('window.copiedCode.trim()'), 'release.md');
-  await btn('#groups button', '协作群');
+  await btn('#recentList .chat', '协作群');
   await until(
     () => ev('document.querySelector("#head").innerText.includes("协作群")'),
     '群聊未打开'
@@ -1165,7 +1172,7 @@ async function verifyOffline(ev) {
   assert.equal((await snapshot()).chats.find((c) => c.title === '编辑部').members.length, 2);
   await btn('#panel button', '删除群聊');
   await save({});
-  await btn('#people button', '发布专员');
+  await btn('#recentList .chat', '发布专员');
   await click('profile');
   await btn('#panel button', '清空当前对话');
   await save({});
@@ -1179,7 +1186,7 @@ async function verifyOffline(ev) {
   await click('restore');
   await btn('#panel button', '恢复 发布专员');
   await until(
-    () => ev('document.querySelector("#people").innerText.includes("发布专员")'),
+    () => ev('document.querySelector("#recentList").innerText.includes("发布专员")'),
     '恢复同事未生效'
   );
   await click('primaryBot');
@@ -1224,7 +1231,7 @@ async function verifyOffline(ev) {
     const proposer = (await snapshot()).bots.find((b) => b.id === requester);
     await invoke('saveBot', { ...proposer, mode: 'ask-on-write' });
     if (requester === 'kbot') await click('primaryBot');
-    else await btn('#people button', proposer.name);
+    else await btn('#recentList .chat', proposer.name);
     await until(() => ev('document.querySelector("#head").innerText.includes(' + JSON.stringify(proposer.name) + ') && !document.querySelector("#send").disabled'), '提议人的私聊未就绪');
     await ev('document.getElementById("input").focus()');
     await ev.typeText('请创建同事：' + name);
@@ -1313,7 +1320,7 @@ async function verifyOffline(ev) {
     await ev('document.querySelector(' + JSON.stringify(selector) + ').select()');
     await ev.typeText(query);
   };
-  await until(() => ev('document.querySelector("#groups").textContent.includes("发布协作群")'), '新群未进入工作台');
+  await until(() => ev('document.querySelector("#recentList").textContent.includes("发布协作群")'), '新群未进入工作台');
   await ev.findChat();
   await typeQuery('#directory input', 'htsy');
   assert.equal(await ev('document.querySelectorAll("#directoryRows [role=option]").length'), 2);
@@ -1445,6 +1452,32 @@ async function verifyOffline(ev) {
   await ev("const f=document.querySelector('#form').elements;f.kind.value='schedule';f.kind.dispatchEvent(new Event('change',{bubbles:true}));");
   await save({goal:'工作日检查',frequency:'weekdays',time:'09:00'});
   await until(()=>ev("document.querySelector('#panel').textContent.includes('工作日 09:00')"),'日历职责未显示');
+  // Compare real groups in the same sidebar and confirm every surface keeps member order.
+  const portraitMembers=(await snapshot()).bots.slice(0,4).map(b=>b.id);
+  assert.equal(portraitMembers.length,4);
+  const portraitGroups=[];
+  for(const [index,title] of ['选题搭档','产品讨论群','发布协作组'].entries()){
+    const members=portraitMembers.slice(0,index+2);
+    const id=await ev('window.kbot.call("createGroup",'+JSON.stringify({title,members})+')');
+    await ev('window.kbot.call("setChatPinned",'+JSON.stringify({id,pinned:true})+')');
+    portraitGroups.push(id);
+    const selector='#pinnedChats #chat-'+id+' .group-icon';
+    await until(()=>ev('document.querySelectorAll('+JSON.stringify(selector+' kbot-avatar')+').length==='+members.length),'侧栏合影人数不符');
+    assert.deepEqual(await ev('[...document.querySelectorAll('+JSON.stringify(selector+' kbot-avatar')+')].map(x=>x.dataset.bot)'),members);
+  }
+  await click('chat-'+portraitGroups[1]);
+  await until(()=>ev('document.querySelector("#head .title").textContent==="产品讨论群"'),'合影群未打开');
+  await ev('document.querySelector(".side-scroll").scrollTop=0');
+  await ev.capture('group-portraits-sidebar','#sidebar');
+  await click('profile');
+  await click('findChat');
+  await ev.typeText('产品讨论群');
+  for(const selector of ['#head','#panel .identity','#directoryRows']){
+    const faces=JSON.stringify(selector+' .group-icon kbot-avatar');
+    await until(()=>ev('document.querySelectorAll('+faces+').length===3'),'群资料、标题或搜索缺少成员头像');
+    assert.deepEqual(await ev('[...document.querySelectorAll('+faces+')].map(x=>x.dataset.bot)'),portraitMembers.slice(0,3));
+  }
+  await ev.escape();
   await click('settings');
   const desktop = child;
   await click('quitApp');

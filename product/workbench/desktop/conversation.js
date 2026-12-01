@@ -127,7 +127,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
           }))));
         } else body.append(renderMarkdown(m.body));
       }
-      if (byId(id)) el.querySelector('small').prepend(avatar(id, 30, 'idle', true));
+      if (byId(id)) el.querySelector('small').prepend(avatar(id, 38, 'idle', true));
       const stamp = new Date(m.stamp),
         time = document.createElement('time');
       time.dateTime = stamp.toISOString();
@@ -496,7 +496,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
   function streamContents(el, id, text, phase) {
     el.dataset.actor = id;
     const name = document.createElement('small');
-    if (id) name.append(avatar(id, 32, avatarState(phase, state.live.find((l) => l.bot === id)?.label)));
+    if (id) name.append(avatar(id, 40, avatarState(phase, state.live.find((l) => l.bot === id)?.label)));
     name.append(byId(id)?.name || '群聊');
     const body = document.createElement('div');
     body.className = 'stream-text message-body';

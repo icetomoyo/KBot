@@ -2,7 +2,7 @@ import { softwareSettings } from './software-settings.js';
 import { composer } from './composer.js';
 import { renderQueue } from './message-queue.js';
 import { findTeam, resultLabel } from './team-search.mjs';
-import { $, esc, call, state, selected, setSnapshot, selectChat, recentChats, drafts, narrow, notice, action, byId, current, avatar, chart, botFace, disposeFaces, option, field, select, botEngine, botConnection, controls } from "./view-elements.js";
+import { $, esc, call, state, selected, setSnapshot, selectChat, recentChats, drafts, narrow, notice, action, byId, current, avatar, chart, botFace, disposeFaces, option, field, select, botEngine, botConnection, controls, getTheme, setTheme } from "./view-elements.js";
 
 import {teamForms} from './team-forms.js';
 import {profilePanel} from './profile-panel.js';
@@ -41,29 +41,31 @@ function render() {
   if (!c) return;
   disposeFaces(false);
   const primary = $('primaryBot');
-  primary.replaceChildren(avatar('kbot', 126));
+  primary.replaceChildren(avatar('kbot', 136));
+  const mainMeta = document.createElement('span');
+  mainMeta.className = 'primary-meta';
   const mainName = document.createElement('strong');
   mainName.textContent = byId('kbot').name;
   const desc = document.createElement('small');
-  desc.textContent = ['常驻主 Bot',byId('kbot').currentActivity].filter(Boolean).join(' · ');
-  primary.append(mainName, desc);
+  desc.textContent = byId('kbot').currentActivity
+    ? '常驻主 Bot · ' + byId('kbot').currentActivity
+    : '常驻主 Bot';
+  mainMeta.append(mainName, desc);
+  primary.append(mainMeta);
   primary.classList.toggle('current', selected === 'kbot');
   $('restore').hidden = !state.archived.length;
   $('profile').textContent = c.kind === 'group' ? '群聊资料与设置' : 'Bot 资料与设置';
-  for (const id of ['people', 'groups', 'head']) $(id).replaceChildren();
-  const sidebar = new Set();
-  for (const [kind, all] of [['direct', 'allPeople'], ['group', 'allGroups']]) {
-    const chats = state.chats.filter((g) => g.kind === kind && g.id !== 'kbot');
-    $(all).textContent = '全部 ' + (kind === 'direct' ? chats.length + 1 : chats.length);
-    const ranks = new Map(recentChats.map((id,i) => [id,i]));
-    chats.sort((a,b) => (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity));
-    for (const g of chats.slice(0, 5)) sidebar.add(g);
-    for (const g of chats) if (g.id === selected || byId(g.id)?.busy || state.waitingChats.includes(g.id) || state.busyChats.includes(g.id)) sidebar.add(g);
-  }
-  for (const g of sidebar) {
+  const sidebarFocus = document.activeElement?.closest('.chat-row button')?.id;
+  for (const id of ['pinnedChats', 'recentList', 'head']) $(id).replaceChildren();
+  for (const g of state.chats) {
+    if (g.id === 'kbot') continue;
+    const row = document.createElement('div');
+    row.className = 'chat-row';
     const btn = document.createElement('button');
+    btn.id = 'chat-' + g.id;
+    btn.setAttribute('aria-current', String(g.id === selected));
     btn.className = 'chat' + (g.id === selected ? ' current' : '');
-    btn.append(chart(g, 30));
+    btn.append(chart(g, 54));
     const label = document.createElement('span');
     const colleague=g.kind==='direct' && byId(g.id);
     const waiting=state.waitingChats.includes(g.id) || colleague?.waitingForApproval;
@@ -76,9 +78,24 @@ function render() {
     if ((state.busyChats.includes(g.id) || colleague?.busy) && !waiting)
       btn.classList.add('chat-busy');
     btn.onclick = () => switchChat(g.id);
-    $(g.kind === 'group' ? 'groups' : 'people').append(btn);
+    const pin = document.createElement('button');
+    pin.id = 'pin-' + g.id;
+    pin.className = 'pin-chat icon-btn-sm';
+    pin.title = (g.pinned ? '取消置顶' : '置顶') + '「' + g.title + '」';
+    pin.setAttribute('aria-label', pin.title);
+    pin.setAttribute('aria-pressed', String(g.pinned));
+    pin.innerHTML = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 3 6 6-3 1-4 4-1 4-7-7 4-1 4-4zM9 15l-6 6"/></svg>';
+    pin.onclick = action(async () => {
+      await call('setChatPinned', {id:g.id, pinned:!g.pinned});
+      await refresh();
+    });
+    row.append(btn,pin);
+    $(g.pinned ? 'pinnedChats' : 'recentList').append(row);
   }
-  $('head').append(chart(c, 36));
+  $('pinnedSection').hidden = !$('pinnedChats').childElementCount;
+  $('recentHeading').hidden = $('pinnedSection').hidden || !$('recentList').childElementCount;
+  if (sidebarFocus) $(sidebarFocus)?.focus({preventScroll:true});
+  $('head').append(chart(c, 42));
   const heading = document.createElement('div');
   heading.innerHTML =
     '<div class="title">' +
@@ -202,7 +219,8 @@ function updateSendActions() {
   const hasInput = !!$('input').textContent.trim() || !!$('input').querySelector('[contenteditable="false"]');
   const send = $('send'), stop = $('stop');
   send.hidden = !!live?.stopping || (queued && !hasInput);
-  send.textContent = queued ? '排队发送' : '↑';
+  if (queued) send.textContent = '排队发送';
+  else if (!send.querySelector('svg')) send.innerHTML = '<svg class="ico ico-send" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>';
   send.dataset.queued = String(queued);
   send.title = queued ? '将这条消息加入本对话的待发送队列' : '发送';
   send.setAttribute('aria-label',queued ? '排队发送' : '发送');
@@ -329,6 +347,11 @@ const settings = softwareSettings({
   },
 });
 $('primaryBot').onclick = () => switchChat('kbot');
+const themeSelect = $('themeSelect');
+if (themeSelect) {
+  themeSelect.value = getTheme();
+  themeSelect.onchange = () => setTheme(themeSelect.value);
+}
 $('settings').onclick = $('services').onclick = () => settings.open();
 $('add').onclick = () => botEditor();
 $('addGroup').onclick = () => groupEditor();

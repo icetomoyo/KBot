@@ -1,5 +1,5 @@
 import { directory, findTeam, resultLabel } from './team-search.mjs';
-import { $, esc, call, state, selected, recentChats, current, byId, action, notice, botFace, botConnection, botEngine, field, option, select, area, modeLabels } from "./view-elements.js";
+import { $, esc, call, state, selected, recentChats, current, byId, action, notice, botFace, chart, botConnection, botEngine, field, option, select, area, modeLabels } from "./view-elements.js";
 export function teamForms({refresh,switchChat,hideComposer}) {
   let returnFromDialog;
   function closeModal() {
@@ -107,12 +107,7 @@ export function teamForms({refresh,switchChat,hideComposer}) {
       ...g, name:g.title, role:g.members.length + ' 位成员 · ' + g.members.slice(0,3).map((id) => byId(id)?.name).filter(Boolean).join('、')
     }))],
     recent: () => recentChats,
-    icon: (o) => {
-      if (o.kind !== 'group') return botFace(o.id,32);
-      const pair = document.createElement('span'); pair.className = 'group-icon';
-      for (const id of o.members.slice(0,2)) pair.append(botFace(id,22));
-      return pair;
-    },
+    icon: (o) => o.kind === 'group' ? chart(o,36) : botFace(o.id,32),
     openChat: (id) => {
       if (!state.chats.some((c) => c.id === id)) { notice('这段对话已不可用'); return; }
       switchChat(id); $('input').focus();
@@ -120,8 +115,6 @@ export function teamForms({refresh,switchChat,hideComposer}) {
   });
   function openDirectory(kind) { hideComposer(); showDirectory(kind); }
   $('findChat').onclick = () => openDirectory();
-  $('allPeople').onclick = () => openDirectory('direct');
-  $('allGroups').onclick = () => openDirectory('group');
 
   function groupEditor(group, query = '', resume) {
     const chosen = new Set(group?.members || []);

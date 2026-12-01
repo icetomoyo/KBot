@@ -37,6 +37,13 @@ export function chatManagement(s, active, changed, reset, beforeClear) {
   }
   return {
     updateGroup,
+    setChatPinned({id,pinned}) {
+      if (id==='kbot' || !chat(id) || typeof pinned!=='boolean' || s.one('SELECT 1 FROM archived_bots WHERE id=?',id))
+        throw Error('请选择有效的同事私聊或群聊');
+      if (pinned) s.run('INSERT OR IGNORE INTO pinned_chats(chat) VALUES(?)',id);
+      else s.run('DELETE FROM pinned_chats WHERE chat=?',id);
+      changed();
+    },
     clearChat(id) {
       if (!chat(id)) throw Error('找不到对话');
       idle(id);

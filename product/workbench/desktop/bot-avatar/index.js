@@ -22,6 +22,8 @@ export const avatarCatalog=Object.freeze({forms,
   // What a Bot ID can be born with; the four neutrals are only used when named.
   birthColors:frozen(colors.slice(0,12))});
 let defaultForm='solid';
+let defaultScheme='light';
+const schemes=Object.freeze(['light','dark']);
 const mounted=new Set();
 let appearances=new Map();
 
@@ -37,6 +39,11 @@ export function setBotAppearances(bots){
 export function setDefaultAvatarForm(form){
   if(!forms.includes(form))throw new TypeError('Unknown avatar form: '+form);
   defaultForm=form;for(const refresh of [...mounted])refresh();
+}
+export function setDefaultAvatarScheme(scheme){
+  if(!schemes.includes(scheme))throw new TypeError('Unknown avatar scheme: '+scheme);
+  if(defaultScheme===scheme)return;
+  defaultScheme=scheme;for(const refresh of [...mounted])refresh(undefined,undefined,true);
 }
 // A Bot keeps its BotUI colour and eyes in both forms. Unknown names fall back to the Bot's own.
 export function avatarIdentity({identity,form,shape,color,eyes}){
@@ -73,7 +80,8 @@ function register(){
     #input;#config;#bot;#media;#destroyed=false;
     #gaze=null;#look=null;#expression=null;#timer;
     // Only an avatar that names no form follows the default.
-    #refresh=(before,after)=>{
+    #refresh=(before,after,reattach)=>{
+      if(reattach){this.#attach();return;}
       if(before){
         const a=before.get(this.#input.identity),b=after.get(this.#input.identity);
         if(a?.shape===b?.shape&&a?.color===b?.color)return;
@@ -92,7 +100,7 @@ function register(){
       this.#detach();
       const c=this.#config;
       const create=c.form==='matrix'?createMatrixAvatar:createAvatar;
-      this.#bot=create({identity:c.identity,state:this.#expression??c.state,scheme:'light',...themeOptions(c)});
+      this.#bot=create({identity:c.identity,state:this.#expression??c.state,scheme:defaultScheme,...themeOptions(c)});
       if(this.#look)this.#bot.look(this.#look);
       if(this.#gaze)this.#bot.gaze(this.#gaze);
       this.replaceChildren(this.#bot.el);

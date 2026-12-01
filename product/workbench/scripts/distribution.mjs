@@ -71,7 +71,7 @@ await build({
     extraResources: ['LICENSE', 'NOTICE']
       .filter((name) => name === 'LICENSE' || existsSync(join(project, '../..', name)))
       .map((name) => ({ from: '../../' + name, to: 'licenses/KBot/' + name })),
-    win: { artifactName: 'KBot-${version}-windows-${arch}.${ext}' },
+    win: { icon: 'desktop/icons/kbot.ico', artifactName: 'KBot-${version}-windows-${arch}.${ext}' },
     nsis: {
       differentialPackage: false,
       oneClick: false,

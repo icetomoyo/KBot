@@ -19,6 +19,8 @@ import { extname, join } from 'node:path';
 import { describePath, clipboardPaths } from './file-references.mjs';
 import { webLink } from './web-link.mjs';
 const src = (p) => fileURLToPath(new URL(p, import.meta.url));
+const appIcon = src(process.platform === 'win32' ? './icons/kbot.ico' : './icons/kbot.png');
+if (process.platform === 'win32') app.setAppUserModelId('ai.kodax.kbot.workbench');
 if (process.env.KBOT_WORKBENCH_HOME)
   app.setPath('userData', join(process.env.KBOT_WORKBENCH_HOME, 'desktop'));
 const single = app.requestSingleInstanceLock();
@@ -169,6 +171,7 @@ async function start() {
   });
   function createWindow() {
     win = new BrowserWindow({
+      icon: appIcon,
       width: 1220,
       height: 810,
       minWidth: 650,
@@ -195,16 +198,7 @@ async function start() {
     win.webContents.on('will-navigate', (e) => e.preventDefault());
     return win.loadFile(src('./index.html'));
   }
-  const size = 32,
-    bitmap = Buffer.alloc(size * size * 4);
-  for (let y = 2; y < 30; y++)
-    for (let x = 2; x < 30; x++) {
-      if ((x < 6 || x > 25) && (y < 6 || y > 25)) continue;
-      const i = (y * size + x) * 4,
-        eye = y > 11 && y < 18 && ((x > 8 && x < 12) || (x > 19 && x < 23));
-      bitmap.set(eye ? [250, 245, 233, 255] : [88, 101, 42, 255], i);
-    }
-  tray = new Tray(nativeImage.createFromBitmap(bitmap, { width: size, height: size }));
+  tray = new Tray(process.platform === 'win32' ? appIcon : nativeImage.createFromPath(appIcon).resize({width: 32}));
   updateTray();
   if (process.platform === 'win32') {
     // Electron's automatic tray menu can silently drop a click when Windows denies foreground activation.

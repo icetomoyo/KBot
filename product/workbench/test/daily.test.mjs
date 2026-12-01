@@ -31,6 +31,31 @@ async function fixture(t, runTurn, options = {}) {
   return { app, root, connect };
 }
 
+test('侧栏混排私聊和群聊，按最后消息排序，置顶随档案保留',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'kbot-sidebar-'));
+  const open=()=>workbench({root,engine:{listProviders:()=>[],runTurn:async()=>'收到'}});
+  let app=open();
+  t.after(async()=>{app.close();await rm(root,{recursive:true,force:true});});
+  const colleague=app.saveBot({name:'同事',mode:'ask-on-write'});
+  const group=app.createGroup({title:'工作群',members:[colleague,'kbot']});
+  const empty=app.saveBot({name:'未聊天',mode:'ask-on-write'});
+  const rows=()=>app.snapshot().chats.filter(c=>c.id!=='kbot');
+  app.saveConnection({name:'本地测试',model:'stub',protocol:'openai',baseUrl:'http://localhost',apiKey:'test'});
+  await app.run({chat:group,actor:colleague,text:'第一条'});
+  await app.run({chat:colleague,text:'第二条'});
+  app.snapshot(group);
+  assert.deepEqual(rows().map(c=>c.id),[colleague,group,empty]);
+  for(const id of [group,colleague]) app.setChatPinned({id,pinned:true});
+  app.close();app=open();
+  assert.deepEqual(rows().filter(c=>c.pinned).map(c=>c.id),[colleague,group]);
+  app.setChatPinned({id:colleague,pinned:false});
+  await app.clearChat(colleague);
+  assert.equal(rows()[0].id,group);
+  assert.equal(rows().find(c=>c.id===colleague).lastMessageAt,null);
+  await app.deleteGroup(group);
+  assert.equal(rows().some(c=>c.pinned),false);
+});
+
 test('消息排版保留 Markdown、静态 HTML 与公开网页链接，原文不能创建交互控件', () => {
   const { window } = new JSDOM();
   const renderMarkdown = createRichRenderer(window);

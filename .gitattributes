@@ -3,6 +3,7 @@ product/workbench/** text eol=lf
 product/workbench/desktop/bot-avatar/botui/** -text whitespace=cr-at-eol,-blank-at-eol
 docs/execution/evidence/** -text whitespace=cr-at-eol
 *.png -text
+*.ico -text
 *.jpg -text
 *.jpeg -text
 *.webp -text
