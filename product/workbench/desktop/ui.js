@@ -987,6 +987,9 @@ function groupEditor(group, query = '', resume) {
   paint();
   if (resume) { input.focus(); returnFromDialog = resume; }
 }
+function calendarLabel(rule) {
+  return ({daily:'每日',weekdays:'工作日',weekly:'每周'+('日一二三四五六'[rule.weekday] || '')})[rule.frequency]+' '+rule.time;
+}
 function dutyEditor() {
   const c = current();
   modal(
@@ -997,7 +1000,7 @@ function dutyEditor() {
         'bot',
         c.members.map((id) => option(id, byId(id).name, inspecting)).join('')
       ) +
-      select('触发方式', 'kind', option('timer', '定时执行') + option('watch', '文件变化时')) +
+      select('触发方式', 'kind', option('timer', '定时执行') + option('schedule','日历定时') + option('watch', '文件或目录变化时')) +
       '<div id="timerFields"><div class="pair">' +
       field('每隔', 'interval', 1, 'number') +
       select(
@@ -1010,11 +1013,14 @@ function dutyEditor() {
       ) +
       '</div>' +
       field('首次执行（可选）', 'firstAt', '', 'datetime-local') +
+      '</div><div id="calendarFields">' +
+      select('重复','frequency',option('daily','每日')+option('weekdays','工作日')+option('weekly','每周')) +
+      select('星期','weekday',Array.from('日一二三四五六',(day,i)=>option(String(i),'星期'+day)).join('')) +
+      field('本机时间','time','09:00','time') + '</div>' +
       select('错过时', 'missed', option('merge', '合并补查一次') + option('skip', '跳过')) +
-      '</div>' +
       '<div id="watchFields">' +
-      field('观察文件', 'path') +
-      '<button type="button" id="pick-duty">选择文件</button></div>' +
+      field('观察文件或目录（目录内最多 4 层、2048 项）', 'path') +
+      '<button type="button" id="pick-duty">选择文件</button><button type="button" id="pick-duty-folder">选择目录</button></div>' +
       '<p id="dutySummary" role="status"></p>',
     (v) =>
       call('createDuty', {
@@ -1023,14 +1029,17 @@ function dutyEditor() {
         seconds: v.kind === 'timer' ? Number(v.interval) * Number(v.unit) : 3600,
         path: v.kind === 'watch' ? v.path : '',
         firstAt: v.kind === 'timer' ? v.firstAt : '',
-        missed: v.kind === 'timer' ? v.missed : 'merge',
+        missed:v.missed, weekday:Number(v.weekday),
       })
   );
   const f = $('form').elements;
   function summarize() {
     const timer = f.kind.value === 'timer';
     $('timerFields').hidden = !timer;
-    $('watchFields').hidden = timer;
+    const calendar = f.kind.value === 'schedule';
+    $('watchFields').hidden = f.kind.value !== 'watch';
+    $('calendarFields').hidden = !calendar;
+    f.weekday.closest('label').hidden=f.frequency.value!=='weekly';
     $('dutySummary').textContent =
       byId(f.bot.value).name +
       ' 将' +
@@ -1041,11 +1050,15 @@ function dutyEditor() {
           f.unit.selectedOptions[0].textContent +
           ' 执行一次，错过时' +
           f.missed.selectedOptions[0].textContent
-        : '在 ' + (f.path.value || '所选文件') + ' 发生变化时检查') +
+        : calendar ? f.frequency.selectedOptions[0].textContent + (f.frequency.value==='weekly'?f.weekday.selectedOptions[0].textContent:'') + ' ' + f.time.value + ' 执行' : '在 ' + (f.path.value || '所选文件或目录') + ' 发生变化时检查') +
       '。';
   }
   $('fields').oninput = summarize;
   $('fields').onchange = summarize;
+  $('pick-duty-folder').onclick = action(async () => {
+    const [path] = await call('pickFolder');
+    if(path) { f.path.value=path; summarize(); }
+  });
   $('pick-duty').onclick = action(async () => {
     const path = await call('pickFile');
     if (path) {
@@ -1162,6 +1175,7 @@ function drawPanel() {
   p.append(tabs);
   for (const [mode, label] of [
     ['profile', b ? '资料与模型' : '群聊与成员'],
+    ...(b ? [['memories','记忆']] : []),
     ['jobs', '长期职责'],
   ]) {
     const tab = controls(tabs).button(label, () => panel(mode, inspecting));
@@ -1276,11 +1290,31 @@ function drawPanel() {
         )
       );
   }
+  if (panelMode === 'memories' && b) {
+    const entries=document.createElement('section');p.append(entries);
+    const editMemory=(item={})=>{
+      modal(item.topic?'编辑记忆':'添加记忆',field('主题','topic',item.topic)+area('内容','content',item.content),
+        v=>call('saveMemory',{bot:b.id,...v}));
+      if(item.topic) $('form').elements.topic.readOnly=true;
+    };
+    button('添加记忆',()=>editMemory());
+    action(async()=>{
+      const items=await call('listMemories',b.id);
+      if(!entries.isConnected) return;
+      const row=controls(entries);
+      if(!items.length) row.line('还没有记忆条目');
+      for(const item of items){
+        row.line(item.topic);row.line(item.content);
+        row.button('编辑 '+item.topic,()=>editMemory(item));
+        row.button('删除 '+item.topic,()=>confirmAction('删除记忆',item.topic,()=>call('deleteMemory',{bot:b.id,topic:item.topic})));
+      }
+    })();
+  }
   if (panelMode === 'jobs') {
     for (const d of state.duties.filter((d) => !inspecting || d.bot === inspecting)) {
       line(d.goal + ' · ' + d.state);
       line(
-        byId(d.bot)?.name + ' · ' + (d.kind === 'timer' ? new Date(d.due).toLocaleString() : d.path)
+        byId(d.bot)?.name + ' · ' + (d.kind === 'watch' ? d.path : (d.calendar ? calendarLabel(JSON.parse(d.calendar))+' · 下次 ' : '')+ new Date(d.due).toLocaleString())
       );
       button(d.enabled ? '暂停' : '恢复', () =>
         call('toggleDuty', { id: d.id, enabled: !d.enabled })

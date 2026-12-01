@@ -26,7 +26,7 @@ const allowed = new Set([
   'saveConnection',
   'removeConnection',
   'removeKey',
-  'saveBot',
+  'saveBot','listMemories','saveMemory','deleteMemory',
   'createGroup',
   'submit',
   'decide',

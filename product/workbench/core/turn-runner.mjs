@@ -5,7 +5,7 @@ import { skillTools, schema } from './local-tools.mjs';
 import { readablePathGuard } from './path-policy.mjs';
 
 export function turnRunner({ root, s, auth, active, live, parts, integrations, extras, privatePaths,
-  engineFor, modelSettings: { connection, publicBot, availableModels }, bot, chat, botCreation, saveBot,
+  engineFor, memories, modelSettings: { connection, publicBot, availableModels }, bot, chat, botCreation, saveBot,
   permit, activity, event, changed, clock, createDuty, toolsVersion }) {
   const mk = (name, effect, description, fields, execute, required) => ({
     name,
@@ -142,21 +142,21 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
         },
         ['botId', 'goal']
       ),
-      mk('read_memory', 'read', '读取自己的长期记忆', {}, async () => bot(b.id).memory),
-      mk('write_memory', 'write', '保存自己的长期记忆', { text: '更新后完整记忆' }, async (a) => {
-        s.run('UPDATE bots SET memory=? WHERE id=?', a.text, b.id);
-        return '已记住';
-      }),
+      mk('list_memories', 'read', '列出自己的长期记忆条目', {}, async () => JSON.stringify(memories.listMemories(b.id))),
+      mk('save_memory', 'write', '新增或更新一个主题，不影响其他记忆', {topic:'主题',content:'要记住的内容'}, a => memories.saveMemory({...a,bot:b.id})),
+      mk('delete_memory', 'write', '忘记指定主题', {topic:'主题'}, a => memories.deleteMemory({bot:b.id,topic:a.topic})),
       mk(
         'schedule_task',
         'write',
-        '建立本人长期职责。定时按间隔运行，文件变化按指定绝对路径运行。',
+        '建立本人长期职责。支持秒数间隔、本机日历定时、文件或目录变化。',
         {
           goal: '职责目标',
-          kind: { type: 'string', enum: ['timer', 'watch'] },
+          kind: { type: 'string', enum: ['timer', 'watch','schedule'] },
           seconds: { type: 'integer' },
           firstAt: '首次到点的 ISO 日期时间，可含时区',
-          path: '观察的文件',
+          frequency: {type:'string',enum:['daily','weekdays','weekly']}, time:'本机时间 HH:MM',
+          weekday:{type:'integer',minimum:0,maximum:6,description:'weekly 时指定；0 周日，1 周一'},
+          path: '观察的文件或目录绝对路径',
           missed: { type: 'string', enum: ['merge', 'skip'] },
         },
         (a) => createDuty({ ...a, chat: ctx.chat, bot: b.id }),
@@ -379,6 +379,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
         return admitted ? admitted.perform() : '用户或授权策略拒绝了此动作，未执行。';
       } };
     });
+    const memory = memories.summary(b.id);
     const prompt = [
       b.role,
       '当前模型：' + (connection(b)?.model || b.model || engine.name) + '；图片输入：' + (publicBot(b).capabilities.imageInput ? '支持' : '仅接收附件引用，图片理解需有视觉能力的同事协助') + '。',
@@ -394,7 +395,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
         : chat(ctx.chat)?.kind === 'group'
           ? '你在群内以自己具名身份发言，围绕被点名的问题核实后回答。'
           : '你是这次私聊的接单人，请用自己的身份向用户说明所缺材料、同事核实的结果和实际交付。',
-      b.memory ? '本人长期记忆：' + b.memory : '',
+      memory && '本人长期记忆：\n' + memory,
     ]
       .filter(Boolean)
       .join('\n');

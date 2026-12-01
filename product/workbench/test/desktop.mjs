@@ -1255,8 +1255,8 @@ async function verifyOffline(ev) {
     await until(() => ev('document.querySelector("#delta .stream-text h2")?.textContent==="工作台阅读体验" && !!document.querySelector("#delta table td")'), '流式表格未渲染');
   } finally { finishRichReply.resolve(); }
   await until(() => ev('document.querySelector("#thread .message:last-child .message-body summary")?.textContent==="查看依据"'), '定版消息未保留 HTML 折叠内容');
-  await btn('#thread .message:last-child summary', '查看依据');
-  assert.ok(await ev('document.querySelector("#thread .message:last-child details").open'));
+  await btn('#thread .message:last-child .message-body summary', '查看依据');
+  await until(()=>ev('document.querySelector("#thread .message:last-child .message-body details")?.open'),'定版阅读详情未展开');
   await ev.capture('rich-reply', '#thread .message:last-child');
   await ev('document.querySelector("#input").focus()');
   await ev.typeText('请生成 **HTML 阅读样例**。');
@@ -1271,6 +1271,15 @@ async function verifyOffline(ev) {
   assert.ok(await ev("document.querySelector('#form [name=connection]').closest('label').hidden && !document.querySelector('#form [name=cliModel]').disabled"));
   await save({name:'CLI 桌面同事',cliModel:'sonnet'});
   await until(async()=> (await snapshot()).bots.some(b=>b.engine==='claude-cli' && b.model==='sonnet'), 'CLI 同事资料未保存');
+  await click('profile'); await btn('#panel button','记忆'); await btn('#panel button','添加记忆');
+  await save({topic:'复核口径',content:'按有效件数'});
+  await btn('#panel button','编辑 复核口径'); await save({content:'使用当期件数'});
+  await until(()=>ev("document.querySelector('#panel').textContent.includes('使用当期件数')"),'记忆未更新');
+  await btn('#panel button','删除 复核口径'); await save({});
+  await btn('#panel button','长期职责'); await btn('#panel button','添加职责');
+  await ev("const f=document.querySelector('#form').elements;f.kind.value='schedule';f.kind.dispatchEvent(new Event('change',{bubbles:true}));");
+  await save({goal:'工作日检查',frequency:'weekdays',time:'09:00'});
+  await until(()=>ev("document.querySelector('#panel').textContent.includes('工作日 09:00')"),'日历职责未显示');
   console.log(
     JSON.stringify({
       desktop: true,

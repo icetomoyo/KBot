@@ -29,6 +29,13 @@ export function openStore(root) {
     db.exec("ALTER TABLE bots ADD COLUMN effort TEXT NOT NULL DEFAULT 'default'");
   if (!db.prepare('PRAGMA table_info(connections)').all().some(c => c.name === 'engine'))
     db.exec("ALTER TABLE connections ADD COLUMN engine TEXT NOT NULL DEFAULT 'kodax'");
+  if (!db.prepare('PRAGMA table_info(duties)').all().some(c => c.name === 'calendar'))
+    db.exec('ALTER TABLE duties ADD COLUMN calendar TEXT');
+  db.exec(`BEGIN IMMEDIATE;
+    CREATE TABLE IF NOT EXISTS bot_memories(id TEXT PRIMARY KEY,bot TEXT REFERENCES bots(id),topic TEXT,content TEXT,updatedAt INTEGER,UNIQUE(bot,topic));
+    INSERT OR IGNORE INTO bot_memories SELECT lower(hex(randomblob(16))),id,'默认记忆',memory,unixepoch()*1000 FROM bots WHERE trim(memory)<>'';
+    UPDATE bots SET memory='' WHERE memory<>'';
+    COMMIT;`);
   const run = (s, ...p) => db.prepare(s).run(...p);
   const all = (s, ...p) => db.prepare(s).all(...p);
   const one = (s, ...p) => db.prepare(s).get(...p);

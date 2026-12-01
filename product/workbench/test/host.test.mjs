@@ -34,7 +34,7 @@ test('只读零次策略推理，重开后只有原同事取回拒写的目标�
         return '{"decision":"deny"}';
       }
       if (phase) return JSON.stringify(t.messages);
-      await tool(t, 'read_memory', {});
+      await tool(t, 'list_memories', {});
       assert.equal(judges, 0);
       return tool(t, 'write_file', { path: file, content: 'draft-unique-40' });
     },
@@ -319,8 +319,8 @@ test('同档案组合技能、MCP、文件、命令、记忆与定时，并拦�
       assert.match(reply, /note-41/);
       assert.match(reply, /\[已隐藏\]/);
       assert.doesNotMatch(reply, /fixture-stdio-secret/);
-      await tool(t, 'write_memory', { text: '下次核对 note-41' });
-      assert.match(await tool(t, 'read_memory', {}), /note-41/);
+      await tool(t, 'save_memory', { topic:'核对',content: '下次核对 note-41' });
+      assert.match(await tool(t, 'list_memories', {}), /note-41/);
       assert.match(
         await tool(t, 'run_command', { command: 'echo workbench-ready' }),
         /workbench-ready/

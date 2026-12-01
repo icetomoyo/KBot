@@ -1,6 +1,8 @@
 import { join } from 'node:path';
 import { turnRunner } from './turn-runner.mjs';
 import { engineRegistry } from '../engines/registry.mjs';
+import { botMemories } from './memories.mjs';
+import { readablePathGuard } from './path-policy.mjs';
 import { openStore } from './store.mjs';
 import { authStore } from './auth-store.mjs';
 import { modelConnections } from './model-connections.mjs';
@@ -79,6 +81,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     if (!closed) emit(payload);
   };
   const changed = () => event({ type: 'changed' });
+  const memories = botMemories(s,changed,auth.redact,clock);
   const management = chatManagement(s, active, changed, key => Promise.all(engines.list().map(e => e.resetSession?.(key))));
   const parts = messageParts(s);
   const integrations = integrationSettings(s, auth, extras);
@@ -198,7 +201,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
   }
   const permit = toolPolicy({ bot, chat, engineFor, connection, judgeBot: () => judge() && s.one('SELECT id AS connection,engine FROM connections WHERE id=?', judge()), auth, pending, event, changed, activity });
   const execute = turnRunner({
-    root, s, auth, active, live, parts, integrations, extras, privatePaths, engineFor, modelSettings,
+    root, s, auth, active, live, parts, integrations, extras, privatePaths, engineFor, modelSettings, memories,
     bot, chat, botCreation, saveBot, permit, activity, event, changed, clock,
     createDuty: v => scheduler.create(v), toolsVersion: () => integrationVersion,
   });
@@ -385,7 +388,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     changed,
     clock,
     (id) => active.has(id),
-    () => closed
+    () => closed, readablePathGuard(root,privatePaths)
   );
   function snapshot(id = 'kbot') {
 
@@ -505,6 +508,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     stop(id) {
       active.get(id)?.controller.abort();
     },
+    listMemories: memories.listMemories, saveMemory: memories.saveMemory, deleteMemory: memories.deleteMemory,
     createDuty: (v) => {
       if (!bot(v.bot) || !chat(v.chat) || !JSON.parse(chat(v.chat).members).includes(v.bot))
         throw Error('请选择此对话中的负责人');
