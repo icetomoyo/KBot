@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 
 const inside = (root, path) => {
@@ -16,6 +16,13 @@ function canonical(path) {
     dir = parent;
   }
   return join(realpathSync.native(dir), ...tail);
+}
+// Consult live identities only for multiply-linked files; the store may rotate files.
+function containsIdentity(path, target) {
+  const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!info || info.isSymbolicLink()) return false;
+  if (info.isFile()) return info.dev === target.dev && info.ino === target.ino;
+  return info.isDirectory() && readdirSync(path).some(name => containsIdentity(join(path, name), target));
 }
 export function readablePathGuard(workspace, protectedPaths) {
   const denied = [
@@ -47,7 +54,8 @@ export function readablePathGuard(workspace, protectedPaths) {
     )
       throw deniedPath('E_PRIVATE_PATH', '工作台私有路径不可访问');
     const info = lstatSync(actual, { bigint: true, throwIfNoEntry: false });
-    if (info?.isFile() && info.nlink > 1n) throw deniedPath('E_PRIVATE_PATH', '工作台私有文件不可访问');
+    if (info?.isFile() && info.nlink > 1n && denied.some(d => containsIdentity(canonical(d), info)))
+      throw deniedPath('E_PRIVATE_PATH', '工作台私有文件不可访问');
     return actual;
   };
 }

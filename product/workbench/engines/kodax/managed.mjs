@@ -1,9 +1,8 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { commandTool } from './command.mjs';
 import { KODAX_TOOLS, resolveWorkMode, runManagedTask, setAgentConfigHome, resolveToolOutputDir } from '@kodax-ai/kodax/coding';
-import { getModelCapabilities, registerModelProvider, runWithProviderCredential } from '@kodax-ai/kodax/llm';
+import { getModelCapabilities, isProviderQuotaError, registerModelProvider, runWithProviderCredential } from '@kodax-ai/kodax/llm';
 
 // One Host serves one profile. This boot-time setting is shared by that profile's Bots.
 export function initializeHost(root) {
@@ -12,6 +11,7 @@ export function initializeHost(root) {
 }
 
 const native = {
+  bash: ['run_command', 'exec'],
   read: ['read_file', 'read'],
   write: ['write_file', 'write'],
   edit: ['edit_file', 'write'],
@@ -20,15 +20,14 @@ const native = {
   web_search: ['web_search', 'read'],
   web_fetch: ['web_fetch', 'read'],
 };
-export function nativeTools(toolContext) {
+export function nativeTools() {
   return KODAX_TOOLS.filter((t) => Object.hasOwn(native, t.name))
     .map((t) => ({
       name: t.name,
       kind: native[t.name][0],
       effect: native[t.name][1],
       native: true,
-    }))
-    .concat(commandTool(toolContext));
+    }));
 }
 const excluded = [
   'spawn_agent',
@@ -60,6 +59,7 @@ function attachProvider(provider) {
 
 export async function managedTurn(turn, provider, instructions, toolFailure, modelFailure) {
   const { bot, connection, messages, onEvent } = turn;
+  const redact = turn.redact || (text => text.replaceAll(connection.apiKey, '[已隐藏]'));
   // A capped reply is incomplete. Stop before the SDK's optional paid continuation.
   const limit = new AbortController();
   const signal = turn.signal ? AbortSignal.any([turn.signal, limit.signal]) : limit.signal;
@@ -77,6 +77,7 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
         ] || 'mutates-state',
       planModeAllowed: t.effect === 'read' || t.effect === 'internal',
     }));
+  const shellCalls = new Map();
   const leases = new Map(),
     operations = new Map();
   const key = (name, args) => JSON.stringify([name, args]);
@@ -123,6 +124,13 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
     model: connection.model,
     effort: profile?.defaultEffort || (connection.reasoning ? 'medium' : undefined),
     workMode: 'agent',
+    guardrails: [{
+      kind: 'tool', name: 'kbot-shell-output',
+      async afterTool(call, result) {
+        if (call.name !== 'bash' || typeof result.content !== 'string') return { action: 'allow' };
+        return { action: 'rewrite', payload: { ...result, content: redact(result.content) } };
+      },
+    }],
     abortSignal: signal,
     session: { initialMessages: messages.slice(0, -1) },
     context: {
@@ -131,6 +139,13 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
       prompt: { kodaxGuidance: 'omit' },
       hostMemory: 'off',
       executionCwd: cwd,
+      // Select the SDK host route. Each concrete bash call still needs its one-use KBot approval.
+      resolveShellPermissionMode: () => 'full-access',
+      async authorizeShellHostExecution(request) {
+        const approved = shellCalls.get(request.toolCallId);
+        shellCalls.delete(request.toolCallId);
+        return !signal.aborted && approved !== undefined && approved === JSON.stringify(request.toolInput);
+      },
       gitRoot: null,
       projectRulesRoot: cwd,
       configHome: turn.engineHome || scratch,
@@ -180,7 +195,7 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
         // SDK capacity recovery issues opaque, in-memory text capabilities. Its read tool
         // validates these itself and applies assertReadablePath to every filesystem fallback.
         const pagedRead = name === 'read' && /^kodax-transient:\/\/text\/[a-f0-9]{64}$/.test(args.path);
-        if (t.native && !pagedRead && name !== 'web_fetch' && name !== 'web_search') {
+        if (t.native && !pagedRead && ['read', 'write', 'edit', 'glob', 'grep'].includes(name)) {
           try {
             turn.assertPath?.(args.path || '.');
           } catch {
@@ -190,6 +205,7 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
         const admission = t.admit ? await t.admit(args) : { perform: () => t.execute(args) };
         if (!admission) return '用户或授权策略拒绝了此动作，未执行。';
         if (t.native) {
+          if (name === 'bash' && meta?.toolId) shellCalls.set(meta.toolId, JSON.stringify(args));
           if (name === 'write' || name === 'edit') {
             const target = turn.assertPath?.(args.path) || resolve(cwd, args.path);
             writeRoots.add(dirname(target));
@@ -203,6 +219,7 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
         return true;
       },
       onToolResult(result, meta) {
+        shellCalls.delete(result.id);
         const id = operations.has(meta?.executionId) ? meta.executionId : result.id;
         const receipt = operations.get(id);
         if (!receipt) return;
@@ -217,16 +234,35 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
     if (resolveWorkMode(options) !== 'agent') throw Error('KodaX 未进入托管 Agent 模式');
     const result = await runWithProviderCredential(provider.name, connection.apiKey, () =>
       runManagedTask(options, prompt)
-    );
-    signal?.throwIfAborted();
-    if (!result.success || result.interrupted || result.limitReached || !result.lastText?.trim())
-      throw Error('托管 Agent 未形成完整交付');
-    return result.lastText;
-  } catch (e) {
-    signal?.throwIfAborted();
-    throw modelFailure(e);
+    ).catch(error => {
+      signal.throwIfAborted();
+      throw modelFailure(error);
+    });
+    signal.throwIfAborted();
+    return completedText(result, redact);
   } finally {
     detach();
     if (scratch) await rm(scratch, { recursive: true, force: true, maxRetries: 4 });
   }
+}
+
+export function completedText(result, redact) {
+  if (result.limitReached) throw Error('托管 Agent 达到迭代上限，工作尚未完成');
+  if (result.failure) {
+    const f = result.failure;
+    const status = f.httpStatus ? `（HTTP ${f.httpStatus}）` : '';
+    const reason = f.httpStatus === 402 || isProviderQuotaError(f)
+      ? '供应商余额或配额不足'
+      : ({
+          rate_limit: '模型服务限流', provider_overloaded: '模型服务过载',
+          request_timeout: '模型请求超时', stream_idle_timeout: '回复流超时',
+          chunk_timeout: '回复流超时', incomplete_stream: '模型回复流中断',
+          connection_failure: '模型服务连接失败', user_abort: '任务已取消',
+        })[f.errorClass] || f.safeMessage || '托管 Agent 执行失败';
+    const detail = f.detail && f.detail !== reason ? '。' + f.detail : '';
+    throw Error(redact(reason + status + detail).slice(0, 600));
+  }
+  if (result.interrupted) throw Error('托管 Agent 已中断，工作尚未完成');
+  if (!result.success || !result.lastText?.trim()) throw Error('托管 Agent 未形成完整交付');
+  return result.lastText;
 }

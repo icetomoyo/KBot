@@ -21,7 +21,7 @@
 
 SDK 执行原生 `read/write/edit/glob/grep/web_search/web_fetch`。同事协作、记忆、职责、技能和工作台配置的 MCP 以本次运行的扩展工具注入。`beforeToolExecute` 将实际动作交给同一项 Bot 策略，拒绝发生在工具启动前。对获准的外部文本写入，向该回合的 SDK 文本事务登记目标所在目录，每次后续操作仍需单独通过策略。SDK 内部子 Agent 与工作流工具从可见范围排除。
 
-命令通过公开 `/sandbox.runKodaXSandboxed` 执行，使用最小环境及工作台私有路径读禁区。rc.7 的 Windows 后端会在启动命令前对这一策略返回 `unsupported_policy`。Windows 用户目前可使用 SDK 专用的文件与联网工具。验证记录和复跑入口见[托管执行验收](execution/workbench-managed-rc7.md)。
+原生 `bash` 作为 exec 动作经过当前 Bot 的工具权限闸门。SDK 按已放行的具体调用在本机用户权限下运行，命令输出向模型返回前会隐藏已登记凭据。专用文件工具另行校验私有路径，通用 Shell 具有当前系统账号的文件访问权限。验证记录和复跑入口见[托管执行验收](execution/workbench-managed-rc7.md)。
 
 
 ## 每个 Bot 共享的工作方式

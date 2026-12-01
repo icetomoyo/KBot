@@ -1,4 +1,4 @@
-import { localTools, schema } from '../core/local-tools.mjs';
+import { readPreview, completeNames, schema } from '../core/local-tools.mjs';
 import { readablePathGuard } from '../core/path-policy.mjs';
 
 import { readFile, writeFile, mkdir, readdir, lstat, open, rename, unlink } from 'node:fs/promises';
@@ -53,7 +53,10 @@ export function fixtureTools(context) {
   const guard = readablePathGuard(workspace, context.privatePaths || []);
   const target = async (path) => guard(path);
   return [
-    ...localTools(context).filter((t) => t.name !== 'read_skill'),
+    { name: 'read_file', effect: 'read', inputSchema: schema({ path: '文件路径' }),
+      execute: async ({ path, offset, length }) => JSON.stringify(await readPreview(context, path, offset, length)) },
+    { name: 'search_files', effect: 'read', inputSchema: schema({ query: '文件名' }),
+      execute: async ({ path = '.', query }) => JSON.stringify(await completeNames({ ...context, workspace: guard(path) }, query)) },
     {
       name: 'list_files',
       effect: 'read',

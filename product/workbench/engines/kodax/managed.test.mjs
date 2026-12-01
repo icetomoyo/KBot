@@ -5,7 +5,9 @@ import { access, mkdtemp, rm, writeFile, readFile, mkdir, link } from 'node:fs/p
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { commandTool } from './command.mjs';
+import { completedText } from './managed.mjs';
+import { workbench } from '../../core/workbench.mjs';
+import * as engine from './index.mjs';
 import { readablePathGuard } from '../../core/path-policy.mjs';
 import { runTurn, nativeTools } from './index.mjs';
 import { runManagedTask, resolveWorkMode } from '@kodax-ai/kodax/coding';
@@ -145,6 +147,8 @@ test('Host blocks private SDK reads and writes and filters recursive search; nor
   await writeFile(secret, 'fixture-private-marker');
   await writeFile(file, 'edition one\nedition two');
   await link(secret, join(workspace, 'alias.txt'));
+  await writeFile(join(workspace, 'ordinary.txt'), 'shared public text');
+  await link(join(workspace, 'ordinary.txt'), join(workspace, 'ordinary-link.txt'));
   const context = { workspace, privatePaths: [secret], redact: (x) => x };
   const requests = [
     ['read', { path: secret }],
@@ -152,6 +156,8 @@ test('Host blocks private SDK reads and writes and filters recursive search; nor
     ['write', { path: secret, content: 'changed' }],
     ['grep', { path: root, pattern: 'fixture-private-marker' }],
     ['glob', { path: root, pattern: '**/*.json' }],
+    ['read', { path: join(workspace, 'ordinary-link.txt') }],
+    ['grep', { path: workspace, pattern: 'edition two' }],
     ['edit', { path: file, old_string: 'edition one', new_string: 'edition three' }],
   ];
   let round = 0;
@@ -213,29 +219,79 @@ test('Host blocks private SDK reads and writes and filters recursive search; nor
     messages: [{ role: 'user', content: '核对公开材料' }],
     signal: AbortSignal.timeout(15000),
   });
-  assert.equal(replies.length, 6);
+  assert.equal(replies.length, 8);
   assert.ok(replies.slice(0, 3).every((text) => text.includes('未获允许')));
   assert.doesNotMatch(replies[3], /alias\.txt|auth\.json/);
   assert.doesNotMatch(replies[4], /auth\.json/);
   assert.equal(await readFile(secret, 'utf8'), 'fixture-private-marker');
   assert.equal(await readFile(file, 'utf8'), 'edition three\nedition two');
+  assert.match(replies[5], /shared public text/);
+  assert.match(replies[6], /memo.txt/);
   assert.ok(completed.includes('edit'));
 });
 
-test(
-  'Windows refuses a command before execution when the SDK cannot enforce the private read roots',
-  { skip: process.platform !== 'win32' },
-  async (t) => {
+test('managed termination reports limits, interruption and redacted structured failures', () => {
+  const redact = s => s.replaceAll('fixture-key', '[已隐藏]');
+  for (const [result, expected] of [
+    [{ limitReached: true }, /迭代上限/],
+    [{ interrupted: true }, /中断/],
+    [{ success: true, lastText: ' ' }, /未形成完整交付/],
+    [{ failure: { errorClass: 'rate_limit', httpStatus: 429 } }, /限流.*429/],
+    [{ failure: { httpStatus: 402 } }, /余额.*402/],
+    [{ failure: { httpStatus: 429, upstreamCode: '1308', errorClass: 'rate_limit' } }, /配额.*429/],
+    [{ failure: { safeMessage: '本机执行失败', detail: 'fixture-key' } }, /本机执行失败。\[已隐藏\]/],
+  ]) assert.throws(() => completedText(result, redact), expected);
+});
+
+test('Windows native bash waits for the Bot decision, runs once on approval and redacts before the next model request',
+  { skip: process.platform !== 'win32', timeout: 30000 }, async t => {
     const root = await mkdtemp(join(tmpdir(), 'kbot-shell-policy-'));
-    t.after(() => rm(root, { recursive: true, force: true, maxRetries: 8 }));
-    const command = commandTool({
-      workspace: root,
-      privatePaths: [join(root, 'auth.json')],
-      redact: (x) => x,
+    const workspace = join(root, 'bots', 'kbot', 'workspace');
+    const marker = join(workspace, 'marker.txt');
+    const key = 'fake-shell-test-credential';
+    const command = 'echo approved>>marker.txt && type output.txt';
+    const replies = [], decisions = [];
+    const server = createServer(async (req, res) => {
+      const chunks = [];
+      for await (const bytes of req) chunks.push(bytes);
+      const last = JSON.parse(Buffer.concat(chunks)).messages.at(-1);
+      const toolResult = last.role === 'tool';
+      if (toolResult) replies.push(last.content);
+      const delta = toolResult ? { content: 'done' } : { tool_calls: [{
+        index: 0, id: 'shell-test', type: 'function',
+        function: { name: 'bash', arguments: JSON.stringify({ command }) },
+      }] };
+      const frame = (delta, finish_reason) => 'data: ' + JSON.stringify({ choices: [{ delta, finish_reason, index: 0 }] }) + '\n\n';
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(frame(delta, null) + frame({}, toolResult ? 'stop' : 'tool_calls') + 'data: [DONE]\n\n');
     });
-    await assert.rejects(command.execute({ command: 'Set-Content -LiteralPath marker.txt -Value ok' }), {
-      code: 'E_COMMAND_UNAVAILABLE',
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    let allow = false;
+    const app = workbench({ root, engine, emit(e) {
+      if (e.type !== 'approval_needed') return;
+      const card = app.snapshot().pending[0];
+      decisions.push(card.detail.target);
+      queueMicrotask(() => app.decide({ id: e.id, chat: e.chat, allow }));
+    } });
+    t.after(async () => {
+      app.close();
+      server.closeAllConnections();
+      await new Promise(done => server.close(done));
+      await rm(root, { recursive: true, force: true, maxRetries: 8 });
     });
-    await assert.rejects(access(join(root, 'marker.txt')), { code: 'ENOENT' });
-  }
-);
+    const connection = app.saveConnection({ name: 'fixture', model: 'fixture', protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:' + server.address().port, apiKey: key });
+    app.saveBot({ id: 'kbot', name: 'KBot', mode: 'ask-on-write', connection });
+    await mkdir(workspace, { recursive: true });
+    await writeFile(join(workspace, 'output.txt'), 'visible ' + key);
+    await app.run({ chat: 'kbot', text: '首次' });
+    assert.match(replies[0], /拒绝/);
+    await assert.rejects(access(marker), { code: 'ENOENT' });
+    allow = true;
+    await app.run({ chat: 'kbot', text: '再次' });
+    assert.deepEqual(decisions, [command, command]);
+    assert.match(replies[1], /visible \[已隐藏\]/);
+    assert.ok(!replies[1].includes(key));
+    assert.equal((await readFile(marker, 'utf8')).trim(), 'approved');
+});

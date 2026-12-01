@@ -118,26 +118,11 @@ test('file search is bounded and private files, relative escapes, and links stay
     await assert.rejects(read({ path: `${auth}:$DATA` }), { code: 'E_PATH_ALIAS' });
   }
 
-  const named = JSON.parse(await search.execute({ query: '交接' }));
-  assert.deepEqual(
-    named.matches.map(({ path }) => path).sort(),
-    [join(workspace, 'A-交接.txt'), join(workspace, 'nested', 'B-交接.txt')].sort()
-  );
-  const content = JSON.parse(await search.execute({ query: 'needle', mode: 'content' }));
-  assert.equal(content.matches.length, 2);
-  assert.equal(content.matches.find(({ path }) => path.endsWith('A-交接.txt')).line, 2);
-  assert.equal(content.skippedFiles, 2);
-  const limited = JSON.parse(await search.execute({ query: '交接', limit: 1 }));
-  assert.equal(limited.matches.length, 1);
-  assert.equal(limited.truncated, true);
-  const privateMatches = JSON.parse(
-    await search.execute({ path: profile, query: 'PROTECTED', mode: 'content' })
-  );
-  assert.deepEqual(privateMatches.matches, []);
-  assert.deepEqual(
-    JSON.parse(await search.execute({ query: '外部资料', mode: 'content' })).matches,
-    []
-  );
+  const names = JSON.parse(await search.execute({ query: '交接' }));
+  assert.deepEqual(names.sort(), [join(workspace, 'A-交接.txt'), join(workspace, 'nested', 'B-交接.txt')].sort());
+  assert.deepEqual(JSON.parse(await search.execute({ query: 'credential-copy' })), []);
+  for (let i = 0; i < 16; i++) await writeFile(join(workspace, 'bounded-' + i), '');
+  assert.equal(JSON.parse(await search.execute({ query: 'bounded-' })).length, 12);
   assert.equal(await readFile(auth, 'utf8'), '密标 PROTECTED');
   assert.equal(await readFile(db, 'utf8'), '密标 PROTECTED');
 });

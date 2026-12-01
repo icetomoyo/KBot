@@ -115,8 +115,6 @@ function toolFailure(error, name) {
     return [`命令执行失败（退出码 ${code}）。请检查命令与参数。`, error.safeSummary].filter(Boolean).join('\n');
   }
   switch (code) {
-    case 'E_COMMAND_UNAVAILABLE': return 'KodaX 沙箱无法隔离工作台私有数据，命令未启动。请选择专用文件或联网工具。';
-    case 'E_COMMAND_UNKNOWN': return '命令执行结果未知，请先核对结果。';
     case 'E_BOT_UNKNOWN': return '找不到指定同事。请用 list_bots 核对当前同事及 ID，或向用户确认人选。';
     case 'E_IMAGE_REF': return '图片引用无效、已清除或不属于本次会话中交给你的附件。请使用消息所附的原始引用。';
     case 'E_BOT_VISION': return '目标同事当前模型不支持图片输入。请用 list_bots 查找已配置且能接收图片的同事，或调整方案。';

@@ -84,6 +84,9 @@ const server = createServer(async (req, res) => {
   });
   else if (latest.role === 'tool' && String(history.at(-2)?.tool_calls?.[0]?.function.arguments).includes('reading.html'))
     out = { content: '已生成 HTML 阅读样例。' };
+  else if (latest.content === '检查命令审批') out = tool('bash', { command: 'echo approved>>shell-marker.txt && type shell-output.txt' });
+  else if (latest.role === 'tool' && history.at(-2)?.tool_calls?.[0]?.function.name === 'bash')
+    out = { content: latest.content.includes('拒绝') ? '命令未执行' : latest.content.trim() };
   else if (latest.content === 'OK?' && !body.tools?.length) out = { content: 'OK' };
   else if (latest.role === 'user' && latest.content === '预算 $500') out = { content: '已收到预算金额。' };
   else if (latest.role === 'user' && String(latest.content).startsWith('请 @预算专员')) {
@@ -632,6 +635,20 @@ async function verifyOffline(ev) {
     '文件未交付'
   );
   assert.match(await readFile(minutes, 'utf8'), /图文专员 · 周五/);
+  if (process.platform === 'win32') {
+    const workspace = join(root, 'bots', ids.writer, 'workspace');
+    const marker = join(workspace, 'shell-marker.txt');
+    await writeFile(join(workspace, 'shell-output.txt'), 'shell-ok example-writer');
+    for (const allow of [false, true]) {
+      await send('检查命令审批');
+      await until(() => ev('document.querySelector("#decisions").innerText.includes("执行命令")'), '未显示命令审批');
+      await assert.rejects(stat(marker), { code: 'ENOENT' });
+      await btn('#decisions button', allow ? '允许一次' : '拒绝');
+      const expected = allow ? 'shell-ok [已隐藏]' : '命令未执行';
+      await until(() => ev('document.querySelector("#thread").innerText.includes(' + JSON.stringify(expected) + ') && !document.querySelector("#send").disabled'), '未显示命令结果');
+    }
+    assert.equal((await readFile(marker, 'utf8')).trim(), 'approved');
+  }
   ids.publisher = await addBot('发布专员', 'publisher', 'full-access');
   await ev.screen(true);
   await click('profile');

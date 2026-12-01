@@ -1,0 +1,236 @@
+import { randomUUID } from 'node:crypto';
+
+const clean = (s) => typeof s === 'string' ? s.trim() : '';
+
+export function modelConnections({ s, auth, engine, root, changed }) {
+  const judge = () => s.one("SELECT v FROM settings WHERE k='judge'")?.v || null;
+  const defaultOrder =
+    "ORDER BY (id=COALESCE((SELECT v FROM settings WHERE k='defaultConnection'),'')) DESC, rowid";
+  function credentialSource(id) {
+    if (auth.get(id)) return 'file';
+    return s.one('SELECT v FROM settings WHERE k=?', 'credential:' + id)?.v || 'none';
+  }
+  function choices(c, providers = engine.listProviders()) {
+    const preset = providers.find(
+      (p) =>
+        p.id === c.provider && p.protocol === c.protocol && new URL(p.baseUrl).href === c.baseUrl
+    );
+    return {
+      ...c,
+      builtin: preset?.id || null,
+      reasoning: !preset && s.one('SELECT v FROM settings WHERE k=?', 'reasoning:' + c.id)?.v === c.model,
+      models: [...new Set([c.model, ...(preset?.models || [])])],
+      imageInput:
+        !preset && s.one('SELECT v FROM settings WHERE k=?', 'vision:' + c.id)?.v === c.model,
+    };
+  }
+  function withCredential(c) {
+    if (c.credentialSource !== 'env') return c;
+    const apiKey = engine.environmentCredential?.(c) || '';
+    auth.protect(apiKey);
+    return { ...c, apiKey };
+  }
+  function connection(b, optional = false) {
+    const c = s.one(
+      'SELECT * FROM connections WHERE id=COALESCE(?,(SELECT id FROM connections ' +
+        defaultOrder +
+        ' LIMIT 1))',
+      b.connection ?? null
+    );
+    if (!c && optional) return null;
+    if (!c) throw Error('请先在「软件设置 → 模型连接」中添加连接，再在 Bot 资料中选择模型');
+    return withCredential({
+      ...c,
+      model: (b.connection && b.model) || c.model,
+      reasoning: s.one('SELECT v FROM settings WHERE k=?', 'reasoning:' + c.id)?.v === ((b.connection && b.model) || c.model),
+      imageInput:
+        s.one('SELECT v FROM settings WHERE k=?', 'vision:' + c.id)?.v ===
+        ((b.connection && b.model) || c.model),
+      apiKey: auth.get(c.id),
+      credentialSource: credentialSource(c.id),
+    });
+  }
+  function publicBot(b) {
+    const c = connection(b, true);
+    const safe = publicText;
+    return { id: b.id, name: safe(b.name), role: safe(b.role), provider: c && safe(c.provider),
+      model: c && safe(c.model), configured: !!c?.apiKey?.trim(), permissionMode: b.mode,
+      capabilities: { imageInput: !!(c && engine.supportsImages?.(c)) } };
+  }
+  function publicText(value) {
+    return auth.redact(value)
+      .replace(/(?:[a-z]:[\\/]|\\\\|(?:^|\s)\/(?!\/))[^\r\n，。；]*/gi, '[本机路径]')
+      .replaceAll(root, '[本机目录]');
+  }
+  function availableModels() {
+    const providers = engine.listProviders();
+    return s.all('SELECT * FROM connections ORDER BY rowid').flatMap((c) => {
+      const current = connection({ connection: c.id });
+      if (!current.apiKey?.trim()) return [];
+      return choices(c, providers).models.map((model) => ({
+        id: c.id, provider: publicText(c.provider), model: publicText(model),
+        imageInput: !!engine.supportsImages?.({ ...current, model }),
+      }));
+    });
+  }
+  function connectionDraft(v) {
+    let useEnvironment = false;
+    if (v.builtin) {
+      const preset = engine.listProviders().find((p) => p.id === v.builtin);
+      if (!preset) throw Error('此供应商不在当前 SDK 目录中');
+      const existing = v.id && s.one('SELECT * FROM connections WHERE id=?', v.id);
+      if (existing && choices(existing).builtin !== preset.id) throw Error('连接与内置供应商不符');
+      useEnvironment = v.useEnvironment === true;
+      if (useEnvironment && !preset.environmentAvailable)
+        throw Error('当前进程没有此供应商的环境变量');
+      if (
+        !clean(v.apiKey) &&
+        !useEnvironment &&
+        (!existing || credentialSource(existing.id) === 'none')
+      )
+        throw Error('请填写该供应商的 API Key');
+      const model = v.model || preset.defaultModel || preset.models[0];
+      if (!preset.models.includes(model) && model !== existing?.model)
+        throw Error('请选择目录中的模型');
+      v = {
+        id: v.id,
+        apiKey: v.apiKey,
+        name: existing?.name || preset.name,
+        provider: preset.id,
+        model,
+        protocol: preset.protocol,
+        baseUrl: preset.baseUrl,
+      };
+    }
+    const id = v.id || randomUUID(),
+      url = new URL(v.baseUrl);
+    if (
+      !['https:', 'http:'].includes(url.protocol) ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash
+    )
+      throw Error('请填写不含凭据及查询参数的 HTTP(S) 服务地址');
+    if (!['openai', 'anthropic'].includes(v.protocol) || !clean(v.model) || !clean(v.name))
+      throw Error('请填写名称、协议和模型 ID');
+    const old = s.one('SELECT * FROM connections WHERE id=?', id);
+    if (v.id && !old) throw Error('找不到模型连接');
+    if (old && old.baseUrl !== url.href && !clean(v.apiKey) && auth.get(id))
+      throw Error('修改服务地址时请重新输入此地址的 Key');
+    return {
+      id,
+      name: v.name.trim(),
+      provider: v.provider || 'custom',
+      imageInput: !v.builtin && v.imageInput === true,
+      reasoning: !v.builtin && v.reasoning === true,
+      protocol: v.protocol,
+      baseUrl: url.href,
+      model: v.model.trim(),
+      apiKey: useEnvironment ? '' : clean(v.apiKey) ? v.apiKey.trim() : auth.get(id),
+      credentialSource: useEnvironment ? 'env' : clean(v.apiKey) ? 'file' : credentialSource(id),
+    };
+  }
+  function saveConnection(v) {
+    const c = connectionDraft(v);
+    s.run('INSERT OR REPLACE INTO settings VALUES(?,?)', 'reasoning:' + c.id, c.reasoning ? c.model : '');
+    s.run(
+      'INSERT OR REPLACE INTO settings VALUES(?,?)',
+      'vision:' + c.id,
+      c.imageInput ? c.model : ''
+    );
+    if (c.credentialSource === 'env' && v.useEnvironment) {
+      auth.set(c.id, '');
+      s.run('INSERT OR REPLACE INTO settings VALUES(?,?)', 'credential:' + c.id, 'env');
+    } else if (clean(v.apiKey)) {
+      auth.set(c.id, c.apiKey);
+      s.run('DELETE FROM settings WHERE k=?', 'credential:' + c.id);
+    }
+    s.run(
+      'INSERT INTO connections VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,provider=excluded.provider,protocol=excluded.protocol,baseUrl=excluded.baseUrl,model=excluded.model',
+      c.id,
+      c.name,
+      c.provider,
+      c.protocol,
+      c.baseUrl,
+      c.model
+    );
+    const validModels = choices(c).models;
+    s.run(
+      'UPDATE bots SET model=NULL WHERE connection=? AND model NOT IN (' +
+        validModels.map(() => '?').join(',') +
+        ')',
+      c.id,
+      ...validModels
+    );
+    changed();
+    return c.id;
+  }
+  function snapshot() {
+    const providers = engine.listProviders();
+    return {
+      connections: s.all('SELECT * FROM connections ' + defaultOrder).map((c) => ({
+        ...choices(c, providers),
+        credentialSource: credentialSource(c.id),
+        maskedKey: auth.get(c.id) ? '••••••••' : '',
+      })),
+      providers,
+    };
+  }
+  const api = {
+    saveConnection,
+    removeKey(id) {
+      if (!s.one('SELECT id FROM connections WHERE id=?', id)) throw Error('找不到供应商连接');
+      auth.set(id, '');
+      s.run('DELETE FROM settings WHERE k=?', 'credential:' + id);
+      changed();
+    },
+    removeConnection(id) {
+      if (!s.one('SELECT id FROM connections WHERE id=?', id)) throw Error('找不到连接');
+      if (judge() === id) s.run("DELETE FROM settings WHERE k='judge'");
+      s.run("DELETE FROM settings WHERE k='defaultConnection' AND v=?", id);
+      s.run('UPDATE bots SET model=NULL WHERE connection=?', id);
+      s.run('DELETE FROM connections WHERE id=?', id);
+      s.run('DELETE FROM settings WHERE k=?', 'vision:' + id);
+      auth.set(id, '');
+      s.run('DELETE FROM settings WHERE k=?', 'credential:' + id);
+      changed();
+    },
+    setDefaultConnection(id) {
+      if (!s.one('SELECT id FROM connections WHERE id=?', id)) throw Error('找不到连接');
+      s.run("INSERT OR REPLACE INTO settings VALUES('defaultConnection',?)", id);
+      changed();
+    },
+    setJudge(id) {
+      if (id && !s.one('SELECT id FROM connections WHERE id=?', id)) throw Error('找不到裁判连接');
+      s.run("INSERT OR REPLACE INTO settings VALUES('judge',?)", id || '');
+      changed();
+    },
+    async testConnection(id) {
+      const draft = id && typeof id === 'object';
+      if (!draft && (!id || !s.one('SELECT id FROM connections WHERE id=?', id)))
+        throw Error('请先保存连接');
+      const c = draft ? withCredential(connectionDraft(id)) : connection({ connection: id });
+      const out = auth.scope(c.apiKey ? [c.apiKey] : []);
+      try {
+        await engine.runTurn({
+          singleRequest: true,
+          bot: { id: 'probe', name: '连接检查', role: '仅回复 OK' },
+          connection: c,
+          messages: [{ role: 'user', content: 'OK?' }],
+          tools: [],
+          signal: AbortSignal.timeout(30000),
+          onEvent: () => {},
+        });
+      } catch (error) {
+        throw Error(
+          out
+            .redact(error.name === 'TimeoutError' ? '模型连接测试超时' : error.message)
+            .slice(0, 600)
+        );
+      }
+      return out.redact('已连接 · ' + c.name + ' / ' + c.model);
+    },
+  };
+  return { judge, choices, connection, publicBot, availableModels, snapshot, api };
+}

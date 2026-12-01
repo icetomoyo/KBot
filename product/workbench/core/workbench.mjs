@@ -3,7 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { openStore } from './store.mjs';
 import { authStore } from './auth-store.mjs';
-import { localTools, schema } from './local-tools.mjs';
+import { modelConnections } from './model-connections.mjs';
+import { toolPolicy } from './tool-policy.mjs';
+import { completeNames, readPreview, skillTools, schema } from './local-tools.mjs';
 import { readablePathGuard } from './path-policy.mjs';
 import { duties } from './duties.mjs';
 import { chatManagement } from './chat-management.mjs';
@@ -81,77 +83,9 @@ export function workbench({ root, engine, enginePrivatePaths = [], emit = () => 
   let integrationVersion = 0;
   const bot = (id) =>
     s.one('SELECT * FROM bots WHERE id=? AND id NOT IN (SELECT id FROM archived_bots)', id);
-  const judge = () => s.one("SELECT v FROM settings WHERE k='judge'")?.v || null;
   const chat = (id) => s.one('SELECT * FROM chats WHERE id=?', id);
-  const defaultOrder =
-    "ORDER BY (id=COALESCE((SELECT v FROM settings WHERE k='defaultConnection'),'')) DESC, rowid";
-  function credentialSource(id) {
-    if (auth.get(id)) return 'file';
-    return s.one('SELECT v FROM settings WHERE k=?', 'credential:' + id)?.v || 'none';
-  }
-  function choices(c, providers = engine.listProviders()) {
-    const preset = providers.find(
-      (p) =>
-        p.id === c.provider && p.protocol === c.protocol && new URL(p.baseUrl).href === c.baseUrl
-    );
-    return {
-      ...c,
-      builtin: preset?.id || null,
-      reasoning: !preset && s.one('SELECT v FROM settings WHERE k=?', 'reasoning:' + c.id)?.v === c.model,
-      models: [...new Set([c.model, ...(preset?.models || [])])],
-      imageInput:
-        !preset && s.one('SELECT v FROM settings WHERE k=?', 'vision:' + c.id)?.v === c.model,
-    };
-  }
-  function withCredential(c) {
-    if (c.credentialSource !== 'env') return c;
-    const apiKey = engine.environmentCredential?.(c) || '';
-    auth.protect(apiKey);
-    return { ...c, apiKey };
-  }
-  function connection(b, optional = false) {
-    const c = s.one(
-      'SELECT * FROM connections WHERE id=COALESCE(?,(SELECT id FROM connections ' +
-        defaultOrder +
-        ' LIMIT 1))',
-      b.connection ?? null
-    );
-    if (!c && optional) return null;
-    if (!c) throw Error('请先在「软件设置 → 模型连接」中添加连接，再在 Bot 资料中选择模型');
-    return withCredential({
-      ...c,
-      model: (b.connection && b.model) || c.model,
-      reasoning: s.one('SELECT v FROM settings WHERE k=?', 'reasoning:' + c.id)?.v === ((b.connection && b.model) || c.model),
-      imageInput:
-        s.one('SELECT v FROM settings WHERE k=?', 'vision:' + c.id)?.v ===
-        ((b.connection && b.model) || c.model),
-      apiKey: auth.get(c.id),
-      credentialSource: credentialSource(c.id),
-    });
-  }
-  function publicBot(b) {
-    const c = connection(b, true);
-    const safe = publicText;
-    return { id: b.id, name: safe(b.name), role: safe(b.role), provider: c && safe(c.provider),
-      model: c && safe(c.model), configured: !!c?.apiKey?.trim(), permissionMode: b.mode,
-      capabilities: { imageInput: !!(c && engine.supportsImages?.(c)) } };
-  }
-  function publicText(value) {
-    return auth.redact(value)
-      .replace(/(?:[a-z]:[\\/]|\\\\|(?:^|\s)\/(?!\/))[^\r\n，。；]*/gi, '[本机路径]')
-      .replaceAll(root, '[本机目录]');
-  }
-  function availableModels() {
-    const providers = engine.listProviders();
-    return s.all('SELECT * FROM connections ORDER BY rowid').flatMap((c) => {
-      const current = connection({ connection: c.id });
-      if (!current.apiKey?.trim()) return [];
-      return choices(c, providers).models.map((model) => ({
-        id: c.id, provider: publicText(c.provider), model: publicText(model),
-        imageInput: !!engine.supportsImages?.({ ...current, model }),
-      }));
-    });
-  }
+  const modelSettings = modelConnections({ s, auth, engine, root, changed });
+  const { judge, choices, connection, publicBot, availableModels } = modelSettings;
   const transcript = (id, actor, vision = false) => {
     const imageSeq = vision ? parts.latest(id, actor) : null;
     return s
@@ -176,99 +110,6 @@ export function workbench({ root, engine, enginePrivatePaths = [], emit = () => 
         };
       });
   };
-  function connectionDraft(v) {
-    let useEnvironment = false;
-    if (v.builtin) {
-      const preset = engine.listProviders().find((p) => p.id === v.builtin);
-      if (!preset) throw Error('此供应商不在当前 SDK 目录中');
-      const existing = v.id && s.one('SELECT * FROM connections WHERE id=?', v.id);
-      if (existing && choices(existing).builtin !== preset.id) throw Error('连接与内置供应商不符');
-      useEnvironment = v.useEnvironment === true;
-      if (useEnvironment && !preset.environmentAvailable)
-        throw Error('当前进程没有此供应商的环境变量');
-      if (
-        !clean(v.apiKey) &&
-        !useEnvironment &&
-        (!existing || credentialSource(existing.id) === 'none')
-      )
-        throw Error('请填写该供应商的 API Key');
-      const model = v.model || preset.defaultModel || preset.models[0];
-      if (!preset.models.includes(model) && model !== existing?.model)
-        throw Error('请选择目录中的模型');
-      v = {
-        id: v.id,
-        apiKey: v.apiKey,
-        name: existing?.name || preset.name,
-        provider: preset.id,
-        model,
-        protocol: preset.protocol,
-        baseUrl: preset.baseUrl,
-      };
-    }
-    const id = v.id || randomUUID(),
-      url = new URL(v.baseUrl);
-    if (
-      !['https:', 'http:'].includes(url.protocol) ||
-      url.username ||
-      url.password ||
-      url.search ||
-      url.hash
-    )
-      throw Error('请填写不含凭据及查询参数的 HTTP(S) 服务地址');
-    if (!['openai', 'anthropic'].includes(v.protocol) || !clean(v.model) || !clean(v.name))
-      throw Error('请填写名称、协议和模型 ID');
-    const old = s.one('SELECT * FROM connections WHERE id=?', id);
-    if (v.id && !old) throw Error('找不到模型连接');
-    if (old && old.baseUrl !== url.href && !clean(v.apiKey) && auth.get(id))
-      throw Error('修改服务地址时请重新输入此地址的 Key');
-    return {
-      id,
-      name: v.name.trim(),
-      provider: v.provider || 'custom',
-      imageInput: !v.builtin && v.imageInput === true,
-      reasoning: !v.builtin && v.reasoning === true,
-      protocol: v.protocol,
-      baseUrl: url.href,
-      model: v.model.trim(),
-      apiKey: useEnvironment ? '' : clean(v.apiKey) ? v.apiKey.trim() : auth.get(id),
-      credentialSource: useEnvironment ? 'env' : clean(v.apiKey) ? 'file' : credentialSource(id),
-    };
-  }
-  function saveConnection(v) {
-    const c = connectionDraft(v);
-    s.run('INSERT OR REPLACE INTO settings VALUES(?,?)', 'reasoning:' + c.id, c.reasoning ? c.model : '');
-    s.run(
-      'INSERT OR REPLACE INTO settings VALUES(?,?)',
-      'vision:' + c.id,
-      c.imageInput ? c.model : ''
-    );
-    if (c.credentialSource === 'env' && v.useEnvironment) {
-      auth.set(c.id, '');
-      s.run('INSERT OR REPLACE INTO settings VALUES(?,?)', 'credential:' + c.id, 'env');
-    } else if (clean(v.apiKey)) {
-      auth.set(c.id, c.apiKey);
-      s.run('DELETE FROM settings WHERE k=?', 'credential:' + c.id);
-    }
-    s.run(
-      'INSERT INTO connections VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,provider=excluded.provider,protocol=excluded.protocol,baseUrl=excluded.baseUrl,model=excluded.model',
-      c.id,
-      c.name,
-      c.provider,
-      c.protocol,
-      c.baseUrl,
-      c.model
-    );
-    const validModels = choices(c).models;
-    s.run(
-      'UPDATE bots SET model=NULL WHERE connection=? AND model NOT IN (' +
-        validModels.map(() => '?').join(',') +
-        ')',
-      c.id,
-      ...validModels
-    );
-    changed();
-    return c.id;
-  }
   function botCreation({ name, role, connection: selected, model }) {
     const c = connection({ connection: selected }, true);
     if ((selected || model) && (!c?.apiKey?.trim() || (model && !choices(c).models.includes(model))))
@@ -322,44 +163,6 @@ export function workbench({ root, engine, enginePrivatePaths = [], emit = () => 
     changed();
     return v.id;
   }
-  function approve(ctx, b, label, detail) {
-    return new Promise((resolve, reject) => {
-      const id = randomUUID(),
-        signal = ctx.signal;
-      signal.throwIfAborted();
-      function finish(ok) {
-        signal.removeEventListener('abort', abort);
-        pending.delete(id);
-        event({ type: 'approval_closed', id });
-        changed();
-        resolve(ok);
-      }
-      function abort() {
-        pending.delete(id);
-        event({ type: 'approval_closed', id });
-        changed();
-        reject(Error('已取消'));
-      }
-      pending.set(id, {
-        id,
-        chat: ctx.chat,
-        bot: b.id,
-        chain: ctx.chain,
-        label,
-        detail,
-        settle: finish,
-      });
-      event({
-        type: 'approval_needed',
-        id,
-        chat: ctx.chat,
-        title: chat(ctx.chat).title,
-        bot: b.name,
-      });
-      signal.addEventListener('abort', abort, { once: true });
-      changed();
-    });
-  }
   function activity(ctx, b, label, phase = 'tool', helper = null) {
     const entry = live.get(ctx.chat);
     if (ctx.silent || ctx.signal.aborted || entry?.bot !== ctx.chain[0]) return;
@@ -384,58 +187,7 @@ export function workbench({ root, engine, enginePrivatePaths = [], emit = () => 
     event({ type: 'activity', chat: ctx.chat, bot: entry.bot, label: entry.label, phase,
       helper, helperPhase: entry.helperPhase, helperLabel: entry.helperLabel, started: entry.started, steps: entry.steps.slice(-3) });
   }
-  async function permit(t, args, ctx, b, label, detail, step) {
-    ctx.signal.throwIfAborted();
-    const participants = ctx.chain.map((id) => bot(id).mode);
-    const mode =
-      t.effect !== 'read' && participants.includes('ask-on-write')
-        ? 'ask-on-write'
-        : participants.includes('auto[llm]')
-          ? 'auto[llm]'
-          : bot(b.id).mode;
-    if (t.effect === 'internal' || mode === 'full-access' || t.effect === 'read') return true;
-    if (mode === 'auto[llm]') {
-      try {
-        const verdict = await engine.runTurn({
-          lightweight: true,
-          bot: {
-            ...b,
-            role: '你评估这项具体工具动作。遵照用户目标和明确限制；可自动放行仅答 ALLOW，需用户确认答 ASK，明确禁止答 DENY。',
-          },
-          connection: connection(judge() ? { connection: judge() } : b),
-          messages: [
-            {
-              role: 'user',
-              content: auth.redact(
-                JSON.stringify({
-                  goal: ctx.goal,
-                  action: t.name,
-                  target: label,
-                  effect: t.effect,
-                  arguments: args,
-                })
-              ),
-            },
-          ],
-          tools: [],
-          signal: ctx.signal,
-          onEvent: () => {},
-        });
-        ctx.signal.throwIfAborted();
-        if (ctx.chain.some((id, i) => bot(id).mode !== participants[i]))
-          return permit(t, args, ctx, b, label, detail, step);
-        if (verdict.trim() === 'DENY') return false;
-        if (verdict.trim() === 'ALLOW') return true;
-      } catch {
-        ctx.signal.throwIfAborted();
-      }
-    }
-    step.status = '待确认';
-    activity(ctx, b, '等你确认', 'waiting');
-    const allowed = await approve(ctx, b, label, detail);
-    step.approved = allowed;
-    return allowed;
-  }
+  const permit = toolPolicy({ bot, chat, engine, connection, judge, auth, pending, event, changed, activity });
   const mk = (name, effect, description, fields, execute, required) => ({
     name,
     effect,
@@ -454,7 +206,7 @@ export function workbench({ root, engine, enginePrivatePaths = [], emit = () => 
       workspace, skills: settings.skills, privatePaths, signal:ctx.signal, redact:protectedOutput.redact,
     };
     const built = [...(engine.nativeTools?.(toolContext) || []),
-      ...localTools(toolContext).filter(t => t.name === 'read_skill')];
+      ...skillTools(toolContext)];
     built.push(
       mk('list_bots', 'internal', '查询同事当前职责、模型、就绪状态、权限和能力', {}, async () =>
         JSON.stringify(
@@ -706,7 +458,9 @@ export function workbench({ root, engine, enginePrivatePaths = [], emit = () => 
         const safePreview = protectedOutput.redact(preview);
         const detail = {
           action: titles[t.name] || t.name,
-          target: protectedOutput.redact(target).slice(0, 4096),
+          target: t.effect === 'exec'
+            ? protectedOutput.redact((args.run_in_background ? '后台执行：' : '') + args.command)
+            : protectedOutput.redact(target).slice(0, 4096),
           preview: safePreview.slice(0, 1200),
           truncated: safePreview.length > 1200,
         };
@@ -828,6 +582,7 @@ export function workbench({ root, engine, enginePrivatePaths = [], emit = () => 
     const answer = await engine.runTurn({
       workspace, engineHome: join(root, 'engine-state', b.id),
       assertPath: readablePathGuard(workspace, privatePaths),
+      redact: protectedOutput.redact,
       bot: { ...b, role: prompt },
       connection: connection(b),
       messages: notes.length
@@ -1048,7 +803,7 @@ export function workbench({ root, engine, enginePrivatePaths = [], emit = () => 
     () => closed
   );
   function snapshot(id = 'kbot') {
-    const providers = engine.listProviders();
+
     return {
       bots: s.all(
         'SELECT id,name,role,connection,model,mode,engine FROM bots WHERE id NOT IN (SELECT id FROM archived_bots)'
@@ -1068,12 +823,7 @@ export function workbench({ root, engine, enginePrivatePaths = [], emit = () => 
         id
       ),
       busyChats: [...live.keys()],
-      connections: s.all('SELECT * FROM connections ' + defaultOrder).map((c) => ({
-        ...choices(c, providers),
-        credentialSource: credentialSource(c.id),
-        maskedKey: auth.get(c.id) ? '••••••••' : '',
-      })),
-      providers,
+      ...modelSettings.snapshot(),
       pending: [...pending.values()]
         .filter((p) => p.chat === id)
         .map(({ settle, chain, ...p }) => p),
@@ -1137,8 +887,7 @@ export function workbench({ root, engine, enginePrivatePaths = [], emit = () => 
       const owner = actor || (c.kind === 'direct' && members[0]);
       if (!owner || !members.includes(owner) || !bot(owner)) return [];
       const workspace = join(root, 'bots', owner, 'workspace');
-      const search = localTools({ workspace, privatePaths }).find((t) => t.name === 'search_files');
-      try { return await search.completeNames(query); }
+      try { return await completeNames({ workspace, privatePaths }, query); }
       catch (error) { if (error.code === 'ENOENT') return []; throw error; }
     },
     messageImage: parts.image,
@@ -1150,69 +899,14 @@ export function workbench({ root, engine, enginePrivatePaths = [], emit = () => 
         !/\.(md|txt|html?)$/i.test(path)
       )
         throw Error('请选择当前会话的文本交付文件');
-      const read = localTools({ workspace: root, privatePaths, redact: auth.redact }).find(
-        (t) => t.name === 'read_file'
-      );
-      const data = JSON.parse(await read.execute({ path }));
+      const data = await readPreview({ workspace: root, privatePaths }, path);
       return { text: auth.redact(data.text), more: data.next !== null };
     },
-    saveConnection,
+    ...modelSettings.api,
     saveBot,
     submit,
     run,
     tick: scheduler.tick,
-    removeKey(id) {
-      if (!s.one('SELECT id FROM connections WHERE id=?', id)) throw Error('找不到供应商连接');
-      auth.set(id, '');
-      s.run('DELETE FROM settings WHERE k=?', 'credential:' + id);
-      changed();
-    },
-    removeConnection(id) {
-      if (!s.one('SELECT id FROM connections WHERE id=?', id)) throw Error('找不到连接');
-      if (judge() === id) s.run("DELETE FROM settings WHERE k='judge'");
-      s.run("DELETE FROM settings WHERE k='defaultConnection' AND v=?", id);
-      s.run('UPDATE bots SET model=NULL WHERE connection=?', id);
-      s.run('DELETE FROM connections WHERE id=?', id);
-      s.run('DELETE FROM settings WHERE k=?', 'vision:' + id);
-      auth.set(id, '');
-      s.run('DELETE FROM settings WHERE k=?', 'credential:' + id);
-      changed();
-    },
-    setDefaultConnection(id) {
-      if (!s.one('SELECT id FROM connections WHERE id=?', id)) throw Error('找不到连接');
-      s.run("INSERT OR REPLACE INTO settings VALUES('defaultConnection',?)", id);
-      changed();
-    },
-    setJudge(id) {
-      if (id && !s.one('SELECT id FROM connections WHERE id=?', id)) throw Error('找不到裁判连接');
-      s.run("INSERT OR REPLACE INTO settings VALUES('judge',?)", id || '');
-      changed();
-    },
-    async testConnection(id) {
-      const draft = id && typeof id === 'object';
-      if (!draft && (!id || !s.one('SELECT id FROM connections WHERE id=?', id)))
-        throw Error('请先保存连接');
-      const c = draft ? withCredential(connectionDraft(id)) : connection({ connection: id });
-      const out = auth.scope(c.apiKey ? [c.apiKey] : []);
-      try {
-        await engine.runTurn({
-          singleRequest: true,
-          bot: { id: 'probe', name: '连接检查', role: '仅回复 OK' },
-          connection: c,
-          messages: [{ role: 'user', content: 'OK?' }],
-          tools: [],
-          signal: AbortSignal.timeout(30000),
-          onEvent: () => {},
-        });
-      } catch (error) {
-        throw Error(
-          out
-            .redact(error.name === 'TimeoutError' ? '模型连接测试超时' : error.message)
-            .slice(0, 600)
-        );
-      }
-      return out.redact('已连接 · ' + c.name + ' / ' + c.model);
-    },
     createGroup(v) {
       const id = s.createGroup(v.title, v.members);
       changed();
