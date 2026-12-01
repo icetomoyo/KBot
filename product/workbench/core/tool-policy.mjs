@@ -31,7 +31,7 @@ export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, p
         id,
         chat: ctx.chat,
         bot: b.id,
-        chain: ctx.chain,
+        chain: [...(ctx.policyChain || []),...ctx.chain],
         label,
         detail,
         settle: finish,
@@ -52,7 +52,8 @@ export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, p
     const effect = engineFor(b).classifyToolAction?.(t, args, scope) ?? t.effect;
     if (effect === 'deny') return false;
     if (effect === 'read') return 'read';
-    const participants = ctx.chain.map((id) => bot(id).mode);
+    const chain=[...(ctx.policyChain || []),...ctx.chain];
+    const participants = chain.map((id) => bot(id).mode);
     const mode =
       participants.includes('ask-on-write')
         ? 'ask-on-write'
@@ -76,7 +77,8 @@ export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, p
               role: 'user',
               content: auth.redact(
                 JSON.stringify({
-                  goal: ctx.goal,
+                  goal: ctx.policyGoal || ctx.goal,
+                  ...(ctx.policyGoal ? {assignedGoal:ctx.goal} : {}),
                   action: t.name,
                   target: label,
                   effect,
@@ -90,7 +92,7 @@ export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, p
           onEvent: () => {},
         });
         ctx.signal.throwIfAborted();
-        if (ctx.chain.some((id, i) => bot(id).mode !== participants[i]))
+        if (chain.some((id, i) => bot(id)?.mode !== participants[i]))
           return permit(t, args, ctx, b, label, detail, step, scope);
         if (ctx.review.denials < 3) {
           const outcome = decision(verdict);

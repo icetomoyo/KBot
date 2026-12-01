@@ -45,7 +45,7 @@ function render() {
   const mainName = document.createElement('strong');
   mainName.textContent = byId('kbot').name;
   const desc = document.createElement('small');
-  desc.textContent = '常驻主 Bot' + (state.waitingChats.includes('kbot') ? ' · 等你确认' : '');
+  desc.textContent = ['常驻主 Bot',byId('kbot').currentActivity].filter(Boolean).join(' · ');
   primary.append(mainName, desc);
   primary.classList.toggle('current', selected === 'kbot');
   $('restore').hidden = !state.archived.length;
@@ -58,19 +58,22 @@ function render() {
     const ranks = new Map(recentChats.map((id,i) => [id,i]));
     chats.sort((a,b) => (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity));
     for (const g of chats.slice(0, 5)) sidebar.add(g);
-    for (const g of chats) if (g.id === selected || state.waitingChats.includes(g.id) || state.busyChats.includes(g.id)) sidebar.add(g);
+    for (const g of chats) if (g.id === selected || byId(g.id)?.busy || state.waitingChats.includes(g.id) || state.busyChats.includes(g.id)) sidebar.add(g);
   }
   for (const g of sidebar) {
     const btn = document.createElement('button');
     btn.className = 'chat' + (g.id === selected ? ' current' : '');
     btn.append(chart(g, 30));
     const label = document.createElement('span');
-    label.textContent = g.title + (state.waitingChats.includes(g.id) ? ' · 等你确认' : '');
+    const colleague=g.kind==='direct' && byId(g.id);
+    const waiting=state.waitingChats.includes(g.id) || colleague?.waitingForApproval;
+    label.textContent = g.title + (waiting ? ' · 等你确认' : colleague?.busy ? ' · 工作中' : '');
+    if(colleague?.lastActiveAt) btn.title='最近活跃 '+new Date(colleague.lastActiveAt).toLocaleString();
     if (g.kind === 'direct' && state.bots.some((b) => b.id !== g.id && b.name === g.title)) {
       label.replaceChildren(resultLabel(label.textContent, byId(g.id).role || '同事 · ' + g.id.slice(-6)));
     }
     btn.append(label);
-    if (state.busyChats.includes(g.id) && !state.waitingChats.includes(g.id))
+    if ((state.busyChats.includes(g.id) || colleague?.busy) && !waiting)
       btn.classList.add('chat-busy');
     btn.onclick = () => switchChat(g.id);
     $(g.kind === 'group' ? 'groups' : 'people').append(btn);

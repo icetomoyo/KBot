@@ -129,3 +129,25 @@ test('多模态私聊只在引擎副本的原图之后追加上下文', async t 
   assert.doesNotMatch(input.body,/本轮上下文/);
   assert.equal(reply.body,'收到图片');
 });
+
+test('后台派单按原会话引用传递原图，校验收图人能力与引用归属',async t=>{
+  let reader,plain,received;
+  const {app,visual}=await setup(t,async turn=>{
+    const current=turn.messages.at(-1).content;
+    if(turn.bot.id===reader){
+      received=Buffer.from(current.find(block=>block.type==='image').bytes);
+      return '已核对原图';
+    }
+    const [ref]=current.match(/img:[a-f0-9]{32}/);
+    await assert.rejects(call(turn,'assign_task',{botId:reader,goal:'读图',imageRefs:['img:'+'0'.repeat(32)]}),/图片引用/);
+    await assert.rejects(call(turn,'assign_task',{botId:plain,goal:'读图',imageRefs:[ref]}),/无法接收图片/);
+    return call(turn,'assign_task',{botId:reader,goal:'读图',imageRefs:[ref]});
+  });
+  plain=app.saveBot({name:'文本助手',mode:'full-access'});
+  reader=app.saveBot({name:'视觉同事',mode:'full-access',connection:visual});
+  app.saveBot({id:'kbot',name:'KBot',mode:'full-access'});
+  app.submit({chat:'kbot',parts:['请后台读图',image]});
+  for(let i=0;i<200 && !app.snapshot().messages.some(m=>m.author==='system'&&m.body.includes('已核对原图'));i++) await delay(10);
+  assert.deepEqual(received,Buffer.from(image.data,'base64'));
+  assert.ok(app.snapshot().messages.some(m=>m.author==='system'&&m.body.includes('已核对原图')));
+});

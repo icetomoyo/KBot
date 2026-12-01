@@ -101,7 +101,15 @@ const server = createServer(async (req, res) => {
     chunk('> 本次在桌面窗口核对。\n\n- [x] 检查表格和任务列表\n\n<details><summary>查看依据</summary><p>流式正文和完成后的消息使用同一套排版。</p></details>\n\n[Markdown 规范](https://spec.commonmark.org/)');
     chunk('', 'stop'); res.end('data: [DONE]\n\n'); return;
   }
-  if (latest.content === '图文专员最近交付了什么？') {
+  if (latest.content === '把独立汇总派到图文专员后台') {
+    out=tool('assign_task',{botId:ids.writer,goal:'准备后台交付样例'});
+  } else if (latest.role==='tool' && history.at(-2)?.tool_calls?.[0]?.function?.name==='assign_task') {
+    out={content:latest.content.includes('已派单')?'图文专员已接到后台派单。':'派单没有受理。'};
+  } else if(latest.role==='user' && String(latest.content).includes('的后台派单：准备后台交付样例')) {
+    out=tool('write',{path:join(root,'background-note.md'),content:'本次后台核对为 17 台'});
+  } else if(latest.role==='tool' && String(history.at(-2)?.tool_calls?.[0]?.function.arguments).includes('background-note.md')){
+    out={content:'已核对，本次为 17 台。'};
+  } else if (latest.content === '图文专员最近交付了什么？') {
     out = tool('get_bot_work',{botId:ids.writer});
   } else if (latest.role==='tool' && history.at(-2)?.tool_calls?.[0]?.function?.name==='get_bot_work') {
     const work=JSON.parse(latest.content);
@@ -693,6 +701,16 @@ async function verifyOffline(ev) {
   await send('图文专员最近交付了什么？');
   await until(()=>ev('document.querySelector("#thread").innerText.includes("从工作记录查到：actions.md")'),'主 Bot 没有查到另一段私聊的文件交付');
   await idle();
+  await send('把独立汇总派到图文专员后台');
+  await btn('#decisions button','允许一次');
+  await until(()=>ev('document.querySelector("#thread").innerText.includes("已接到后台派单") && document.querySelector("#people").innerText.includes("图文专员 · 等你确认")'),'原私聊或侧栏缺少后台任务状态');
+  await send('预算 $500');
+  await until(()=>ev('document.querySelector("#thread .message:last-child")?.innerText.includes("已收到预算金额")'),'后台任务阻塞了主 Bot');
+  await btn('#people button','图文专员');
+  await btn('#decisions button','允许一次');
+  await click('primaryBot');
+  await until(()=>ev('document.querySelector("#speaker").dataset.chat==="kbot" && [...document.querySelectorAll("#thread .system .file")].some(b=>b.textContent.includes("background-note.md"))'),'后台交付未返回来源私聊');
+  assert.equal(await readFile(join(root,'background-note.md'),'utf8'),'本次后台核对为 17 台');
   await btn('#people button','图文专员');
   await until(()=>ev('document.querySelector("#head").innerText.includes("图文专员")'),'专员私聊未打开');
   if (process.platform === 'win32') {

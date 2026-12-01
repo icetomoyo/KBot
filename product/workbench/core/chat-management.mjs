@@ -1,9 +1,10 @@
-export function chatManagement(s, active, changed, reset) {
+export function chatManagement(s, active, changed, reset, beforeClear) {
   const chat = (id) => s.one('SELECT * FROM chats WHERE id=?', id);
   function idle(id) {
     if (active.has(id)) throw Error('请先停止本对话的工作，结束后再操作');
   }
   function clear(id) {
+    beforeClear(id);
     for (const table of ['bot_work','messages', 'tool_notes', 'delegations', 'files', 'inflight','queued_inputs'])
       s.run('DELETE FROM ' + table + ' WHERE chat=?', id);
   }

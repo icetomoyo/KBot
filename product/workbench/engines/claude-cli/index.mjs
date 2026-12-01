@@ -89,8 +89,11 @@ export function claudeEngine({executable=process.env.KBOT_CLAUDE_BIN,prefix=[]}=
         return ctx.assertPath(path);
       }
       return [
-        { name:'read_file',effect:'read',description:'从自己的工作目录读取 UTF-8 文本',inputSchema:schema({path:'相对路径'}),
-          async execute({path}) {return JSON.stringify(await readPreview(ctx,target(path)));} },
+        { name:'read_file',effect:'read',description:'读取自己工作目录的 UTF-8 文本或团队已登记的交付文件',inputSchema:schema({path:'工作目录相对路径或交付索引中的路径'}),
+          async execute({path}) {
+            const shared=typeof path==='string' && isAbsolute(path) && ctx.sharedPath?.(path);
+            return JSON.stringify(await readPreview(ctx,shared ? ctx.assertPath(path) : target(path)));
+          } },
         { name:'write_file',effect:'write',description:'在自己的工作目录写入 UTF-8 文本',inputSchema:schema({path:'相对路径',content:'正文'}),
           async execute({path,content}) {const file=target(path);await writeFile(file,content,{signal:ctx.signal});return file;} },
       ];

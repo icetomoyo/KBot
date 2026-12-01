@@ -1,3 +1,4 @@
+import {teamWorkTools} from './team-work-tools.mjs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
@@ -27,7 +28,7 @@ function toolTarget(name, args, bot) {
   }
   if (['read_file','write_file','edit_file','multi_edit','insert_after_anchor','undo','list_files','search_files'].includes(name))
     return String(args.path || '').split(/[\\/]/).filter(Boolean).at(-1) || (['list_files','search_files'].includes(name) ? '工作目录' : '');
-  if (name === 'delegate_to_bot' || name === 'get_bot_work') return bot(args.botId)?.name;
+  if (['delegate_to_bot','assign_task','get_bot_work','schedule_task','list_team_deliverables'].includes(name) && args.botId) return bot(args.botId)?.name;
   if (name === 'call_mcp' || name === 'list_mcp_tools') return [args.server,args.tool].filter(Boolean).join(' / ');
   if (['read_skill','create_bot','rename_bot'].includes(name)) return args.name;
   return '';
@@ -50,7 +51,7 @@ function withTurnContext(messages, time, memory, notes, recent) {
 }
 
 export function turnRunner({ root, s, auth, active, live, parts, integrations, extras, privatePaths,
-  engineFor, memories, work, pending, modelSettings: { connection, publicBot, availableModels }, bot, chat, botCreation, saveBot,
+  engineFor, memories, work, pending, assignments, modelSettings: { connection, publicBot, availableModels }, bot, chat, botCreation, saveBot,
   permit, activity, event, changed, clock, createDuty, toolsVersion }) {
   const mk = (name, effect, description, fields, execute, required) => ({
     name,
@@ -70,24 +71,13 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
       settings = integrations.resolved();
     const assertPath = readablePathGuard(workspace, privatePaths);
     const toolContext = {
-      assertPath,
+      assertPath,sharedPath:work.sharedPath,
       workspace, skills: settings.skills, privatePaths, signal:ctx.signal, redact:protectedOutput.redact,
     };
     const built = [...(engine.nativeTools?.(toolContext) || []),
       ...skillTools(toolContext)];
     built.push(
-      mk('list_bots', 'internal', '查询同事 ID、配置和能力。查最近工作及交付请用 get_bot_work。', {}, async () =>
-        JSON.stringify(
-          work.roster(s.all('SELECT * FROM bots WHERE id NOT IN (SELECT id FROM archived_bots)').map(publicBot),pending)
-        )
-      ),
-      mk('read_my_work','read','核对本人历史工作与发言。仅按本次委托范围反馈。',{chatId:'可选会话 ID',query:'可选关键词',limit:{type:'integer'}},args=>
-        JSON.stringify(work.readOwn(b.id,args)),[]),
-      mk('get_bot_work','read','按同事 ID 核实当前可见的工作、最近回复、工具活动、交付文件名和委托。只返回工作元数据。',{botId:'同事 ID，可从 list_bots 获取'},({botId})=>{
-        const target = bot(botId);
-        if (!target) throw Error('找不到这位同事，请先核对同事名册');
-        return JSON.stringify(work.inspect(ctx,b.id,target));
-      }),
+      ...teamWorkTools({mk,s,work,pending,publicBot,ctx,b,bot,assignments,createDuty}),
       mk('list_model_connections', 'internal', '查询工作台已配置凭据的连接、可选模型及能力，供创建同事时选用', {}, async () => JSON.stringify(availableModels())),
       mk(
         'create_bot',
@@ -157,7 +147,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
         async (a) => {
           const h = bot(a.botId);
           if (!h) throw Object.assign(Error('同事不存在'), { code: 'E_BOT_UNKNOWN' });
-          if (ctx.chain.includes(h.id))
+          if ([...(ctx.policyChain || []),...ctx.chain].includes(h.id))
             throw Object.assign(Error('委托循环'), { code: 'E_DELEGATION_CYCLE' });
           const target = publicBot(h);
           if (!target.configured) throw Object.assign(Error('同事连接未就绪'), { code: 'E_BOT_CONNECTION' });
@@ -207,35 +197,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
       mk('list_memories', 'read', '列出自己的长期记忆条目', {}, async () => JSON.stringify(memories.listMemories(b.id))),
       mk('save_memory', 'write', '新增或更新一个主题，不影响其他记忆', {topic:'主题',content:'要记住的内容'}, a => memories.saveMemory({...a,bot:b.id})),
       mk('delete_memory', 'write', '忘记指定主题', {topic:'主题'}, a => memories.deleteMemory({bot:b.id,topic:a.topic})),
-      mk(
-        'schedule_task',
-        'write',
-        '建立本人长期职责。支持秒数间隔、本机日历定时、文件或目录变化。',
-        {
-          goal: '职责目标',
-          kind: { type: 'string', enum: ['timer', 'watch','schedule'] },
-          seconds: { type: 'integer' },
-          firstAt: '首次到点的 ISO 日期时间，可含时区',
-          frequency: {type:'string',enum:['daily','weekdays','weekly']}, time:'本机时间 HH:MM',
-          weekday:{type:'integer',minimum:0,maximum:6,description:'weekly 时指定；0 周日，1 周一'},
-          path: '观察的文件或目录绝对路径',
-          missed: { type: 'string', enum: ['merge', 'skip'] },
-        },
-        (a) => createDuty({ ...a, chat: ctx.chat, bot: b.id }),
-        ['goal', 'kind']
-      ),
-      mk(
-        'list_duties',
-        'read',
-        '查看本人负责的职责。主 Bot 可查看团队职责的负责人、目标与状态。',
-        {},
-        async () =>
-          JSON.stringify(
-            b.id === 'kbot'
-              ? s.all('SELECT bot,goal,enabled,state,due FROM duties')
-              : s.all('SELECT goal,enabled,state,due FROM duties WHERE bot=?', b.id)
-          )
-      )
+
     );
     if (ctx.duty)
       built.push(
@@ -268,7 +230,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
           signal: ctx.signal,
         }))
       );
-    const owner = ctx.chain.at(-2) ?? b.id;
+    const owner = ctx.assignment?.id || ctx.chain.at(-2) || b.id;
     const notes = s.all(
       'SELECT note FROM (SELECT seq,note FROM tool_notes WHERE chat=? AND bot=? AND owner=? ORDER BY seq DESC LIMIT 12) ORDER BY seq',
       ctx.chat,
@@ -325,12 +287,16 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
           list_mcp_tools: '查询 MCP 工具',
           list_bots: '查看同事名册',
           get_bot_work: '查看同事工作记录',
+          read_my_work:'回顾本人工作',assign_task:'派发后台工作',list_team_deliverables:'查找团队交付',
           schedule_task: '建立长期职责',
           call_mcp: '调用 MCP',
           web_search: '联网搜索',
           web_fetch: '读取网页',
         };
-        const target =
+        const receiver = ['assign_task','schedule_task'].includes(t.name) && args.botId && assignments.target(args.botId);
+        const trigger = t.name!=='schedule_task' ? '' : args.kind==='watch' ? '观察 '+args.path :
+          args.kind==='schedule' ? [args.frequency,args.weekday,args.time].filter(v=>v!==undefined).join(' ') : '每 '+(args.seconds??3600)+' 秒';
+        const target = receiver ? [receiver.name,args.goal,trigger].filter(Boolean).join(' · ') :
           ['read_file', 'write_file', 'edit_file', 'multi_edit', 'insert_after_anchor', 'list_files', 'search_files'].includes(t.name) &&
           typeof args.path === 'string'
             ? resolve(workspace, args.path)
@@ -450,7 +416,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
     });
     const prompt = [
       b.role,
-      '用户询问同事正在做什么、上次做过什么或交付了什么时，先用 get_bot_work 核实，必要时用 list_bots 查 ID。依据实际记录回答，区分进行中、已回复、回复关联的交付物和长期职责。空结果只表示在所示范围内没有相应记录，不代表从未工作。本人近期工作索引可跨会话辅助回忆；文件名不是已读正文。需要结论可请原同事核对，缺少可共享材料时请用户引用。delegate_to_bot 会等待回复，schedule_task 给执行此工具的同事本人设职责。',
+      '询问同事工作先查 list_bots 或 get_bot_work，需要结论可请本人用 read_my_work 核对。空记录只表示本次可见范围，已回复和实际交付要区分。快问用 delegate_to_bot，独立后台工作用 assign_task，长期职责用 schedule_task。查团队产物用 list_team_deliverables，回答内容前读取实际文件。',
       '联网调研时，在关键结论旁用 Markdown 链接标出实际依据的具体网页，优先一手来源。区分已读取的原文与仅见的检索摘要；未能核实的结论标为待核实，不要猜测或补造链接。',
       '当前模型：' + (connection(b)?.model || b.model || engine.name) + '；图片输入：' + (publicBot(b).capabilities.imageInput ? '支持' : '仅接收附件引用，图片理解需有视觉能力的同事协助') + '。',
       '你可以自己工作，也可以按需要用 list_bots 查询同事当前职责、模型、可用状态和能力，再决定是否委托。只有收到原图才可自行判断图中内容；只有引用时可通过 delegate_to_bot 的 imageRefs 交给合适的同事。按用户指定的分享范围办。没有合适同事时，可用 list_model_connections 查模型，再提议或创建合适的同事；无可用模型时请用户配置。',
@@ -486,7 +452,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
       redact: protectedOutput.redact,
       bot: { ...b, role: prompt },
       sessionKey: { chatId: ctx.chat, botId: b.id },
-      delegated: !!ctx.nested, group: !ctx.nested && chat(ctx.chat)?.kind === 'group',
+      delegated: !!ctx.nested || !!ctx.assignment, group: !ctx.nested && chat(ctx.chat)?.kind === 'group',
       connection: connection(b),
       messages: withTurnContext(messages, clock(), memories.summary(b.id), notes,
         work.selfIndex(ctx,b.id,protectedOutput.redact)),

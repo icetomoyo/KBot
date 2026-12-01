@@ -10,21 +10,22 @@ export function botWork(store, clock, redact, guard) {
     topic TEXT NOT NULL DEFAULT '',summary TEXT NOT NULL DEFAULT '',outputs TEXT NOT NULL DEFAULT '[]');
     CREATE INDEX IF NOT EXISTS bot_work_actor ON bot_work(bot,started);
     CREATE INDEX IF NOT EXISTS bot_work_reply ON bot_work(replySeq) WHERE replySeq IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS messages_author_seq ON messages(author,seq);
     UPDATE bot_work SET state='中断待核对' WHERE state='进行中';
     CREATE VIEW IF NOT EXISTS team_outputs AS
       SELECT w.bot,w.chat,w.origin,j.value AS path,COALESCE(w.ended,w.started) AS stamp FROM bot_work w,json_each(w.outputs) j
       WHERE w.origin<>'delegation' OR NOT EXISTS(SELECT 1 FROM chats c WHERE c.id=w.chat AND c.kind='group')
       UNION ALL SELECT m.author,m.chat,'legacy',l.ref,m.stamp FROM messages m JOIN reply_links l ON l.seq=m.seq
       WHERE l.kind='files' AND NOT EXISTS(SELECT 1 FROM bot_work w WHERE w.replySeq=m.seq);`);
-  function start({id,chat,bot,origin,parent=null,requester=null,duty=null,goal=''}) {
+  function start({id,chat,bot,origin,parent=null,requester=null,duty=null,goal='',state='进行中'}) {
     const topic = redact(goal).trim().split(/\r?\n/,1)[0].slice(0,200);
-    store.run("INSERT INTO bot_work(id,chat,bot,origin,parent,requester,duty,state,started,topic) VALUES(?,?,?,?,?,?,?,'进行中',?,?)",
-      id,chat,bot,origin,parent,requester,duty,clock(),topic);
+    store.run("INSERT INTO bot_work(id,chat,bot,origin,parent,requester,duty,state,started,topic) VALUES(?,?,?,?,?,?,?,?,?,?)",
+      id,chat,bot,origin,parent,requester,duty,state,clock(),topic);
     return id;
   }
   function finish(id,state,seq=null,reply='') {
     if (state==='静默结束') store.run("DELETE FROM bot_work WHERE id=? AND outputs='[]' AND NOT EXISTS(SELECT 1 FROM bot_work WHERE parent=?)",id,id);
-    store.run("UPDATE bot_work SET state=?,ended=?,replySeq=?,summary=? WHERE id=? AND state='进行中'",
+    store.run("UPDATE bot_work SET state=?,ended=?,replySeq=?,summary=? WHERE id=? AND state IN ('进行中','排队中')",
       state,clock(),seq,redact(reply).trim().split(/\r?\n/,1)[0].slice(0,300),id);
   }
   function file(id,path) {
@@ -74,19 +75,26 @@ export function botWork(store, clock, redact, guard) {
   // A Bot may recognise its own past work across rooms. Private titles and
   // filenames stay in their audience; an index entry alone grants no file access.
   function selfIndex(ctx,id,redact=s=>s) {
-    const rows = store.all(`SELECT chat,origin,state,started,outputs FROM (
-      SELECT chat,origin,state,started,outputs FROM bot_work WHERE bot=? AND id<>?
-      UNION ALL SELECT m.chat,'legacy','已回复',m.stamp,(SELECT json_group_array(l.ref) FROM reply_links l
+    const rows = store.all(`SELECT chat,origin,state,started,updatedAt,outputs FROM (
+      SELECT chat,origin,state,started,COALESCE(ended,started) AS updatedAt,outputs FROM bot_work WHERE bot=? AND id<>?
+      UNION ALL SELECT m.chat,'legacy','已回复',m.stamp,m.stamp,(SELECT json_group_array(l.ref) FROM reply_links l
         WHERE l.seq=m.seq AND l.kind='files') FROM messages m WHERE m.author=?
         AND NOT EXISTS(SELECT 1 FROM bot_work w WHERE w.replySeq=m.seq)
         AND m.seq NOT IN (SELECT n.value FROM reply_links l,json_each(l.ref,'$.notes') n WHERE l.kind='progress' AND n.type='integer')
-      ) ORDER BY started DESC LIMIT 3`,id,ctx.workId,id);
-    return rows.map(({chat,origin,state,started,outputs})=>{
-      const names=JSON.parse(outputs).map(name=>win32.basename(name));
+      ) ORDER BY updatedAt DESC,started DESC LIMIT 3`,id,ctx.workId,id);
+    return rows.map(({chat,origin,state,started,updatedAt,outputs})=>{
+      const paths=JSON.parse(outputs), names=paths.map(name=>win32.basename(name));
       const shareNames = origin!=='delegation' || chat===ctx.chat && !ctx.group;
-      return {origin,state,started,outputCount:names.length,...(shareNames?{deliveries:names.slice(0,3).map(redact)}:{}),
+      return {origin,state,started,updatedAt,outputCount:names.length,...(shareNames?{deliveries:names.slice(0,3).map(n=>redact(n).slice(0,120)),
+        paths:paths.filter(p=>p.length<=300 && available(p)).slice(0,2)}:{}),
         ...(origin==='legacy'?{attribution:'回复关联，实际制作者未知'}:{})};
     });
+  }
+  function available(path) {
+    try {return redact(path)===path && statSync(guard(path)).isFile();} catch {return false;}
+  }
+  function sharedPath(path) {
+    return !!store.one('SELECT 1 FROM team_outputs t JOIN bots b ON b.id=t.bot WHERE t.path=? AND NOT EXISTS(SELECT 1 FROM archived_bots a WHERE a.id=b.id) LIMIT 1',path) && available(path);
   }
   function deliverables({botId=null,query=''}={},limit=20) {
     const result=[],seen=new Set();
@@ -96,7 +104,7 @@ export function botWork(store, clock, redact, guard) {
       const name=win32.basename(row.path),key=row.bot+'\n'+row.path;
       if (seen.has(key) || !name.toLowerCase().includes(query.toLowerCase())) continue;
       seen.add(key);
-      try { if (!statSync(guard(row.path)).isFile() || redact(row.path)!==row.path) continue; } catch {continue;}
+      if(!available(row.path)) continue;
       result.push({name,path:row.path,botId:row.origin==='legacy'?null:row.bot,botName:row.origin==='legacy'?null:row.botName,
         replyBotId:row.bot,attribution:row.origin==='legacy'?'回复关联，实际制作者未知':'实际写入',chat:row.chat,updatedAt:row.stamp,goal:name});
       if(result.length===limit) break;
@@ -126,11 +134,12 @@ export function botWork(store, clock, redact, guard) {
         lastActiveAt:recent.get(b.id)?.lastActiveAt??null,dutyCount:duties.get(b.id)??0};
       if(details){
         result.recentDeliveries=deliverables({botId:b.id},5);
-        result.recentWork=selfIndex({workId:''},b.id).map(r=>({source:r.origin,status:r.state,updatedAt:r.started,
-          goal:r.deliveries?.join('、') || '同事工作记录',deliverables:r.deliveries||[],attribution:r.attribution}));
+        const titles={direct:'私聊答复',group:'群内工作',delegation:'同事咨询',assignment:'后台派单',duty:'长期职责',legacy:'历史回复'};
+        result.recentWork=selfIndex({workId:''},b.id).map(r=>({source:r.origin,status:r.state,updatedAt:r.updatedAt,
+          goal:r.deliveries?.join('、') || titles[r.origin],deliverables:r.deliveries||[],attribution:r.attribution}));
       }
       return result;
     });
   }
-  return {start,finish,file,inspect,selfIndex,roster,readOwn,deliverables};
+  return {start,finish,file,inspect,selfIndex,roster,readOwn,deliverables,sharedPath};
 }

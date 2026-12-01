@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { turnRunner } from './turn-runner.mjs';
 import { botWork } from './bot-work.mjs';
+import { teamAssignments } from './team-assignments.mjs';
 import { engineRegistry } from '../engines/registry.mjs';
 import { botMemories } from './memories.mjs';
 import { readablePathGuard } from './path-policy.mjs';
@@ -91,7 +92,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
   const changed = () => event({ type: 'changed' });
   const queue = messageQueue(s);
   const memories = botMemories(s,changed,auth.redact,clock);
-  const management = chatManagement(s, active, changed, key => Promise.all(engines.list().map(e => e.resetSession?.(key))));
+  const management = chatManagement(s, active, changed, key => Promise.all(engines.list().map(e => e.resetSession?.(key))),id=>assignments.beforeClear(id));
   const parts = messageParts(s);
   const integrations = integrationSettings(s, auth, extras);
   let integrationVersion = 0;
@@ -101,6 +102,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
   const modelSettings = modelConnections({ s, auth, engines, root, changed });
   const work = botWork(s,clock,auth.redact,readablePathGuard(root,privatePaths));
   const { judge, choices, connection, publicBot } = modelSettings;
+  const assignments=teamAssignments({s,work,queue,bot,publicBot,parts,drain,changed,redact:auth.redact});
   const transcript = (id, actor, vision = false) => {
     const imageSeq = vision ? parts.latest(id, actor) : null;
     return s
@@ -232,7 +234,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
   }
   const permit = toolPolicy({ bot, chat, engineFor, connection, judgeBot: () => judge() && s.one('SELECT id AS connection,engine FROM connections WHERE id=?', judge()), auth, pending, event, changed, activity });
   const execute = turnRunner({
-    root, s, auth, active, live, parts, integrations, extras, privatePaths, engineFor, modelSettings, memories, work, pending,
+    root, s, auth, active, live, parts, integrations, extras, privatePaths, engineFor, modelSettings, memories, work, pending, assignments,
     bot, chat, botCreation, saveBot, permit, activity, event, changed, clock,
     createDuty: v => scheduler.create(v), toolsVersion: () => integrationVersion,
   });
@@ -252,7 +254,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
       }) || roster[0]
     );
   }
-  async function run({ chat: id, actor, text, scheduled, prepared, queuedId }) {
+  async function run({ chat: id, actor, text, scheduled, prepared, queuedId, assignment }) {
     const c = chat(id);
     if (!c) throw Error('找不到对话');
     const members = JSON.parse(c.members),
@@ -276,16 +278,18 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
       if (progress && (steps.length || progress.thinking || progress.notes.length))
         s.run('INSERT INTO reply_links VALUES(?,?,?)', seq, 'progress', JSON.stringify(progress));
     }
-    let userSeq, currentWork, turnFailed = false;
+    let userSeq, currentWork, assignedImages, turnFailed = false;
     try {
       lastCompleted.delete(id);
       if (!scheduled)
         s.atomic(() => {
           if (queuedId && !queue.remove(id,queuedId).changes) throw Error('排队消息已移除');
-          userSeq = s.append(id, 'user', text).lastInsertRowid;
+          if (assignment) assignedImages=assignments.claim(assignment);
+          userSeq = s.append(id, assignment?.issuer || 'user', text).lastInsertRowid;
           if (prepared) parts.save(userSeq, prepared);
           s.run('INSERT INTO inflight VALUES(?,?,?)', id, actor, '');
         });
+      if(assignment) currentWork=assignment.id;
       changed();
       const messages = scheduled
         ? [
@@ -351,12 +355,13 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
           entry.progress = { id: turnId + '/' + member.id, notes: [], thinking: false };
         }
         const links = { files: new Set(), delegations: new Set() };
-        currentWork = work.start({id:turnId+'/'+member.id,chat:id,bot:member.id,
+        currentWork = assignment?.id || work.start({id:turnId+'/'+member.id,chat:id,bot:member.id,
           origin:scheduled?'duty':c.kind,duty:scheduled?.id,goal:text});
         reply = await execute(
           {
             chat: id,
             workId: currentWork,
+            assignment,policyChain:assignment?.chain,policyGoal:assignment?.policyGoal,
             group: c.kind === 'group',
             goal: text,
             links,
@@ -368,7 +373,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
             discussion,
           },
           member,
-          scheduled
+          assignment ? [{role:'user',content:assignedImages.length?[{type:'text',text},...assignedImages]:text}] : scheduled
             ? messages
             : transcript(id, member.id, publicBot(member).capabilities.imageInput)
         );
@@ -376,6 +381,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
           s.atomic(() => {
             const seq = s.append(id, member.id, reply).lastInsertRowid;
             work.finish(currentWork,'已回复',seq,reply);
+            if(assignment) assignments.report(assignment,'已回复',reply,links.files);
             saveActivity(seq);
             for (const [kind, refs] of Object.entries(links))
               for (const ref of refs)
@@ -402,15 +408,18 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
         );
         saveActivity(message.lastInsertRowid);
         if (currentWork) work.finish(currentWork,controller.signal.aborted?'已取消':'未完成',message.lastInsertRowid);
+        if (currentWork && assignment) assignments.report(assignment,controller.signal.aborted?'已取消':'未完成','请在接单同事的私聊核对');
       });
       else if (currentWork) work.finish(currentWork,controller.signal.aborted?'已取消':'未完成');
       throw e;
     } finally {
       if (!controller.signal.aborted && !turnFailed) lastCompleted.set(id,turnId);
       if (!scheduled) s.run('DELETE FROM inflight WHERE chat=?', id);
+      const participants=active.get(id)?.participants || [];
       active.delete(id);
       live.delete(id);
       if (!closed) drain(id);
+      if (!closed) for(const participant of participants) if(participant!==id) drain(participant);
       changed();
     }
   }
@@ -442,9 +451,9 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
   function snapshot(id = 'kbot') {
 
     return {
-      bots: s.all(
+      bots: work.roster(s.all(
         'SELECT id,name,role,connection,model,mode,engine,effort FROM bots WHERE id NOT IN (SELECT id FROM archived_bots)'
-      ),
+      ),pending,false),
       archived: s.all('SELECT id,name FROM bots WHERE id IN (SELECT id FROM archived_bots)'),
       chats: s
         .all('SELECT * FROM chats WHERE id NOT IN (SELECT id FROM archived_bots)')
@@ -495,12 +504,19 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     return { chat:c.id, actor:v.actor, text:v.text, prepared };
   }
   function drain(chat) {
+    if (closed) return;
     const first = queue.head(chat);
-    if (!first || first.paused || active.has(chat) || closed) return;
+    if (!first || first.paused || active.has(chat)) return;
     const pause = e => { queue.pause(chat,auth.redact(e.message).slice(0,160)); changed(); };
     try {
-      const input = prepareInput({...queue.input(first.id),chat});
-      void run({...input,queuedId:first.id}).catch(e => {
+      const payload=queue.input(first.id);
+      if(payload.assignment){
+        if(s.one("SELECT 1 FROM bot_work WHERE bot=? AND state='进行中'",chat)) return;
+        try { assignments.validate(payload.assignment); }
+        catch(e){assignments.remove(chat,first.id,auth.redact(e.message));changed();setImmediate(()=>drain(chat));return;}
+      }
+      const input = prepareInput({...payload,chat});
+      void run({...input,queuedId:first.id,assignment:payload.assignment}).catch(e => {
         // Errors before claiming the head need an explicit retry. Later errors
         // already paused the remaining messages in the turn's catch block.
         if (queue.head(chat)?.id === first.id) pause(e);
@@ -573,7 +589,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     ...modelSettings.api,
     saveBot,
     submit,
-    run,
+    run: ({chat,actor,text,prepared})=>run({chat,actor,text,prepared}),
     tick: scheduler.tick,
     createGroup(v) {
       const id = s.createGroup(v.title, v.members);
@@ -595,7 +611,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
       changed();
       return true;
     },
-    removeQueued({chat,id}) { queue.remove(chat,id); changed(); },
+    removeQueued({chat,id}) { assignments.remove(chat,id); changed(); },
     resumeQueue(chat) {
       if (active.has(chat)) throw Error('请等当前工作结束');
       queue.pause(chat,''); drain(chat); changed();
