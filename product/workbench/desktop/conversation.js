@@ -1,4 +1,4 @@
-import { appendProgressNotes, liveWorkLog, processSummary } from './work-progress.js';
+import { appendProgressNotes, liveWorkLog, processSummary, progressForReplies } from './work-progress.js';
 import { createRichRenderer } from './markdown.mjs';
 import { $, esc, call, state, selected, avatars, action, notice, byId, botFace, avatar, chart, modeLabels, botEngine, botConnection, avatarState } from "./view-elements.js";
 export function conversationView({editor, panel, openSettings, schedule, checkImageInput}) {
@@ -71,9 +71,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
   }
   function renderChat(c) {
     const live = state.live.find((l) => l.chat === selected);
-    // Keep the original transcript for the engine. Fold only explicitly linked progress notes.
-    const progressByReply = new Map(state.replyLinks.filter(l => l.kind === 'progress')
-      .map(l => [l.seq, JSON.parse(l.ref)]));
+    const progressByReply = progressForReplies(c, state.messages, state.replyLinks);
     const folded = new Set(live?.progress?.notes);
     for (const progress of progressByReply.values()) for (const seq of progress.notes) folded.add(seq);
     const visible = state.messages.filter(m => !folded.has(m.seq));
@@ -230,7 +228,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
           summary.append(' · ', botFace(id, 22), byId(id)?.name || '同事');
         }
         details.append(summary);
-        appendProgressNotes(details, progress, state.messages);
+        appendProgressNotes(details, progress, state.messages, renderMarkdown);
         const list = document.createElement('ol');
         list.className = 'reply-steps';
         if (steps.length) details.append(list);

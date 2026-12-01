@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdir, mkdtemp, readFile, writeFile, stat } from 'node:fs/promises';
@@ -942,7 +943,24 @@ async function verifyOffline(ev) {
   await ev.capture('group-review');
   const count = requests.length;
   await close();
+  // Reopen the same shape of untagged research history written by older releases.
+  const legacyDb = new DatabaseSync(join(root, 'workbench.sqlite'));
+  let reportSeq;
+  try {
+    const insert = legacyDb.prepare("INSERT INTO messages(chat,author,body,stamp) VALUES('kbot',?,?,?)");
+    insert.run('user','请补查资料',Date.now());
+    for (let i=1;i<=5;i++) insert.run('kbot','此前发言 **'+i+'**',Date.now());
+    reportSeq = Number(insert.run('kbot','历史调研报告',Date.now()).lastInsertRowid);
+    legacyDb.prepare('INSERT INTO reply_links VALUES(?,?,?)').run(reportSeq,'activity',
+      JSON.stringify([{actorId:'kbot',actor:'KBot',label:'联网搜索',status:'已完成'}]));
+  } finally { legacyDb.close(); }
   ev = await open();
+  await click('primaryBot');
+  const historical = '#thread .message[data-seq="'+reportSeq+'"]';
+  await until(()=>ev('document.querySelector('+JSON.stringify(historical+' summary')+')?.textContent.includes("5 条此前发言")'),'历史调研未折叠');
+  assert.ok(await ev('!document.querySelector("#thread").innerText.includes("此前发言 1") && document.querySelector("#thread").innerText.includes("历史调研报告")'));
+  await ev('document.querySelector('+JSON.stringify(historical+' summary')+').click()');
+  await until(()=>ev('document.querySelectorAll('+JSON.stringify(historical+' details[open] .legacy-note strong')+').length===5'),'旧私聊的五段原文未能展开');
   await btn('#groups button', '协作群');
   await until(
     () => ev('document.querySelectorAll("#thread .message.mine .ref-chip").length===4'),
