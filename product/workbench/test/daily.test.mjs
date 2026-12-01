@@ -87,7 +87,7 @@ test('连接检查只发送一次；失败脱敏，独立裁判与执行连接�
       if (fail) throw Error('拒绝 ' + turn.connection.apiKey);
       return 'OK';
     }
-    if (!turn.tools.length) return 'ALLOW';
+    if (!turn.tools.length) return '{"decision":"allow"}';
     return turn.tools
       .find((x) => x.name === 'write_file')
       .execute({ path: join(root, 'output.md'), content: 'ok' });

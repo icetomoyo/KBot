@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { workbench } from './core/workbench.mjs';
-import * as engine from './engines/kodax/index.mjs';
+import { loadEngines } from './engines/registry.mjs';
 import { extensions } from './engines/kodax/extensions.mjs';
 // The packaged Host reuses Electron's Node runtime. Child tools run in the user's normal environment.
 if (process.versions.electron) delete process.env.ELECTRON_RUN_AS_NODE;
@@ -9,12 +9,13 @@ const root = resolve(
   process.env.KBOT_WORKBENCH_HOME ||
     join(process.env.LOCALAPPDATA || homedir(), 'KBot', 'workbench')
 );
-const enginePrivatePaths = engine.initializeHost(root);
+const engines = await loadEngines();
+const enginePrivatePaths = engines.list().flatMap(adapter => adapter.initializeHost?.(root) || []);
 const extras = extensions();
 const send = (m) => {
   if (process.connected) process.send(m);
 };
-const app = workbench({ root, engine, extras, enginePrivatePaths, emit: (e) => send({ event: e }) });
+const app = workbench({ root, engines, extras, enginePrivatePaths, emit: (e) => send({ event: e }) });
 const allowed = new Set([
   'snapshot',
   'previewDelivery',

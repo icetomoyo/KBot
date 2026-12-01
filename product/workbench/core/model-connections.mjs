@@ -2,15 +2,17 @@ import { randomUUID } from 'node:crypto';
 
 const clean = (s) => typeof s === 'string' ? s.trim() : '';
 
-export function modelConnections({ s, auth, engine, root, changed }) {
+export function modelConnections({ s, auth, engines, root, changed }) {
   const judge = () => s.one("SELECT v FROM settings WHERE k='judge'")?.v || null;
   const defaultOrder =
-    "ORDER BY (id=COALESCE((SELECT v FROM settings WHERE k='defaultConnection'),'')) DESC, rowid";
+    "ORDER BY (id=COALESCE((SELECT v FROM settings WHERE k=CASE WHEN connections.engine='kodax' THEN 'defaultConnection' ELSE 'defaultConnection:'||connections.engine END),'')) DESC, rowid";
   function credentialSource(id) {
     if (auth.get(id)) return 'file';
     return s.one('SELECT v FROM settings WHERE k=?', 'credential:' + id)?.v || 'none';
   }
-  function choices(c, providers = engine.listProviders()) {
+  const engineFor = c => engines.get(c.engine || 'kodax');
+  const catalog = c => engineFor(c).listProviders?.() || [];
+  function choices(c, providers = catalog(c)) {
     const preset = providers.find(
       (p) =>
         p.id === c.provider && p.protocol === c.protocol && new URL(p.baseUrl).href === c.baseUrl
@@ -26,17 +28,16 @@ export function modelConnections({ s, auth, engine, root, changed }) {
   }
   function withCredential(c) {
     if (c.credentialSource !== 'env') return c;
-    const apiKey = engine.environmentCredential?.(c) || '';
+    const apiKey = engineFor(c).environmentCredential?.(c) || '';
     auth.protect(apiKey);
     return { ...c, apiKey };
   }
   function connection(b, optional = false) {
-    const c = s.one(
-      'SELECT * FROM connections WHERE id=COALESCE(?,(SELECT id FROM connections ' +
-        defaultOrder +
-        ' LIMIT 1))',
-      b.connection ?? null
-    );
+    const adapter = engineFor(b);
+    if (!adapter.capabilities.providerManaged) return undefined;
+    const c = b.connection
+      ? s.one('SELECT * FROM connections WHERE id=? AND engine=?', b.connection, adapter.id)
+      : s.one('SELECT * FROM connections WHERE engine=? ' + defaultOrder + ' LIMIT 1', adapter.id);
     if (!c && optional) return null;
     if (!c) throw Error('请先在「软件设置 → 模型连接」中添加连接，再在 Bot 资料中选择模型');
     return withCredential({
@@ -52,10 +53,11 @@ export function modelConnections({ s, auth, engine, root, changed }) {
   }
   function publicBot(b) {
     const c = connection(b, true);
+    const adapter = engineFor(b);
     const safe = publicText;
-    return { id: b.id, name: safe(b.name), role: safe(b.role), provider: c && safe(c.provider),
-      model: c && safe(c.model), configured: !!c?.apiKey?.trim(), permissionMode: b.mode,
-      capabilities: { imageInput: !!(c && engine.supportsImages?.(c)) } };
+    return { id: b.id, name: safe(b.name), role: safe(b.role), provider: c ? safe(c.provider) : null,
+      model: c || b.model ? safe(c?.model || b.model) : null, configured: adapter.capabilities.providerManaged ? !!c?.apiKey?.trim() : true, permissionMode: b.mode,
+      capabilities: { imageInput: !!(adapter.supportsImages ? adapter.supportsImages(c || b) : adapter.capabilities.supportsImages) } };
   }
   function publicText(value) {
     return auth.redact(value)
@@ -63,20 +65,22 @@ export function modelConnections({ s, auth, engine, root, changed }) {
       .replaceAll(root, '[本机目录]');
   }
   function availableModels() {
-    const providers = engine.listProviders();
+
     return s.all('SELECT * FROM connections ORDER BY rowid').flatMap((c) => {
-      const current = connection({ connection: c.id });
-      if (!current.apiKey?.trim()) return [];
-      return choices(c, providers).models.map((model) => ({
+      const current = connection({ connection: c.id, engine: c.engine });
+      if (!current?.apiKey?.trim()) return [];
+      return choices(c).models.map((model) => ({
         id: c.id, provider: publicText(c.provider), model: publicText(model),
-        imageInput: !!engine.supportsImages?.({ ...current, model }),
+        imageInput: !!engineFor(c).supportsImages?.({ ...current, model }),
       }));
     });
   }
   function connectionDraft(v) {
+    const engine = engines.get(v.engine || (v.id && s.one('SELECT engine FROM connections WHERE id=?', v.id)?.engine) || 'kodax');
+    if (!engine.capabilities.providerManaged) throw Error('此引擎自行管理登录');
     let useEnvironment = false;
     if (v.builtin) {
-      const preset = engine.listProviders().find((p) => p.id === v.builtin);
+      const preset = (engine.listProviders?.() || []).find((p) => p.id === v.builtin);
       if (!preset) throw Error('此供应商不在当前 SDK 目录中');
       const existing = v.id && s.one('SELECT * FROM connections WHERE id=?', v.id);
       if (existing && choices(existing).builtin !== preset.id) throw Error('连接与内置供应商不符');
@@ -116,11 +120,12 @@ export function modelConnections({ s, auth, engine, root, changed }) {
       throw Error('请填写名称、协议和模型 ID');
     const old = s.one('SELECT * FROM connections WHERE id=?', id);
     if (v.id && !old) throw Error('找不到模型连接');
+    if (old && old.engine !== engine.id) throw Error('已有连接不能更换引擎');
     if (old && old.baseUrl !== url.href && !clean(v.apiKey) && auth.get(id))
       throw Error('修改服务地址时请重新输入此地址的 Key');
     return {
       id,
-      name: v.name.trim(),
+      engine: engine.id, name: v.name.trim(),
       provider: v.provider || 'custom',
       imageInput: !v.builtin && v.imageInput === true,
       reasoning: !v.builtin && v.reasoning === true,
@@ -147,13 +152,13 @@ export function modelConnections({ s, auth, engine, root, changed }) {
       s.run('DELETE FROM settings WHERE k=?', 'credential:' + c.id);
     }
     s.run(
-      'INSERT INTO connections VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,provider=excluded.provider,protocol=excluded.protocol,baseUrl=excluded.baseUrl,model=excluded.model',
+      'INSERT INTO connections(id,name,provider,protocol,baseUrl,model,engine) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,provider=excluded.provider,protocol=excluded.protocol,baseUrl=excluded.baseUrl,model=excluded.model',
       c.id,
       c.name,
       c.provider,
       c.protocol,
       c.baseUrl,
-      c.model
+      c.model, c.engine
     );
     const validModels = choices(c).models;
     s.run(
@@ -167,14 +172,15 @@ export function modelConnections({ s, auth, engine, root, changed }) {
     return c.id;
   }
   function snapshot() {
-    const providers = engine.listProviders();
+
     return {
       connections: s.all('SELECT * FROM connections ' + defaultOrder).map((c) => ({
-        ...choices(c, providers),
+        ...choices(c),
         credentialSource: credentialSource(c.id),
         maskedKey: auth.get(c.id) ? '••••••••' : '',
       })),
-      providers,
+      providers: engines.list().flatMap(e => (e.listProviders?.() || []).map(p => ({ ...p, engine: e.id }))),
+      engines: engines.list().map(({ id, name, capabilities }) => ({ id, name, capabilities })),
     };
   }
   const api = {
@@ -188,17 +194,18 @@ export function modelConnections({ s, auth, engine, root, changed }) {
     removeConnection(id) {
       if (!s.one('SELECT id FROM connections WHERE id=?', id)) throw Error('找不到连接');
       if (judge() === id) s.run("DELETE FROM settings WHERE k='judge'");
-      s.run("DELETE FROM settings WHERE k='defaultConnection' AND v=?", id);
+      s.run("DELETE FROM settings WHERE (k='defaultConnection' OR k LIKE 'defaultConnection:%') AND v=?", id);
       s.run('UPDATE bots SET model=NULL WHERE connection=?', id);
       s.run('DELETE FROM connections WHERE id=?', id);
-      s.run('DELETE FROM settings WHERE k=?', 'vision:' + id);
+      s.run('DELETE FROM settings WHERE k IN (?,?)', 'vision:' + id, 'reasoning:' + id);
       auth.set(id, '');
       s.run('DELETE FROM settings WHERE k=?', 'credential:' + id);
       changed();
     },
     setDefaultConnection(id) {
-      if (!s.one('SELECT id FROM connections WHERE id=?', id)) throw Error('找不到连接');
-      s.run("INSERT OR REPLACE INTO settings VALUES('defaultConnection',?)", id);
+      const c = s.one('SELECT engine FROM connections WHERE id=?', id);
+      if (!c) throw Error('找不到连接');
+      s.run('INSERT OR REPLACE INTO settings VALUES(?,?)', c.engine === 'kodax' ? 'defaultConnection' : 'defaultConnection:' + c.engine, id);
       changed();
     },
     setJudge(id) {
@@ -210,10 +217,10 @@ export function modelConnections({ s, auth, engine, root, changed }) {
       const draft = id && typeof id === 'object';
       if (!draft && (!id || !s.one('SELECT id FROM connections WHERE id=?', id)))
         throw Error('请先保存连接');
-      const c = draft ? withCredential(connectionDraft(id)) : connection({ connection: id });
+      const c = draft ? withCredential(connectionDraft(id)) : connection({ connection: id, engine: s.one('SELECT engine FROM connections WHERE id=?', id).engine });
       const out = auth.scope(c.apiKey ? [c.apiKey] : []);
       try {
-        await engine.runTurn({
+        await engineFor(c).runTurn({
           singleRequest: true,
           bot: { id: 'probe', name: '连接检查', role: '仅回复 OK' },
           connection: c,

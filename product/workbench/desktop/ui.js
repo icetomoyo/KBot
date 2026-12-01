@@ -294,21 +294,15 @@ function render() {
     }
   });
   const receiver = byId($('speaker').value || c.members[0]);
-  const service =
-    state.connections.find((x) => x.id === receiver?.connection) || state.connections[0];
-  const usable = (c) =>
-    c &&
-    (c.maskedKey ||
-      (c.credentialSource === 'env' &&
-        state.providers.find((p) => p.id === c.builtin)?.environmentAvailable));
-  const ready =
-    c.kind === 'group' && !$('speaker').value
-      ? c.members.some((id) =>
-          usable(
-            state.connections.find((x) => x.id === byId(id)?.connection) || state.connections[0]
-          )
-        )
-      : usable(service);
+  const service = botConnection(receiver);
+  const usable = b => {
+    if (botEngine(b)?.capabilities.providerManaged === false) return true;
+    const c = botConnection(b);
+    return c && (c.maskedKey || (c.credentialSource === 'env' &&
+      state.providers.find(p => p.id === c.builtin && p.engine === c.engine)?.environmentAvailable));
+  };
+  const ready = c.kind === 'group' && !$('speaker').value
+    ? c.members.some(id => usable(byId(id))) : usable(receiver);
   if (!ready && c.members.length && !live) {
     const intro = document.createElement('div');
     intro.className = 'intro setup';
@@ -335,10 +329,10 @@ function render() {
     const p = document.createElement('p');
     p.textContent = !c.members.length
       ? '在右侧「资料」中添加群成员后即可发言。'
-      : state.connections.length
+      : ready
         ? c.kind === 'group'
           ? '直接发起讨论，或 @ 一位同事接手。'
-          : '当前使用 ' + service.name + ' / ' + (receiver.model || service.model)
+          : '当前使用 ' + (service ? service.name + ' / ' + (receiver.model || service.model) : botEngine(receiver).name)
         : '在「模型服务」中连接你的第一个模型。';
     box.append(p);
     if (c.kind === 'direct' && ready) {
@@ -832,28 +826,44 @@ $('modal').oncancel = (e) => { e.preventDefault(); closeModal(); };
 $('modal').addEventListener('close', () => {
   if (!$('modal').open) $('fields').replaceChildren();
 });
-function providerOptions(current) {
-  return (
-    option('', '跟随工作台默认', current) +
-    state.connections.map((c) => option(c.id, c.name, current)).join('')
-  );
+function botEngine(b) {
+  return state.engines.find(e => e.id === (b?.engine || 'kodax'));
 }
+function botConnection(b) {
+  const choices = state.connections.filter(c => c.engine === (b?.engine || 'kodax'));
+  return choices.find(c => c.id === b?.connection) || choices[0];
+}
+function providerOptions(current, engine = 'kodax') {
+  return option('', '跟随工作台默认', current) +
+    state.connections.filter(c => c.engine === engine).map(c => option(c.id, c.name, current)).join('');
+}
+const effortLabels = { default: '跟随模型默认', off: '关闭', low: '低', medium: '中', high: '高' };
 function botModelFields(b) {
-  return (
-    select('模型供应商', 'connection', providerOptions(b.connection)) + select('模型', 'model', '')
-  );
+  const e = botEngine(b);
+  return (state.engines.length > 1 ? select('执行引擎', 'engine',
+    state.engines.map(x => option(x.id, x.name, e.id)).join('')) : '') +
+    select('模型供应商', 'connection', providerOptions(b.connection, e.id)) +
+    select('模型', 'model', '') + select('思考强度', 'effort',
+      ['default', ...(e.capabilities.reasoningEfforts || [])].map(v => option(v, effortLabels[v] || v, b.effort || 'default')).join(''));
 }
 function bindBotModelFields(form, chosen) {
-  const { connection, model } = form.elements;
+  const { connection, model, engine, effort } = form.elements;
   function fill(value) {
-    const c = state.connections.find((x) => x.id === connection.value) || state.connections[0];
-    model.innerHTML =
-      option('', '跟随默认' + (c ? ' · ' + c.model : ''), value) +
-      (connection.value ? c.models.map((m) => option(m, m, value)).join('') : '');
+    const b = { connection: connection.value, engine: engine?.value || 'kodax' };
+    const c = botConnection(b);
+    connection.disabled = !botEngine(b).capabilities.providerManaged;
+    model.innerHTML = option('', '跟随默认' + (c ? ' · ' + c.model : ''), value) +
+      (connection.value && c ? c.models.map(m => option(m, m, value)).join('') : '');
     model.disabled = !connection.value;
   }
   fill(chosen || '');
   connection.onchange = () => fill('');
+  if (engine) engine.onchange = () => {
+    connection.innerHTML = providerOptions('', engine.value);
+    effort.innerHTML = ['default', ...(botEngine({engine: engine.value}).capabilities.reasoningEfforts || [])]
+      .map(v => option(v, effortLabels[v] || v, 'default')).join('');
+    fill('');
+  };
 }
 function botEditor(b = {}) {
   modal(
@@ -1043,9 +1053,8 @@ function confirmAction(title, explain, fn) {
 function updateModelChip() {
   const c = current(),
     id = c.kind === 'group' ? $('speaker').value : c.id;
-  const model =
-    state.connections.find((x) => x.id === byId(id)?.connection) || state.connections[0];
-  const modelName = byId(id)?.model || model?.model;
+  const model = botConnection(byId(id));
+  const modelName = byId(id)?.model || model?.model || (botEngine(byId(id))?.capabilities.providerManaged === false && botEngine(byId(id)).name);
   $('modelChip').textContent = !id
     ? '按成员模型'
     : modelName
@@ -1153,7 +1162,7 @@ function drawPanel() {
         role: b.role || '',
         connection: b.connection || '',
         model: b.model || '',
-        mode: b.mode,
+        mode: b.mode, effort: b.effort || 'default', engine: b.engine || 'kodax',
       };
       const values = { ...saved, ...profileDrafts.get(b.id) };
       p.append(form);
@@ -1177,6 +1186,8 @@ function drawPanel() {
       $('profileActions').hidden = false;
       const read = () => ({
         ...Object.fromEntries(new FormData(form)),
+        engine: form.elements.engine?.value || b.engine || 'kodax',
+        connection: form.elements.connection.value,
         model: form.elements.model.disabled ? '' : form.elements.model.value,
       });
       function dirty() {
@@ -1293,7 +1304,7 @@ const settings = softwareSettings({
     if (picker) {
       const before = picker.value;
       const selectedModel = $('botForm').elements.model.value;
-      picker.innerHTML = providerOptions(before);
+      picker.innerHTML = providerOptions(before, $('botForm').elements.engine?.value || 'kodax');
       bindBotModelFields($('botForm'), selectedModel);
     }
   },

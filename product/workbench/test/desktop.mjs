@@ -654,6 +654,7 @@ async function verifyOffline(ev) {
   await click('profile');
   await ev('const role=document.querySelector("#botForm [name=role]");role.focus();role.select()');
   await ev.typeText('委托同事核对补件，向用户交付发布说明。');
+  await ev('const effort=document.querySelector("#botForm [name=effort]");effort.value="low";effort.dispatchEvent(new Event("change",{bubbles:true}))');
   await until(
     () =>
       ev(
@@ -682,6 +683,7 @@ async function verifyOffline(ev) {
       (await snapshot()).bots.find((b) => b.id === ids.publisher).role.includes('向用户交付'),
     '专员资料未保存'
   );
+  assert.equal((await snapshot()).bots.find(b => b.id === ids.publisher).effort, 'low');
   await click('dismiss');
   await ev.screen(false);
   await ev('document.getElementById("input").focus()');

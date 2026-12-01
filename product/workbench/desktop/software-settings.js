@@ -16,7 +16,7 @@ export function softwareSettings({
 }) {
   let section,
     connectionId,
-    providerId,
+    providerId, engineId,
     query,
     firstRun,
     opener,
@@ -37,6 +37,7 @@ export function softwareSettings({
     firstRun = first;
     section = page;
     connectionId = service?.id;
+    engineId = service?.engine || 'kodax';
     providerId = service && (service.builtin || 'custom');
     query = '';
     $('sidebar').hidden = $('workspace').hidden = document.querySelector('aside').hidden = true;
@@ -84,13 +85,13 @@ export function softwareSettings({
       return;
     }
     const c = data.connections.find((x) => x.id === connectionId) || {};
-    const preset = data.providers.find((p) => p.id === providerId);
+    const preset = data.providers.find((p) => p.id === providerId && p.engine === engineId);
     const ready = (x, p) =>
       !!x?.maskedKey || (x?.credentialSource === 'env' && p?.environmentAvailable);
     const configured = data.connections.filter((x) =>
       ready(
         x,
-        data.providers.find((p) => p.id === x.builtin)
+        data.providers.find((p) => p.id === x.builtin && p.engine === x.engine)
       )
     ).length;
     const custom = data.connections.filter((x) => !x.builtin);
@@ -121,7 +122,7 @@ export function softwareSettings({
       for (const { p, x } of rows) {
         const card = document.createElement('article');
         const valid = ready(x, p),
-          isDefault = x && x.id === data.connections[0]?.id;
+          isDefault = x && x.id === data.connections.find(c => c.engine === x.engine)?.id;
         const model = x?.model || p.defaultModel || p.models[0];
         card.className =
           'provider-card' + (valid ? ' configured' : '') + (isDefault ? ' default-provider' : '');
@@ -175,6 +176,7 @@ export function softwareSettings({
         };
         const edit = () => {
           connectionId = x?.id;
+          engineId = p?.engine || x.engine;
           providerId = p?.id || 'custom';
           draw();
           $('connectionForm').elements.apiKey.focus({ preventScroll: true });
@@ -211,7 +213,7 @@ export function softwareSettings({
           add('使用环境变量', async () => {
             const apply = async () => {
               await call('saveConnection', {
-                builtin: p.id,
+                builtin: p.id, engine: p.engine,
                 id: x?.id,
                 model,
                 useEnvironment: true,
@@ -246,7 +248,7 @@ export function softwareSettings({
               draw();
             })
           );
-        if (providerId && (x ? x.id === connectionId : p.id === providerId && !connectionId)) {
+        if (providerId && (x ? x.id === connectionId : p.id === providerId && p.engine === engineId && !connectionId)) {
           actions.hidden = true;
           inline = document.createElement('div');
           inline.className = 'inline-provider-editor';
@@ -258,7 +260,7 @@ export function softwareSettings({
     group(
       '内置供应商',
       data.providers.flatMap((p) => {
-        const saved = data.connections.filter((x) => x.builtin === p.id);
+        const saved = data.connections.filter((x) => x.builtin === p.id && x.engine === p.engine);
         return (saved.length ? saved : [null]).map((x) => ({ p, x }));
       })
     );
@@ -286,7 +288,7 @@ export function softwareSettings({
     };
     filter();
     $('addCustom').onclick = () => {
-      providerId = 'custom';
+      providerId = 'custom'; engineId = 'kodax';
       connectionId = null;
       draw();
       $('connectionForm').elements.namedItem('name').focus();
@@ -297,6 +299,9 @@ export function softwareSettings({
       '<div class="provider-heading"><h3>' +
       esc(preset?.name || (c.id ? '编辑自定义供应商' : '添加自定义供应商')) +
       '</h3><button id="closeEditor" aria-label="收起配置">×</button></div><form id="connectionForm">' +
+      (!preset && !c.id && data.engines.filter(e => e.capabilities.providerManaged).length > 1
+        ? select('执行引擎', 'engine', data.engines.filter(e => e.capabilities.providerManaged)
+            .map(e => option(e.id, e.name, engineId)).join('')) : '') +
       (preset
         ? select(
             '默认模型',
@@ -348,7 +353,7 @@ export function softwareSettings({
     const values = () => ({
       ...Object.fromEntries(new FormData(form)),
       id: c.id,
-      builtin: preset?.id,
+      builtin: preset?.id, engine: form.elements.engine?.value || preset?.engine || c.engine || engineId,
       imageInput: form.elements.imageInput?.checked === true,
       reasoning: form.elements.reasoning?.checked === true,
       provider: 'custom',

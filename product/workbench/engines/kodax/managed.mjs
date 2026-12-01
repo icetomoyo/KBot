@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { KODAX_TOOLS, resolveWorkMode, runManagedTask, setAgentConfigHome, resolveToolOutputDir } from '@kodax-ai/kodax/coding';
@@ -15,6 +15,13 @@ const native = {
   read: ['read_file', 'read'],
   write: ['write_file', 'write'],
   edit: ['edit_file', 'write'],
+  multi_edit: ['multi_edit', 'write'],
+  insert_after_anchor: ['insert_after_anchor', 'write'],
+  undo: ['undo', 'write'],
+  todo_create: ['todo_create', 'internal'],
+  todo_update: ['todo_update', 'internal'],
+  todo_list: ['todo_list', 'read'],
+  todo_get: ['todo_get', 'read'],
   glob: ['list_files', 'read'],
   grep: ['search_files', 'read'],
   web_search: ['web_search', 'read'],
@@ -57,6 +64,14 @@ function attachProvider(provider) {
   };
 }
 
+function reasoningOptions(effort, profile, customReasoning) {
+  if (effort === 'off') return customReasoning || profile?.supportsDisabledThinking
+    ? { reasoningMode: 'off', effort: 'none' } : {};
+  if (effort && effort !== 'default' && (profile?.supportsReasoningEffort || customReasoning))
+    return { effort };
+  return { effort: profile?.defaultEffort || (customReasoning ? 'medium' : undefined) };
+}
+
 export async function managedTurn(turn, provider, instructions, toolFailure, modelFailure) {
   const { bot, connection, messages, onEvent } = turn;
   const redact = turn.redact || (text => text.replaceAll(connection.apiKey, '[已隐藏]'));
@@ -95,142 +110,165 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
       }
     },
   };
-  const scratch = turn.workspace ? null : await mkdtemp(join(tmpdir(), 'kbot-managed-'));
-  const cwd = turn.workspace || scratch;
-  const writeRoots = new Set();
-  const last = messages.at(-1)?.content;
-  const prompt =
-    typeof last === 'string'
-      ? last
-      : (last || [])
-          .filter((b) => b.type === 'text')
-          .map((b) => b.text)
-          .join('\n');
-  const artifacts = Array.isArray(last)
-    ? last
-        .filter((b) => b.type === 'image')
-        .map((b) => ({ kind: 'image', path: b.path, mediaType: b.mediaType, source: 'user-inline' }))
-    : [];
-  const profile =
-    provider.name === connection.provider
-      ? getModelCapabilities(connection.provider, connection.model)?.reasoningProfile
-      : undefined;
-  const detach = attachProvider(provider);
-  let segment = '',
-    thinking = false,
-    sawTool = false;
-  const options = {
-    provider: provider.name,
-    model: connection.model,
-    effort: profile?.defaultEffort || (connection.reasoning ? 'medium' : undefined),
-    workMode: 'agent',
-    guardrails: [{
-      kind: 'tool', name: 'kbot-shell-output',
-      async afterTool(call, result) {
-        if (call.name !== 'bash' || typeof result.content !== 'string') return { action: 'allow' };
-        return { action: 'rewrite', payload: { ...result, content: redact(result.content) } };
-      },
-    }],
-    abortSignal: signal,
-    session: { initialMessages: messages.slice(0, -1) },
-    context: {
-      workModePolicy: 'intersect',
-      agentProfile: { id: bot.id, name: bot.name, instructions },
-      prompt: { kodaxGuidance: 'omit' },
-      hostMemory: 'off',
-      executionCwd: cwd,
-      // Select the SDK host route. Each concrete bash call still needs its one-use KBot approval.
-      resolveShellPermissionMode: () => 'full-access',
-      async authorizeShellHostExecution(request) {
-        const approved = shellCalls.get(request.toolCallId);
-        shellCalls.delete(request.toolCallId);
-        return !signal.aborted && approved !== undefined && approved === JSON.stringify(request.toolInput);
-      },
-      gitRoot: null,
-      projectRulesRoot: cwd,
-      configHome: turn.engineHome || scratch,
-      managedTaskWorkspaceDir: scratch || join(turn.engineHome || cwd, crypto.randomUUID()),
-      workspaceSandboxRoots: {
-        list: () => [...writeRoots],
-        async register() {
-          throw Error('工具不能自行添加写入范围');
-        },
-        async unregister(root) {
-          writeRoots.delete(root);
-        },
-      },
-      inputArtifacts: artifacts,
-      excludeTools: excluded,
-      toolVisibilityPolicy: (t) => tools.has(t.name),
-      assertReadablePath: turn.assertPath,
-    },
-    extensionRuntime,
-    events: {
-      onRetry(reason) {
-        if (/output budget reached|max_tokens|output token limit/i.test(reason))
-          limit.abort(Error('模型达到输出上限，回复未完成'));
-      },
-      onThinkingDelta(delta) {
-        if (delta && !thinking) {
-          thinking = true;
-          onEvent?.({ type: 'thinking' });
-        }
-      },
-      onTextDelta(text) {
-        if (!text) return;
-        thinking = false;
-        sawTool = false;
-        segment += text;
-        onEvent?.({ type: 'text_delta', text });
-      },
-      async beforeToolExecute(name, args, meta) {
-        signal?.throwIfAborted();
-        const t = tools.get(name);
-        if (!t) return false;
-        if (!sawTool) {
-          onEvent?.({ type: 'tool_preamble', text: segment });
-          segment = '';
-          sawTool = true;
-        }
-        // SDK capacity recovery issues opaque, in-memory text capabilities. Its read tool
-        // validates these itself and applies assertReadablePath to every filesystem fallback.
-        const pagedRead = name === 'read' && /^kodax-transient:\/\/text\/[a-f0-9]{64}$/.test(args.path);
-        if (t.native && !pagedRead && ['read', 'write', 'edit', 'glob', 'grep'].includes(name)) {
-          try {
-            turn.assertPath?.(args.path || '.');
-          } catch {
-            return '工作台路径未获允许';
-          }
-        }
-        const admission = t.admit ? await t.admit(args) : { perform: () => t.execute(args) };
-        if (!admission) return '用户或授权策略拒绝了此动作，未执行。';
-        if (t.native) {
-          if (name === 'bash' && meta?.toolId) shellCalls.set(meta.toolId, JSON.stringify(args));
-          if (name === 'write' || name === 'edit') {
-            const target = turn.assertPath?.(args.path) || resolve(cwd, args.path);
-            writeRoots.add(dirname(target));
-          }
-          operations.set(meta?.executionId || meta?.toolId, admission);
-        } else {
-          const k = key(name, args);
-          if (!leases.has(k)) leases.set(k, []);
-          leases.get(k).push(admission);
-        }
-        return true;
-      },
-      onToolResult(result, meta) {
-        shellCalls.delete(result.id);
-        const id = operations.has(meta?.executionId) ? meta.executionId : result.id;
-        const receipt = operations.get(id);
-        if (!receipt) return;
-        operations.delete(id);
-        if (result.toolResult?.is_error || /^\[(?:Tool )?Error\]/i.test(result.content))
-          receipt.failed(Error('工具未完成'));
-        else receipt.completed(result.content);
-      },
-    },
-  };
+  const parent = turn.engineHome || tmpdir();
+  if (turn.engineHome) await mkdir(parent, { recursive: true });
+  const taskDir = await mkdtemp(join(parent, 'turn-'));
+  const maintenance = [];
+  let detach;
   try {
+    detach = attachProvider(provider);
+    const cwd = turn.workspace || taskDir;
+    const writePaths = new Set();
+    const writeRoots = new Set();
+    const last = messages.at(-1)?.content;
+    const prompt =
+      typeof last === 'string'
+        ? last
+        : (last || [])
+            .filter((b) => b.type === 'text')
+            .map((b) => b.text)
+            .join('\n');
+    const artifacts = Array.isArray(last)
+      ? last
+          .filter((b) => b.type === 'image')
+          .map((b) => ({ kind: 'image', path: b.path, mediaType: b.mediaType, source: 'user-inline' }))
+      : [];
+    const profile =
+      provider.name === connection.provider
+        ? getModelCapabilities(connection.provider, connection.model)?.reasoningProfile
+        : undefined;
+    let segment = '',
+      thinking = false,
+      sawTool = false;
+    const options = {
+      provider: provider.name,
+      model: connection.model,
+      ...reasoningOptions(bot.effort, profile, connection.reasoning),
+      workMode: 'agent',
+      guardrails: [{
+        kind: 'tool', name: 'kbot-shell-output',
+        async afterTool(call, result) {
+          if (call.name !== 'bash' || typeof result.content !== 'string') return { action: 'allow' };
+          return { action: 'rewrite', payload: { ...result, content: redact(result.content) } };
+        },
+      }],
+      abortSignal: signal,
+      session: { initialMessages: messages.slice(0, -1) },
+      context: {
+        workModePolicy: 'intersect',
+        agentProfile: { id: bot.id, name: bot.name, instructions },
+        prompt: { kodaxGuidance: 'omit' },
+        hostMemory: 'off',
+        executionCwd: cwd,
+        // Select the SDK host route. Each concrete bash call still needs its one-use KBot approval.
+        resolveShellPermissionMode: () => 'full-access',
+        async authorizeShellHostExecution(request) {
+          const approved = shellCalls.get(request.toolCallId);
+          shellCalls.delete(request.toolCallId);
+          return !signal.aborted && !!approved && approved.input === JSON.stringify(request.toolInput) && (approved.recheck?.() ?? true);
+        },
+        gitRoot: null,
+        projectRulesRoot: cwd,
+        configHome: turn.engineHome || taskDir,
+        managedTaskWorkspaceDir: taskDir,
+        workspaceSandboxRoots: {
+          list: () => [...writeRoots],
+          async register() {
+            throw Error('工具不能自行添加写入范围');
+          },
+          async unregister(root) {
+            writeRoots.delete(root);
+          },
+        },
+        inputArtifacts: artifacts,
+        excludeTools: excluded,
+        toolVisibilityPolicy: (t) => tools.has(t.name),
+        assertReadablePath: turn.assertPath,
+      },
+      extensionRuntime,
+      events: {
+        scheduleManagedTaskMaintenance(project) { maintenance.push(project()); },
+        onRetry(reason) {
+          if (/output budget reached|max_tokens|output token limit/i.test(reason))
+            limit.abort(Error('模型达到输出上限，回复未完成'));
+        },
+        onThinkingDelta(delta) {
+          if (delta && !thinking) {
+            thinking = true;
+            onEvent?.({ type: 'thinking' });
+          }
+        },
+        onTextDelta(text) {
+          if (!text) return;
+          thinking = false;
+          sawTool = false;
+          segment += text;
+          onEvent?.({ type: 'text_delta', text });
+        },
+        async beforeToolExecute(name, args, meta) {
+          signal?.throwIfAborted();
+          const t = tools.get(name);
+          if (!t) return false;
+          if (!sawTool) {
+            onEvent?.({ type: 'tool_preamble', text: segment });
+            segment = '';
+            sawTool = true;
+          }
+          // SDK capacity recovery issues opaque, in-memory text capabilities. Its read tool
+          // validates these itself and applies assertReadablePath to every filesystem fallback.
+          const pagedRead = name === 'read' && /^kodax-transient:\/\/text\/[a-f0-9]{64}$/.test(args.path);
+          const writesPath = t.native && t.effect === 'write' && name !== 'undo';
+          if (t.native && !pagedRead && (writesPath || ['read', 'glob', 'grep'].includes(name))) {
+            try {
+              turn.assertPath?.(args.path || '.');
+            } catch {
+              return '工作台路径未获允许';
+            }
+          }
+          // SDK undo chooses its own canonical backup. Recheck every possible target of this run.
+          if (name === 'undo' && t.native) {
+            try { for (const path of writePaths) turn.assertPath?.(path); }
+            catch { return '撤销目标已不在允许范围'; }
+          }
+          if (['todo_create','todo_update'].includes(name) && (args.evaluator || args.items?.some?.(item => item.evaluator)))
+            return '工作台待办用于记录进度；运行检查请使用命令工具。';
+          const admission = t.admit ? await t.admit(args, name === 'undo' ? [...writePaths].join('、') : undefined)
+            : { perform: () => t.execute(args) };
+          if (!admission) return '用户或授权策略拒绝了此动作，未执行。';
+          if (t.native) {
+            if (name === 'undo') {
+              try { for (const path of writePaths) turn.assertPath?.(path); }
+              catch { admission.failed(Error('撤销目标已变化')); return '撤销目标已不在允许范围'; }
+            }
+            if (name === 'bash' && meta?.toolId) shellCalls.set(meta.toolId, { input: JSON.stringify(args), recheck: admission.recheck });
+            if (writesPath) {
+              const target = turn.assertPath?.(args.path) || resolve(cwd, args.path);
+              writeRoots.add(dirname(target));
+              writePaths.add(target);
+            }
+            operations.set(meta?.executionId || meta?.toolId, admission);
+          } else {
+            const k = key(name, args);
+            if (!leases.has(k)) leases.set(k, []);
+            leases.get(k).push(admission);
+          }
+          return true;
+        },
+        onToolResult(result, meta) {
+          shellCalls.delete(result.id);
+          const id = operations.has(meta?.executionId) ? meta.executionId : result.id;
+          const receipt = operations.get(id);
+          if (!receipt) return;
+          operations.delete(id);
+          if (result.toolResult?.is_error || /^\[(?:Tool )?Error\]/i.test(result.content))
+            receipt.failed(Error('工具未完成'));
+          else {
+            const restored = result.name === 'undo' && /^Restored: (.+)$/.exec(result.content)?.[1];
+            receipt.completed(result.content, restored && writePaths.has(restored) ? restored : undefined);
+          }
+        },
+      },
+    };
     if (resolveWorkMode(options) !== 'agent') throw Error('KodaX 未进入托管 Agent 模式');
     const result = await runWithProviderCredential(provider.name, connection.apiKey, () =>
       runManagedTask(options, prompt)
@@ -241,8 +279,9 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
     signal.throwIfAborted();
     return completedText(result, redact);
   } finally {
-    detach();
-    if (scratch) await rm(scratch, { recursive: true, force: true, maxRetries: 4 });
+    await Promise.allSettled(maintenance);
+    detach?.();
+    await rm(taskDir, { recursive: true, force: true, maxRetries: 4 });
   }
 }
 

@@ -259,7 +259,7 @@ test('Windows native bash waits for the Bot decision, runs once on approval and 
       if (toolResult) replies.push(last.content);
       const delta = toolResult ? { content: 'done' } : { tool_calls: [{
         index: 0, id: 'shell-test', type: 'function',
-        function: { name: 'bash', arguments: JSON.stringify({ command }) },
+        function: { name: 'bash', arguments: JSON.stringify({ command: last.content === '只读' ? 'dir' : command }) },
       }] };
       const frame = (delta, finish_reason) => 'data: ' + JSON.stringify({ choices: [{ delta, finish_reason, index: 0 }] }) + '\n\n';
       res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -294,4 +294,7 @@ test('Windows native bash waits for the Bot decision, runs once on approval and 
     assert.match(replies[1], /visible \[已隐藏\]/);
     assert.ok(!replies[1].includes(key));
     assert.equal((await readFile(marker, 'utf8')).trim(), 'approved');
+    await app.run({ chat: 'kbot', text: '只读' });
+    assert.match(replies[2], /marker\.txt/);
+    assert.deepEqual(decisions, [command, command]);
 });

@@ -31,7 +31,7 @@ test('只读零次策略推理，重开后只有原同事取回拒写的目标�
     async runTurn(t) {
       if (!t.tools.length) {
         judges++;
-        return 'DENY';
+        return '{"decision":"deny"}';
       }
       if (phase) return JSON.stringify(t.messages);
       await tool(t, 'read_memory', {});
@@ -272,7 +272,7 @@ test('长期职责合并、静默、文件变化、建议去重、撤销与重�
 test('auto 判断不确定时在同一工具入口询问，拒绝不改文件', async () => {
   const root = await profile(),
     file = join(root, 'declined.txt');
-  let verdict = 'ASK';
+  let verdict = '{"decision":"ask"}';
   const engine = { nativeTools: fixtureTools,
     listProviders: () => [],
     async runTurn(t) {
@@ -291,7 +291,7 @@ test('auto 判断不确定时在同一工具入口询问，拒绝不改文件', 
   app.decide({ id: app.snapshot(id).pending[0].id, chat: id, allow: false });
   assert.match(await done, /拒绝/);
   await assert.rejects(stat(file));
-  verdict = 'ALLOW';
+  verdict = '{"decision":"allow"}';
   await app.run({ chat: id, actor: id, text: '请写入该文件' });
   assert.equal(await readFile(file, 'utf8'), '内容');
   assert.equal(app.snapshot(id).pending.length, 0);

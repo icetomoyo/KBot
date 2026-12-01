@@ -1,4 +1,4 @@
-export function chatManagement(s, active, changed) {
+export function chatManagement(s, active, changed, reset) {
   const chat = (id) => s.one('SELECT * FROM chats WHERE id=?', id);
   function idle(id) {
     if (active.has(id)) throw Error('请先停止本对话的工作，结束后再操作');
@@ -40,6 +40,7 @@ export function chatManagement(s, active, changed) {
       idle(id);
       s.atomic(() => clear(id));
       changed();
+      return reset({ chatId: id });
     },
     deleteGroup(id) {
       if (chat(id)?.kind !== 'group') throw Error('只能删除群聊');
@@ -51,6 +52,7 @@ export function chatManagement(s, active, changed) {
         s.run('DELETE FROM chats WHERE id=?', id);
       });
       changed();
+      return reset({ chatId: id });
     },
     archiveBot(id) {
       if (id === 'kbot') throw Error('常驻主 Bot 不能归档');
@@ -74,6 +76,7 @@ export function chatManagement(s, active, changed) {
         s.run("DELETE FROM suggestions WHERE bot=? AND state='待决定'", id);
       });
       changed();
+      return reset({ botId: id });
     },
     restoreBot(id) {
       s.run('DELETE FROM archived_bots WHERE id=?', id);

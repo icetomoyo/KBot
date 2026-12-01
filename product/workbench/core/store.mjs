@@ -25,6 +25,10 @@ export function openStore(root) {
       .some((c) => c.name === 'model')
   )
     db.exec('ALTER TABLE bots ADD COLUMN model TEXT');
+  if (!db.prepare('PRAGMA table_info(bots)').all().some(c => c.name === 'effort'))
+    db.exec("ALTER TABLE bots ADD COLUMN effort TEXT NOT NULL DEFAULT 'default'");
+  if (!db.prepare('PRAGMA table_info(connections)').all().some(c => c.name === 'engine'))
+    db.exec("ALTER TABLE connections ADD COLUMN engine TEXT NOT NULL DEFAULT 'kodax'");
   const run = (s, ...p) => db.prepare(s).run(...p);
   const all = (s, ...p) => db.prepare(s).all(...p);
   const one = (s, ...p) => db.prepare(s).get(...p);
@@ -40,19 +44,19 @@ export function openStore(root) {
     }
   };
   function createBot(
-    { name, role = '', connection = null, model = null, mode = 'ask-on-write' },
+    { name, role = '', connection = null, model = null, mode = 'ask-on-write', engine = 'kodax', effort = 'default' },
     id = randomUUID()
   ) {
     if (!name?.trim()) throw Error('请填写同事姓名');
     return atomic(() => {
       run(
-        'INSERT INTO bots(id,name,role,connection,model,mode) VALUES(?,?,?,?,?,?)',
+        'INSERT INTO bots(id,name,role,connection,model,mode,engine,effort) VALUES(?,?,?,?,?,?,?,?)',
         id,
         name.trim(),
         role,
         connection,
         model,
-        mode
+        mode, engine, effort
       );
       run('INSERT INTO chats VALUES(?,?,?,?)', id, name.trim(), 'direct', JSON.stringify([id]));
       return id;

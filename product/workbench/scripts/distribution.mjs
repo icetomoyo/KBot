@@ -63,7 +63,7 @@ await build({
       'desktop/**/*',
       '!desktop/launch.mjs',
       'core/**/*',
-      'engines/kodax/*.mjs',
+      'engines/**/*.mjs',
       '!**/*.test.mjs',
       'host.mjs',
       'package.json',

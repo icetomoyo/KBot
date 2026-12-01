@@ -1,6 +1,14 @@
 import { randomUUID } from 'node:crypto';
 
-export function toolPolicy({ bot, chat, engine, connection, judge, auth, pending, event, changed, activity }) {
+function decision(raw) {
+  const text = String(raw).trim().replace(/^```(?:json)?\s*|\s*```$/gi, '');
+  try {
+    const value = JSON.parse(text);
+    return typeof value?.decision === 'string' ? value.decision.trim().toLowerCase() : 'ask';
+  } catch { return 'ask'; }
+}
+
+export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, pending, event, changed, activity }) {
   function approve(ctx, b, label, detail) {
     return new Promise((resolve, reject) => {
       const id = randomUUID(),
@@ -39,25 +47,30 @@ export function toolPolicy({ bot, chat, engine, connection, judge, auth, pending
       changed();
     });
   }
-  async function permit(t, args, ctx, b, label, detail, step) {
+  async function permit(t, args, ctx, b, label, detail, step, scope) {
     ctx.signal.throwIfAborted();
+    const effect = engineFor(b).classifyToolAction?.(t, args, scope) ?? t.effect;
+    if (effect === 'deny') return false;
+    if (effect === 'read') return 'read';
     const participants = ctx.chain.map((id) => bot(id).mode);
     const mode =
-      t.effect !== 'read' && participants.includes('ask-on-write')
+      participants.includes('ask-on-write')
         ? 'ask-on-write'
         : participants.includes('auto[llm]')
           ? 'auto[llm]'
           : bot(b.id).mode;
-    if (t.effect === 'internal' || mode === 'full-access' || t.effect === 'read') return true;
-    if (mode === 'auto[llm]') {
+    if (effect === 'internal' || mode === 'full-access') return true;
+    if (mode === 'auto[llm]' && ctx.review.denials < 3) {
       try {
-        const verdict = await engine.runTurn({
+        const judge = judgeBot() || b;
+        const verdict = await engineFor(judge).runTurn({
           lightweight: true,
           bot: {
             ...b,
-            role: '你评估这项具体工具动作。遵照用户目标和明确限制；可自动放行仅答 ALLOW，需用户确认答 ASK，明确禁止答 DENY。',
+            ...judge,
+            role: '你评估这项具体工具动作。遵照用户目标和明确限制；仅返回一个 JSON 对象，例如 {"decision":"ask","reason":"需要确认写入目标"}。decision 取 allow（允许）、deny（禁止）或 ask（询问本人）。',
           },
-          connection: connection(judge() ? { connection: judge() } : b),
+          connection: connection(judge),
           messages: [
             {
               role: 'user',
@@ -66,7 +79,7 @@ export function toolPolicy({ bot, chat, engine, connection, judge, auth, pending
                   goal: ctx.goal,
                   action: t.name,
                   target: label,
-                  effect: t.effect,
+                  effect,
                   arguments: args,
                 })
               ),
@@ -78,9 +91,16 @@ export function toolPolicy({ bot, chat, engine, connection, judge, auth, pending
         });
         ctx.signal.throwIfAborted();
         if (ctx.chain.some((id, i) => bot(id).mode !== participants[i]))
-          return permit(t, args, ctx, b, label, detail, step);
-        if (verdict.trim() === 'DENY') return false;
-        if (verdict.trim() === 'ALLOW') return true;
+          return permit(t, args, ctx, b, label, detail, step, scope);
+        if (ctx.review.denials < 3) {
+          const outcome = decision(verdict);
+          if (outcome === 'deny') {
+            if (++ctx.review.denials < 3) return false;
+          } else {
+            ctx.review.denials = 0;
+            if (outcome === 'allow') return true;
+          }
+        }
       } catch {
         ctx.signal.throwIfAborted();
       }
