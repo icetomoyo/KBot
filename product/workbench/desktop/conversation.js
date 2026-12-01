@@ -1,4 +1,4 @@
-import { appendProgressNotes, liveWorkLog, processSummary, progressForReplies } from './work-progress.js';
+import { appendProgressNotes, foldedNoteIds, liveWorkLog, parallelHeading, processSummary, progressForReplies } from './work-progress.js';
 import { webLink } from './web-link.mjs';
 import { transcriptReader } from './transcript-reader.js';
 import { enhanceReport } from './report-preview.js';
@@ -30,9 +30,8 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     const actor = approval ? approval.bot : live.helper;
     const helper = actor !== live.bot ? actor : null;
     const label = waiting ? (helper ? (byId(helper)?.name || '同事') + ' 等你确认' : '等你确认') : live.label;
-    const outstanding = (live.steps || []).filter(step => step.tool && step.status === '执行中').length;
-    const heading = live.stopping ? '正在停止本轮' : !waiting && live.phase === 'tool' && !helper && outstanding > 1
-      ? '联网调研 · ' + outstanding + ' 项工具待返回' : label;
+    const heading = live.stopping ? '正在停止本轮' : !waiting && ['tool','delegating'].includes(live.phase)
+      ? parallelHeading(live.steps) || label : label;
     showActivity(heading, waiting ? 'waiting' : live.phase, live.started, live.steps, helper,
       waiting ? 'asking' : avatarState(live.helperPhase, live.helperLabel || ''));
     const block = $('delta');
@@ -63,7 +62,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       item.dataset.handoff = String(!!handoff);
       item.dataset.status = step.status;
       const line = item.lastChild;
-      if (step.target) {
+      if (step.target && ['web_search','web_fetch'].includes(step.tool)) {
         line.className = 'web-step';
         if (line.children.length !== 3)
           line.replaceChildren(document.createElement('span'),document.createElement('strong'),document.createElement('span'));
@@ -75,7 +74,8 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       } else {
         line.className = '';
         item.removeAttribute('aria-label');
-        setText(line,(handoff ? step.actor + ' · ' : '') + step.label + ' · ' + step.status + (step.approved ? '（已获允许）' : ''));
+        const detail = [step.label,step.target,step.status].filter(Boolean).join(' · ');
+        setText(line,(handoff ? step.actor + ' · ' : '') + detail + (step.approved ? '（已获允许）' : ''));
       }
     });
     while (list.children.length > steps.length) list.lastChild.remove();
@@ -83,8 +83,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
   function renderChat(c) {
     const live = state.live.find((l) => l.chat === selected);
     const progressByReply = progressForReplies(c, state.messages, state.replyLinks);
-    const folded = new Set(live?.progress?.notes);
-    for (const progress of progressByReply.values()) for (const seq of progress.notes) folded.add(seq);
+    const folded = foldedNoteIds([live?.progress,...progressByReply.values()]);
     const visible = state.messages.filter(m => !folded.has(m.seq));
     const thread = $('thread'), sameChat = thread.dataset.chat === c.id;
     const position = sameChat ? reader.capture() : null;
@@ -438,15 +437,19 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
   function liveEvent(e) {
     if (e.chat !== selected) return;
     const live = state?.live.find(l => l.chat === e.chat && l.bot === e.bot);
+    if (live && e.turnId && live.turnId !== e.turnId) { schedule(); return; }
     if (e.type === 'tool_preamble') {
-      if (live) live.text = '';
-      if ($('delta')) setStreamText($('delta').querySelector('.stream-text'), '');
+      if (!live || $('delta')?.dataset.actor !== e.bot) { schedule(); return; }
+      live.progress = e.progress;
+      live.text = '';
+      setStreamText($('delta').querySelector('.stream-text'), '');
+      showLiveActivity(live);
       return;
     }
     if (e.type === 'activity') {
       if (live) Object.assign(live, {
         phase: e.phase, label: e.label, helper: e.helper, helperPhase: e.helperPhase,
-        helperLabel: e.helperLabel, started: e.started, steps: e.steps,
+        helperLabel: e.helperLabel, started: e.started, steps: e.steps, progress:e.progress,
       });
       const block = $('delta');
       if (!block || block.dataset.actor !== e.bot) { schedule(); return; }

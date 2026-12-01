@@ -93,11 +93,22 @@ test('重开补查中断的只读轮次，保留会话新要求；可能有副�
 
 test('工具前的进度说明与思考信号归属同一条最终回复，重开仍可展开', async () => {
   const root = await profile();
+  const events = [], stamp = 1710000000000;
+  const notes = [{text:'我先核对。',stamp},{text:'再查一个来源 [已隐藏]。',stamp}];
+  let previous;
   const engine = { nativeTools: fixtureTools,
     listProviders: () => [],
     async runTurn(t) {
+      if (previous) {
+        previous({type:'thinking'});
+        previous({type:'tool_preamble',text:'过期回调'});
+        assert.match(JSON.stringify(t.messages), /已核对。/);
+        assert.doesNotMatch(JSON.stringify(t.messages), /我先核对|再查一个来源|过期回调/);
+        return '第二轮结果';
+      }
+      previous = t.onEvent;
       t.onEvent({ type: 'thinking' });
-      for (const text of ['我先核对。','再查一个来源。']) {
+      for (const text of ['我先核对。','再查一个来源 secret-model。']) {
         t.onEvent({ type: 'text_delta', text });
         t.onEvent({ type: 'tool_preamble', text });
       }
@@ -107,41 +118,107 @@ test('工具前的进度说明与思考信号归属同一条最终回复，重�
       return '已核对。';
     },
   };
-  const app = workbench({ root, engine });
+  const app = workbench({root,engine,clock:()=>stamp,emit:e=>events.push(structuredClone(e))});
   connect(app, 'model');
   await app.run({ chat: 'kbot', text: '核对' });
   assert.deepEqual(
     app.snapshot().messages.map((m) => m.body),
-    ['核对', '我先核对。', '再查一个来源。', '已核对。']
+    ['核对', '已核对。']
   );
+  assert.ok(events.find(e=>e.type==='activity' && e.phase==='thinking').progress.thinking);
+  assert.deepEqual(events.filter(e=>e.type==='tool_preamble').map(e=>e.progress.notes),[notes.slice(0,1),notes]);
+  previous({type:'thinking'});
+  previous({type:'tool_preamble',text:'过期回调'});
+  await app.run({chat:'kbot',text:'接着做'});
+  assert.equal(app.snapshot().replyLinks.filter(l=>l.kind==='progress').length,1);
   app.close();
   const reopened = workbench({root,engine});
   try {
     const {messages,replyLinks} = reopened.snapshot();
     const link = replyLinks.find(l => l.kind === 'progress');
-    assert.equal(link.seq,messages.at(-1).seq);
+    assert.equal(link.seq,messages.find(m=>m.body==='已核对。').seq);
     const {id,...saved} = JSON.parse(link.ref);
     assert.ok(id);
-    assert.deepEqual(saved,{notes:messages.slice(1,-1).map(m=>m.seq),thinking:true});
+    assert.deepEqual(saved,{notes,thinking:true});
   } finally { reopened.close(); }
 });
 
-test('联网活动区分检索词与网页，隐藏凭据、网址参数和群内私下委托的目标', async () => {
+test('停止后，晚到的思考与说明不会覆盖中止记录', async () => {
+  const ready = Promise.withResolvers();
+  let notify;
+  const engine = {listProviders:()=>[],async runTurn(turn) {
+    notify = turn.onEvent;
+    notify({type:'tool_preamble',text:'停止前'});
+    ready.resolve();
+    await new Promise(resolve=>turn.signal.addEventListener('abort',resolve,{once:true}));
+    notify({type:'thinking'});
+    notify({type:'tool_preamble',text:'停止后'});
+    turn.signal.throwIfAborted();
+  }};
+  const app = workbench({root:await profile(),engine});
+  try {
+    connect(app,'model');
+    const finished = assert.rejects(app.run({chat:'kbot',text:'开始'}));
+    await ready.promise;
+    assert.ok(app.stop('kbot'));
+    await finished;
+    notify({type:'thinking'});
+    notify({type:'tool_preamble',text:'清理后'});
+    const {messages,replyLinks} = app.snapshot();
+    assert.deepEqual(messages.map(m=>m.body),['开始','已取消']);
+    const record = replyLinks.find(l=>l.kind==='progress' && l.seq===messages.at(-1).seq);
+    const progress = JSON.parse(record.ref);
+    assert.equal(progress.thinking,false);
+    assert.deepEqual(progress.notes.map(n=>n.text),['停止前']);
+  } finally { app.close(); }
+});
+
+test('旧序号说明在界面仍可查，模型最近 80 条正式消息不被挤出', async () => {
+  const root = await profile();
+  const engine = {listProviders:()=>[],async runTurn(t) {
+    const input = JSON.stringify(t.messages);
+    assert.match(input,/原始要求/);
+    assert.match(input,/正式答复/);
+    assert.doesNotMatch(input,/旧版过渡发言/);
+    return '续办完成';
+  }};
+  let app = workbench({root,engine});
+  connect(app,'model');
+  app.close();
+  const store = openStore(root);
+  store.atomic(()=>{
+    store.append('kbot','user','原始要求');
+    const notes = Array.from({length:80},()=>Number(store.append('kbot','kbot','旧版过渡发言').lastInsertRowid));
+    const seq = store.append('kbot','kbot','正式答复').lastInsertRowid;
+    store.run('INSERT INTO reply_links VALUES(?,?,?)',seq,'progress',JSON.stringify({notes}));
+  });
+  store.db.close();
+  app = workbench({root,engine});
+  try {
+    await app.run({chat:'kbot',text:'续办'});
+    assert.equal(app.snapshot().messages.filter(m=>m.body==='旧版过渡发言').length,80);
+  } finally { app.close(); }
+});
+
+test('工具步骤记录脱敏目标，群内私下委托只展示工具类别', async () => {
   const root = await profile();
   let helper;
   const engine = { listProviders: () => [],
-    nativeTools: () => ['web_search','web_fetch'].map(name=>({name,effect:'read',execute:async ()=>'ok'})),
+    nativeTools: () => ['web_search','web_fetch','list_files','run_command'].map(name=>({name,effect:name==='run_command'?'exec':'read',execute:async ()=>'ok'})),
     async runTurn(turn) {
       if (turn.bot.id === 'kbot')
         return tool(turn,'delegate_to_bot',{botId:helper,goal:'核对'});
       await tool(turn,'web_search',{query:'比对 secret-demo https://example.org/docs?q=private'});
       await tool(turn,'web_fetch',{url:'https://user:pass@example.org/releases?v=private#token'});
+      await tool(turn,'list_files',{path:join(root,'内部路径','笔记')});
+      await tool(turn,'run_command',{command:'git status -- secret-demo'});
       return '已核对';
     },
   };
   const app = workbench({root,engine});
   try {
     connect(app,'demo');
+    app.saveBot({id:'kbot',name:'KBot',mode:'full-access'});
     helper = app.saveBot({name:'研究员',mode:'full-access'});
     const group = app.createGroup({title:'协作',members:['kbot',helper]});
     const steps = async (chat,actor) => {
@@ -149,8 +226,14 @@ test('联网活动区分检索词与网页，隐藏凭据、网址参数和群�
       return JSON.parse(app.snapshot(chat).replyLinks.find(l=>l.kind==='activity').ref).filter(s=>s.tool);
     };
     const direct = await steps(helper,helper);
-    assert.deepEqual(direct.map(s=>s.target),['比对 [已隐藏] example.org/docs','example.org/releases']);
-    assert.ok((await steps(group,'kbot')).every(s=>!s.target));
+    assert.deepEqual(direct.map(s=>[s.tool,s.target]),[
+      ['web_search','比对 [已隐藏] example.org/docs'],['web_fetch','example.org/releases'],
+      ['list_files','笔记'],['run_command','git status'],
+    ]);
+    const groupSteps = await steps(group,'kbot');
+    assert.equal(groupSteps.find(s=>s.tool==='delegate_to_bot').target,'研究员');
+    assert.equal(groupSteps.filter(s=>s.actorId===helper).length,4);
+    assert.doesNotMatch(JSON.stringify(groupSteps), /笔记|内部路径|git status|secret-demo|example\.org/);
   } finally { app.close(); }
 });
 

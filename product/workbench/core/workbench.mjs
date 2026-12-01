@@ -103,8 +103,13 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     const imageSeq = vision ? parts.latest(id, actor) : null;
     return s
       .all(
-        'SELECT m.seq,m.author,m.body,p.layout FROM (SELECT * FROM messages WHERE chat=? ORDER BY seq DESC LIMIT 80) m LEFT JOIN message_parts p ON p.seq=m.seq ORDER BY m.seq',
-        id
+        `SELECT m.seq,m.author,m.body,p.layout FROM (
+           SELECT * FROM messages WHERE chat=? AND seq NOT IN (
+             SELECT n.value FROM reply_links l JOIN messages r ON r.seq=l.seq,
+               json_each(l.ref,'$.notes') n WHERE r.chat=? AND l.kind='progress' AND n.type='integer'
+           ) ORDER BY seq DESC LIMIT 80
+         ) m LEFT JOIN message_parts p ON p.seq=m.seq ORDER BY m.seq`,
+        id,id
       )
       .map((m) => {
         const refs = m.author === 'user' ? parts.refs(m.seq, actor) : [];
@@ -210,7 +215,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     if (phase === 'connecting') {
       const running = entry.steps.findLast((step) => step.status === '执行中');
       if (running) {
-        label = running.actor + ' · ' + running.label;
+        label = [running.actor,running.label,running.target].filter(Boolean).join(' · ');
         phase = 'tool';
         helper = running.peerId || (running.actorId !== entry.bot ? running.actorId : null);
         helperPhase = phase;
@@ -220,7 +225,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     Object.assign(entry, { label: auth.redact(label), phase, helper,
       helperPhase: helper ? helperPhase : null, helperLabel: helper ? auth.redact(helperLabel) : '' });
     event({ type: 'activity', chat: ctx.chat, bot: entry.bot, label: entry.label, phase,
-      helper, helperPhase: entry.helperPhase, helperLabel: entry.helperLabel, started: entry.started, steps: entry.steps.slice() });
+      helper, helperPhase: entry.helperPhase, helperLabel: entry.helperLabel, started: entry.started, steps: entry.steps.slice(),
+      turnId:entry.turnId, progress:entry.progress });
   }
   const permit = toolPolicy({ bot, chat, engineFor, connection, judgeBot: () => judge() && s.one('SELECT id AS connection,engine FROM connections WHERE id=?', judge()), auth, pending, event, changed, activity });
   const execute = turnRunner({
@@ -261,7 +267,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     active.set(id, { controller, turnId, duty: scheduled?.id, participants: new Set([actor]) });
     const routing = route && !prepared?.mentions.length && !mentionedMembers(address, members.map(bot)).length;
     live.set(id, { chat: id, turnId, bot: routing ? null : actor, label: routing ? '正在选择接单同事' : '正在等待模型响应',
-      phase: 'connecting', started: clock(), steps: [], text: '' });
+      phase: 'connecting', started: clock(), steps: [], text: '', progress:{notes:[],thinking:false} });
     function saveActivity(seq) {
       const { steps = [], progress } = live.get(id) || {};
       if (steps.length) s.run('INSERT INTO reply_links VALUES(?,?,?)', seq, 'activity', JSON.stringify(steps));

@@ -14,6 +14,25 @@ function webTarget(name, args) {
   return '';
 }
 
+function toolTarget(name, args, bot) {
+  if (name === 'web_search' || name === 'web_fetch') return webTarget(name,args);
+  if (name === 'run_command') {
+    // Identify the program; arguments may contain credentials, paths or document text.
+    const match = /^\s*(?:"([^"]+)"|'([^']+)'|([^\s;&|<>]+))(?:\s+([a-z-]+)\b)?/i.exec(args.command || '');
+    if (!match) return '';
+    const program = (match[1] || match[2] || match[3]).split(/[\\/]/).pop();
+    if (!/^[\w.-]+$/.test(program)) return '';
+    return /^(git|npm)(\.exe|\.cmd)?$/i.test(program) && /^(status|diff|log|show|test|run|install)$/.test(match[4])
+      ? program+' '+match[4] : program;
+  }
+  if (['read_file','write_file','edit_file','multi_edit','insert_after_anchor','undo','list_files','search_files'].includes(name))
+    return String(args.path || '').split(/[\\/]/).filter(Boolean).at(-1) || (['list_files','search_files'].includes(name) ? '工作目录' : '');
+  if (name === 'delegate_to_bot') return bot(args.botId)?.name;
+  if (name === 'call_mcp' || name === 'list_mcp_tools') return [args.server,args.tool].filter(Boolean).join(' / ');
+  if (['read_skill','create_bot','rename_bot'].includes(name)) return args.name;
+  return '';
+}
+
 function withTurnContext(messages, time, memory, notes) {
   const index = messages.findLastIndex(message => message.role === 'user');
   if (index < 0) throw Error('本轮缺少用户输入');
@@ -319,20 +338,13 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
           truncated: safePreview.length > 1200,
         };
         const proposal = t.name === 'create_bot' ? botCreation(args) : null;
-        // The reply records action labels only. Raw commands, paths and MCP arguments stay out of chat history.
-        const subject = args.path ? String(args.path).split(/[\\/]/).pop()
-          : t.name === 'delegate_to_bot' ? bot(args.botId)?.name
-          : args.server ? [args.server, args.tool].filter(Boolean).join(' / ')
-          : ['create_bot', 'read_skill'].includes(t.name) ? args.name : '';
-        const publicLabel = protectedOutput.redact([titles[t.name] || t.name,
-          ctx.nested && ctx.group ? '' : subject].filter(Boolean).join(' · ')).slice(0, 160);
-        const step = { actorId: b.id, actor: protectedOutput.redact(b.name), label: publicLabel, status: '准备' };
-        if (['web_search','web_fetch'].includes(t.name)) {
-          step.tool = t.name;
-          if (!(ctx.nested && ctx.group))
-            step.target = protectedOutput.redact(webTarget(t.name, args)).slice(0, 240);
+        const step = { actorId: b.id, actor: protectedOutput.redact(b.name), tool:t.name,
+          label:protectedOutput.redact(titles[t.name] || t.name), status:'准备' };
+        if (!(ctx.nested && ctx.group)) {
+          const subject = protectedOutput.redact(toolTarget(t.name,args,bot)).replace(/\s+/g,' ').trim().slice(0,240);
+          if (subject) step.target = subject;
+          if (subject && t.name === 'delegate_to_bot') step.peerId = args.botId;
         }
-        if (t.name === 'delegate_to_bot' && subject && !(ctx.nested && ctx.group)) step.peerId = args.botId;
         const steps = !ctx.silent && live.get(ctx.chat)?.steps;
         if (steps) {
           steps.push(step);
@@ -370,7 +382,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
           else s.run('UPDATE inflight SET action=? WHERE chat=?', label, ctx.chat);
         }
         step.status = '执行中';
-        activity(ctx, b, publicLabel);
+        activity(ctx, b, [step.label,step.target].filter(Boolean).join(' · '));
         function failed(error) {
           step.status = '失败';
           activity(ctx, b, '正在等待模型响应', 'connecting');
@@ -445,6 +457,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
       }
       event({ type: 'text_delta', chat: ctx.chat, bot: b.id, text });
     });
+    const progress = live.get(ctx.chat)?.progress;
     const answer = await engine.runTurn({
       workspace, engineHome: join(root, 'engine-state', b.id),
       assertPath,
@@ -457,20 +470,20 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
       tools,
       signal: ctx.signal,
       onEvent: (e) => {
+        const entry = live.get(ctx.chat);
+        if (!progress || entry?.progress !== progress || ctx.signal.aborted) return;
         if (e.type === 'tool_activity') activity(ctx, b, '正在调用 ' + protectedOutput.redact(String(e.name)).slice(0,100));
         if (e.type === 'thinking') {
-          if (!ctx.nested && !ctx.silent) live.get(ctx.chat).progress.thinking = true;
+          if (!ctx.nested && !ctx.silent) progress.thinking = true;
           activity(ctx, b, '正在思考', 'thinking');
         }
         if (e.type === 'text_delta') stream.push(e.text);
         if (e.type === 'tool_preamble' && !ctx.nested && !ctx.silent) {
           stream.finish();
           const preamble = protectedOutput.redact(e.text);
-          const entry = live.get(ctx.chat);
-          if (preamble.trim()) entry.progress.notes.push(Number(s.append(ctx.chat, b.id, preamble).lastInsertRowid));
-          if (entry) entry.text = '';
-          event({ type: 'tool_preamble', chat: ctx.chat, bot: b.id, text: preamble });
-          changed();
+          if (preamble.trim()) progress.notes.push({text:preamble,stamp:clock()});
+          entry.text = '';
+          event({ type:'tool_preamble', chat:ctx.chat, bot:b.id, text:preamble, turnId:entry.turnId, progress });
         }
       },
     });
