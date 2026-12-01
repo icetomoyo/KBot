@@ -416,6 +416,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
       redact: protectedOutput.redact,
       bot: { ...b, role: prompt },
       sessionKey: { chatId: ctx.chat, botId: b.id },
+      delegated: !!ctx.nested, group: !ctx.nested && chat(ctx.chat)?.kind === 'group',
       connection: connection(b),
       messages: notes.length
         ? [
@@ -431,6 +432,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
       tools,
       signal: ctx.signal,
       onEvent: (e) => {
+        if (e.type === 'tool_activity') activity(ctx, b, '正在调用 ' + protectedOutput.redact(String(e.name)).slice(0,100));
         if (e.type === 'thinking') activity(ctx, b, '正在思考', 'thinking');
         if (e.type === 'text_delta') stream.push(e.text);
         if (e.type === 'tool_preamble' && !ctx.nested && !ctx.silent) {

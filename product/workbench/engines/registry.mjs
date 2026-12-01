@@ -13,7 +13,16 @@ export function engineRegistry(adapters) {
       throw Error('无效或重复的工作台引擎');
     entries.set(adapter.id, adapter);
   }
+  const states = new Map(), probes = [];
+  for (const adapter of entries.values()) {
+    if (!adapter.detect) continue;
+    states.set(adapter.id, { available:false, detail:'正在检查本机引擎' });
+    probes.push(Promise.resolve().then(() => adapter.detect()).then(state => states.set(adapter.id,state),
+      () => states.set(adapter.id,{available:false,detail:'本机引擎探测失败'})));
+  }
   return {
+    ready: Promise.all(probes),
+    status: id => states.get(id) || {available:true},
     list: () => [...entries.values()],
     get(id = 'kodax') {
       const adapter = entries.get(id);
@@ -24,5 +33,6 @@ export function engineRegistry(adapters) {
 }
 
 export async function loadEngines() {
-  return engineRegistry([await import('./kodax/index.mjs')]);
+  const { claudeEngine } = await import('./claude-cli/index.mjs');
+  return engineRegistry([await import('./kodax/index.mjs'), claudeEngine()]);
 }

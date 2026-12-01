@@ -273,7 +273,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
           let raw;
           try {
             raw = await engineFor(b).runTurn({
-              lightweight: true,
+              lightweight: true, workspace: join(root,'bots',b.id,'workspace'),
               bot: {
                 ...b,
                 role: '为当前群选择适合发言的成员。只输出 JSON {"members":["成员ID"],"discussion":true}。普通讨论或先别开工用 true，明确委托做事用 false。通知可无人回应。根据任务和实时职责、就绪状态及能力选择，需直接看图时优先选择有图片输入能力的同事，其他人可参与文字讨论。',

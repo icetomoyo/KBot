@@ -296,7 +296,7 @@ function render() {
   const receiver = byId($('speaker').value || c.members[0]);
   const service = botConnection(receiver);
   const usable = b => {
-    if (botEngine(b)?.capabilities.providerManaged === false) return true;
+    if (botEngine(b)?.capabilities.providerManaged === false) return botEngine(b).status.available;
     const c = botConnection(b);
     return c && (c.maskedKey || (c.credentialSource === 'env' &&
       state.providers.find(p => p.id === c.builtin && p.engine === c.engine)?.environmentAvailable));
@@ -316,7 +316,12 @@ function render() {
         (receiver?.name || c.title) + ' 已选择此供应商。添加或更新密钥后即可继续。';
       intro.querySelector('button').textContent = '配置供应商密钥';
     }
-    intro.querySelector('button').onclick = () => settings.open('connections', true, service);
+    if (botEngine(receiver)?.capabilities.providerManaged === false) {
+      intro.querySelector('h1').textContent = botEngine(receiver).name + ' 未就绪';
+      intro.querySelector('p').textContent = botEngine(receiver).status.detail;
+      intro.querySelector('button').textContent = '查看 Bot 设置';
+      intro.querySelector('button').onclick = () => panel('profile',receiver.id);
+    } else intro.querySelector('button').onclick = () => settings.open('connections', true, service);
     thread.prepend(intro);
   } else if (!state.messages.length && !live) {
     const box = document.createElement('div');
@@ -843,7 +848,8 @@ function botModelFields(b) {
   return (state.engines.length > 1 ? select('执行引擎', 'engine',
     state.engines.map(x => option(x.id, x.name, e.id)).join('')) : '') +
     select('模型供应商', 'connection', providerOptions(b.connection, e.id)) +
-    select('模型', 'model', '') + select('思考强度', 'effort',
+    select('模型', 'model', '') + field('CLI 模型覆盖（可留空）','cliModel',b.model || '') +
+    '<small data-engine-status></small>' + select('思考强度', 'effort',
       ['default', ...(e.capabilities.reasoningEfforts || [])].map(v => option(v, effortLabels[v] || v, b.effort || 'default')).join(''));
 }
 function bindBotModelFields(form, chosen) {
@@ -851,7 +857,14 @@ function bindBotModelFields(form, chosen) {
   function fill(value) {
     const b = { connection: connection.value, engine: engine?.value || 'kodax' };
     const c = botConnection(b);
-    connection.disabled = !botEngine(b).capabilities.providerManaged;
+    const adapter = botEngine(b), managed = adapter.capabilities.providerManaged;
+    connection.disabled = !managed;
+    for (const el of [connection,model,effort]) el.closest('label').hidden = !managed;
+    form.elements.cliModel.disabled = managed;
+    form.elements.cliModel.closest('label').hidden = managed;
+    form.querySelector('[data-engine-status]').textContent = managed ? '' : adapter.status?.detail || '';
+    const manage = form.querySelector('#manageModels');
+    if (manage) manage.hidden = !managed;
     model.innerHTML = option('', '跟随默认' + (c ? ' · ' + c.model : ''), value) +
       (connection.value && c ? c.models.map(m => option(m, m, value)).join('') : '');
     model.disabled = !connection.value;
@@ -862,6 +875,7 @@ function bindBotModelFields(form, chosen) {
     connection.innerHTML = providerOptions('', engine.value);
     effort.innerHTML = ['default', ...(botEngine({engine: engine.value}).capabilities.reasoningEfforts || [])]
       .map(v => option(v, effortLabels[v] || v, 'default')).join('');
+    form.elements.cliModel.value = '';
     fill('');
   };
 }
@@ -879,7 +893,7 @@ function botEditor(b = {}) {
           .join('')
       ),
     async (v) => {
-      const id = await call('saveBot', { ...v, id: b.id });
+      const id = await call('saveBot', { ...v, model: v.cliModel ?? v.model, id: b.id });
       if (!b.id) switchChat(id);
     }
   );
@@ -1188,7 +1202,7 @@ function drawPanel() {
         ...Object.fromEntries(new FormData(form)),
         engine: form.elements.engine?.value || b.engine || 'kodax',
         connection: form.elements.connection.value,
-        model: form.elements.model.disabled ? '' : form.elements.model.value,
+        model: !form.elements.cliModel.disabled ? form.elements.cliModel.value : form.elements.model.disabled ? '' : form.elements.model.value,
       });
       function dirty() {
         const actual = read(),

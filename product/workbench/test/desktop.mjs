@@ -1266,6 +1266,11 @@ async function verifyOffline(ev) {
   await until(() => ev('document.querySelector("#delivery").open && document.querySelector("#deliveryBody h1")?.textContent==="交付摘要"'), 'HTML 交付未按文档预览');
   assert.equal(await ev('document.querySelector("#thread .message.mine:last-of-type strong")?.textContent || [...document.querySelectorAll("#thread .message.mine strong")].at(-1)?.textContent'), 'HTML 阅读样例');
   await click('closeDelivery');
+  await click('add');
+  await ev(`const select=document.querySelector('#form [name=engine]');select.value='claude-cli';select.dispatchEvent(new Event('change',{bubbles:true}));`);
+  assert.ok(await ev("document.querySelector('#form [name=connection]').closest('label').hidden && !document.querySelector('#form [name=cliModel]').disabled"));
+  await save({name:'CLI 桌面同事',cliModel:'sonnet'});
+  await until(async()=> (await snapshot()).bots.some(b=>b.engine==='claude-cli' && b.model==='sonnet'), 'CLI 同事资料未保存');
   console.log(
     JSON.stringify({
       desktop: true,

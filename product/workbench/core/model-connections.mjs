@@ -56,7 +56,7 @@ export function modelConnections({ s, auth, engines, root, changed }) {
     const adapter = engineFor(b);
     const safe = publicText;
     return { id: b.id, name: safe(b.name), role: safe(b.role), provider: c ? safe(c.provider) : null,
-      model: c || b.model ? safe(c?.model || b.model) : null, configured: adapter.capabilities.providerManaged ? !!c?.apiKey?.trim() : true, permissionMode: b.mode,
+      model: c || b.model ? safe(c?.model || b.model) : null, configured: adapter.capabilities.providerManaged ? !!c?.apiKey?.trim() : engines.status(adapter.id).available, permissionMode: b.mode,
       capabilities: { imageInput: !!(adapter.supportsImages ? adapter.supportsImages(c || b) : adapter.capabilities.supportsImages) } };
   }
   function publicText(value) {
@@ -180,7 +180,7 @@ export function modelConnections({ s, auth, engines, root, changed }) {
         maskedKey: auth.get(c.id) ? '••••••••' : '',
       })),
       providers: engines.list().flatMap(e => (e.listProviders?.() || []).map(p => ({ ...p, engine: e.id }))),
-      engines: engines.list().map(({ id, name, capabilities }) => ({ id, name, capabilities })),
+      engines: engines.list().map(({ id, name, capabilities }) => ({ id, name, capabilities, status: engines.status(id) })),
     };
   }
   const api = {

@@ -64,7 +64,7 @@ export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, p
       try {
         const judge = judgeBot() || b;
         const verdict = await engineFor(judge).runTurn({
-          lightweight: true,
+          lightweight: true, workspace: scope?.workspace,
           bot: {
             ...b,
             ...judge,

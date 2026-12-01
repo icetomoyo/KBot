@@ -16,6 +16,7 @@ const send = (m) => {
   if (process.connected) process.send(m);
 };
 const app = workbench({ root, engines, extras, enginePrivatePaths, emit: (e) => send({ event: e }) });
+engines.ready.then(() => send({ event: { type:'changed' } }));
 const allowed = new Set([
   'snapshot',
   'previewDelivery',
