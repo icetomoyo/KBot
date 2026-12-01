@@ -76,6 +76,19 @@ test('消息排版保留 Markdown、静态 HTML 与公开网页链接，原文�
   window.close();
 });
 
+test('交付 Markdown 单独识别公式，保留普通金额与示例代码',()=>{
+  const {window} = new JSDOM();
+  const render = createRichRenderer(window);
+  const text = '预算 $500 至 $600。\n\n比例 $a_1 / b$ 与公式：\n\n$$\nx^2\n$$\n\n`$原样$`';
+  const report = render(text,{report:true});
+  assert.equal(report.querySelector('code[title="tex-inline"]').textContent,'a_1 / b');
+  assert.equal(report.querySelector('code[title="tex-block"]').textContent.trim(),'x^2');
+  assert.equal(report.querySelectorAll('code[title^="tex-"]').length,2);
+  assert.match(report.textContent,/预算 \$500 至 \$600/);
+  assert.equal(render(text).querySelector('code[title^="tex-"]'),null);
+  window.close();
+});
+
 test('连接检查只发送一次；失败脱敏，独立裁判与执行连接分离，移除后回落', async (t) => {
   const calls = [];
   let fail = false;

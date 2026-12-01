@@ -9,6 +9,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>KBot · 数字同事工作台</title>
     <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="vendor/katex/katex.min.css" />
   </head>
   <body>
     <nav id="sidebar" aria-label="工作台">
@@ -35,9 +36,16 @@
       <header>
         <button id="expand" title="展开侧栏" hidden>◧</button>
         <div id="head"></div>
+        <button id="readMenu" class="soft" popovertarget="readingMenu">阅读</button>
+        <div id="readingMenu" popover>
+          <label>对话字号 <select id="readerSize"><option value="14">小</option><option value="15">标准</option><option value="18">大</option></select></label>
+          <button id="findInChat">查找当前对话　Ctrl F</button>
+        </div>
         <button id="profile" class="soft">Bot 资料与设置</button>
       </header>
+      <div id="chatFind" role="search" hidden><input id="chatQuery" type="search" aria-label="查找当前对话" placeholder="查找当前对话"><output id="findCount"></output><button id="prevMatch" aria-label="上一处">↑</button><button id="nextMatch" aria-label="下一处">↓</button><button id="closeFind" aria-label="关闭查找">×</button></div>
       <section id="thread" aria-live="polite"></section>
+      <div class="latest-slot"><button id="goLatest" hidden>↓ 回到最新</button></div>
       <section id="decisions"></section>
       <section id="composer">
         <section id="messageQueue" aria-label="待发送消息" hidden></section>

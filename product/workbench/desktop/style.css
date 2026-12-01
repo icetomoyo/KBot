@@ -1463,6 +1463,22 @@ aside > header {
   background: #fafbf7; border: 1px solid #dce0d5; color: #555e4c;
 }
 #findChat kbd, .close-directory { font: 11px 'Segoe UI', sans-serif; color: #717568; }
+#head { flex: 1; }
+#readMenu { anchor-name: --read-menu; }
+#readingMenu:popover-open { position: fixed; position-anchor: --read-menu; inset: auto; top: anchor(bottom); right: anchor(right); margin: 5px 0; display: grid; gap: 8px; padding: 12px; border: 1px solid #d6dbd0; border-radius: 8px; background: #fcfbf8; color: inherit; }
+#readingMenu label { display:flex; align-items:center; justify-content:space-between; gap:15px; }
+#chatFind { display:flex; align-items:center; align-self:flex-end; flex-wrap:wrap; gap:4px; padding:4px 14px; }
+#chatFind[hidden] { display:none; }
+#chatFind input { width:min(180px,40vw); }
+::highlight(chat-hit) { color:#342d16; background:#ffda7d; }
+#thread .message-body { font-size:var(--reading-size,15px); }
+.latest-slot { position:relative; height:0; align-self:center; z-index:1; }
+#goLatest { transform:translate(-50%, -115%); width:max-content; position:absolute; background:#fcfbf8; border:1px solid #d3d7cb; border-radius:16px; box-shadow:0 2px 6px #2221; }
+.reply-steps li:not([data-handoff="true"])::before { content:''; width:5px; height:5px; background:currentColor; opacity:.55; border-radius:50%; flex:none; align-self:center; }
+#deliveryBody figure { margin:1em 0; }
+#deliveryBody figure img { max-width:100%; display:block; margin:auto; }
+#deliveryBody .katex-display { overflow-x:auto; overflow-y:hidden; }
+.diagram-worker { position:fixed; top:0; left:-2000px; width:900px; height:600px; visibility:hidden; border:0; }
 .side-scroll h3 :is(#allPeople, #allGroups) { margin-left: auto; font-size: 11px; font-weight: normal; }
 #directory { padding: 16px; width: min(510px, 94vw); }
 .directory-search { display: flex; align-items: center; gap: 8px; }

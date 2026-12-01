@@ -11,6 +11,28 @@ const options = {
   ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, RETURN_DOM_FRAGMENT: true,
 };
 const escape = md.utils.escapeHtml;
+// Tokenize report math before Markdown interprets TeX escapes and subscripts.
+md.inline.ruler.before('escape','report_math',(s,silent)=>{
+  if (!s.env.report) return false;
+  const start = s.pos, rest = s.src.slice(start);
+  const pair = [['$$','$$'],['\\[','\\]'],['\\(','\\)'],['$','$']].find(([open])=>rest.startsWith(open));
+  if (!pair) return false;
+  const [open,close] = pair;
+  if (open === '$' && /\s/.test(rest[1] || ' ')) return false;
+  let end = rest.indexOf(close,open.length);
+  while (end !== -1 && rest[end-1] === '\\') end = rest.indexOf(close,end+close.length);
+  if (end <= open.length || (open === '$' && (/\s/.test(rest[end-1]) || /\d/.test(rest[end+1] || '')))) return false;
+  if (!silent) {
+    const t = s.push('report_math','code',0);
+    t.content = rest.slice(open.length,end); t.markup = open;
+  }
+  s.pos += end+close.length;
+  return true;
+});
+md.renderer.rules.report_math = (tokens,i) => {
+  const token = tokens[i], block = ['$$','\\['].includes(token.markup);
+  return '<code title="tex-'+(block?'block':'inline')+'">'+escape(token.content)+'</code>';
+};
 md.renderer.rules.image = (tokens, i) => {
   const token = tokens[i];
   const label = escape(token.content || '图片');
@@ -30,8 +52,8 @@ for (const type of ['th_open', 'td_open']) md.renderer.rules[type] = (tokens, i)
 export function createRichRenderer(win) {
   const purifier = createPurifier(win);
   const doc = win.document;
-  return (text, { html = false } = {}) => {
-    const fragment = purifier.sanitize(html ? text : md.render(text), options);
+  return (text, { html = false, report = false } = {}) => {
+    const fragment = purifier.sanitize(html ? text : md.render(text,{report}), options);
     for (const link of fragment.querySelectorAll('a')) {
       const href = webLink(link.getAttribute('href'));
       if (!href) { link.replaceWith(...link.childNodes); continue; }

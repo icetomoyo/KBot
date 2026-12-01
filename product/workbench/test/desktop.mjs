@@ -239,7 +239,7 @@ const server = createServer(async (req, res) => {
     else if (history.at(-2)?.tool_calls?.[0]?.function?.name === 'delegate_to_bot')
       out = String(latest.content).includes('需要补充')
         ? { content: '需要补充发布版本。' }
-        : tool('write', { path: release, content: '# 发布说明\n' + latest.content });
+        : tool('write', { path: release, content: '# 发布说明\n' + latest.content + '\n\n```mermaid\nflowchart LR\n A[登记] --> B[复核]\n```\n\n占比 $a_1 / b$。' });
     else
       out = {
         content: '# 发布说明已交付。\n已根据补件确认版本为 ' + version + '。\n\n    release.md',
@@ -826,7 +826,10 @@ async function verifyOffline(ev) {
       ),
     '未打开真实交付文件'
   );
-  await ev.capture('opened-delivery');
+  await until(()=>ev('!!document.querySelector("#deliveryBody figure img")?.naturalWidth && !!document.querySelector("#deliveryBody .katex")'),'交付文件中的图表或公式未绘制');
+  await ev.capture('opened-delivery','#delivery');
+  await btn('#deliveryBody summary','查看图表源码');
+  assert.ok(await ev('document.querySelector("#deliveryBody figure details[open]").innerText.includes("flowchart LR")'));
   await click('closeDelivery');
   await click('profile');
   await ev.capture('bot-settings');
@@ -922,7 +925,8 @@ async function verifyOffline(ev) {
   await click('send');
   try {
     await until(() => ev('document.querySelector("#delta small")?.innerText.includes("图文专员") && document.querySelector("#delta .reply-steps")?.innerText.includes("读取文件 · release.md · 已完成")'), '群内接手人没有显示工具进展');
-    assert.deepEqual(await ev('[...document.querySelectorAll("#delta .reply-steps li [data-bot]")].map(a=>a.dataset.bot)'), [ids.writer, ids.writer]);
+    assert.deepEqual(await ev('[...document.querySelectorAll("#delta .reply-steps li")].map(a=>a.dataset.actor)'), [ids.writer, ids.writer]);
+    assert.equal(await ev('document.querySelectorAll("#delta .reply-steps [data-bot]").length'),0);
     await ev.capture('reply-group-tools');
   } finally { groupFrame.resolve(); }
   await until(
@@ -953,6 +957,10 @@ async function verifyOffline(ev) {
   await click('closeImage');
   assert.equal(reviewReads, 1);
   await ev.capture('group-review');
+  await click('readMenu');
+  await ev('const size=document.querySelector("#readerSize"); size.value="18";size.dispatchEvent(new Event("change"));document.querySelector("#readingMenu").hidePopover()');
+  assert.equal(await ev('getComputedStyle(document.querySelector("#thread .message-body")).fontSize'),'18px');
+  await until(async()=>(await snapshot()).readingSize === '18','字号未保存到本机档案');
   const count = requests.length;
   await close();
   // Reopen the same shape of untagged research history written by older releases.
@@ -980,8 +988,9 @@ async function verifyOffline(ev) {
   );
   assert.ok(await ev('!document.querySelector("#delta") && document.querySelector("#thread .worklog")?.textContent.includes("读取文件 · release.md · 已完成")'));
   await ev('document.querySelector("#thread .worklog").open=true');
-  await until(() => ev('document.querySelectorAll("#thread .worklog[open] .reply-steps [data-bot]").length === 2'), '重开后展开过程没有恢复执行者形象');
-  assert.deepEqual(await ev('[...document.querySelectorAll("#thread .worklog[open] .reply-steps [data-bot]")].map(a=>a.dataset.bot)'), [ids.writer, ids.writer]);
+  assert.deepEqual(await ev('[...document.querySelectorAll("#thread .worklog[open] .reply-steps li")].map(a=>a.dataset.actor)'), [ids.writer, ids.writer]);
+  assert.equal(await ev('document.querySelectorAll("#thread .worklog[open] .reply-steps [data-bot]").length'),0);
+  assert.equal(await ev('getComputedStyle(document.querySelector("#thread .message-body")).fontSize'),'18px');
   await ev.capture('identity-history');
   await btn('#thread .ref-image button', '粘贴的图片');
   await until(() => ev('document.querySelector("#imageViewer").open'), '重开后无法查看原图');
@@ -1339,21 +1348,35 @@ async function verifyOffline(ev) {
   const captureResearch = async (name, selector) => {
     if (!process.env.KBOT_UI_CAPTURE_DIR) return;
     await ev('document.querySelector(' + JSON.stringify(selector) + ').scrollIntoView({block:"center",behavior:"instant"})');
-    await ev('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))');
     await ev.capture(name,selector);
   };
   try {
     await until(()=>ev('document.querySelector("#delta .worklog[open] .reply-steps")?.innerText.includes("协作工作台 发布记录")'), '实时进度缺少实际检索词');
     await captureResearch('research-running','#delta');
+    await ev(`(() => {
+      const p=[...document.querySelectorAll("#thread .message[data-seq] .message-body p")].find(el=>el.firstChild?.nodeType===3 && el.firstChild.length>=3);
+      p.scrollIntoView({block:"start"});
+      const s=getSelection(); s.setBaseAndExtent(p.firstChild,0,p.firstChild,3);
+      window.readingCheck={seq:p.closest(".message").dataset.seq,text:s.toString(),top:p.getBoundingClientRect().top};
+    })()`);
   } finally { finishSearch.resolve(); }
   await idle();
+  assert.ok(await ev(`getSelection().toString() === readingCheck.text && Math.abs(document.querySelector('[data-seq="'+readingCheck.seq+'"] .message-body p').getBoundingClientRect().top-readingCheck.top)<3`),'工具返回与交付后应保留选区和阅读位置');
+  await ev('getSelection().removeAllRanges()');
+  await until(()=>ev('!document.querySelector("#goLatest").hidden'),'上翻后缺少返回最新入口');
+  await click('goLatest');
   await until(()=>ev('document.querySelector("#thread .message:last-child .message-body")?.textContent.includes("该项仍待核实")'), '缺少检索总结');
   assert.deepEqual([...searched].sort(), [...topics].sort());
   const research = '#thread .message:last-child';
   await until(()=>ev('document.querySelector("'+research+' .worklog summary")?.textContent.includes("搜索 3 次")'), '缺少实际调用次数');
   assert.ok(await ev('!document.querySelector("'+research+' .worklog").open'));
   await captureResearch('research-answer',research);
-  await ev('document.querySelector("'+research+' .worklog summary").click()');
+  await ev('document.dispatchEvent(new KeyboardEvent("keydown",{key:"f",ctrlKey:true,bubbles:true,cancelable:true}))');
+  await ev.typeText(topics[1]);
+  await until(()=>ev('document.querySelector("#findCount").textContent==="1 / 1" && document.querySelector("#thread .message:last-child .worklog").open && CSS.highlights.has("chat-hit")'),'未定位到折叠记录中的检索词');
+  await ev.capture('find-in-worklog');
+  assert.equal(await ev('[...CSS.highlights.get("chat-hit")][0].toString()'),topics[1]);
+  await click('closeFind');
   const rows = await ev('[...document.querySelectorAll("'+research+' .reply-steps li")].map(li=>li.innerText)');
   for (const [i,topic] of topics.entries()) assert.ok(rows.some(row=>row.includes(topic) && row.includes(i===2?'失败':'已完成')), JSON.stringify(rows));
   await captureResearch('research-details',research);

@@ -1,5 +1,7 @@
 import { appendProgressNotes, liveWorkLog, processSummary, progressForReplies } from './work-progress.js';
 import { webLink } from './web-link.mjs';
+import { transcriptReader } from './transcript-reader.js';
+import { enhanceReport } from './report-preview.js';
 import { createRichRenderer } from './markdown.mjs';
 import { $, esc, call, state, selected, avatars, action, notice, byId, botFace, avatar, chart, modeLabels, botEngine, botConnection, avatarState } from "./view-elements.js";
 export function conversationView({editor, panel, openSettings, schedule, checkImageInput}) {
@@ -7,6 +9,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
   const expandedLogs = new Set();
   const liveChoices = new Map(), closedErrors = new Set();
   const renderMarkdown = createRichRenderer(window);
+  const reader = transcriptReader($('thread'),action(value=>call('setReadingSize',value)));
   function showActivity(label, phase = '', started, steps, helper, helperState = 'working') {
     const el = $('activity');
     if (!el) return;
@@ -42,7 +45,10 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     if (face?.dataset.bot !== id) slot.replaceChildren(botFace(id, size, status, still));
     else if (face.dataset.avatarState !== status) face.update({ state: status });
   }
-  function drawSteps(list, steps, faces = true) {
+  function drawSteps(list, steps, faces = true, owner = list.closest('.message')?.dataset.actor) {
+    // Expanding a disclosure also refreshes its avatars. Keep the text nodes
+    // alive so a search highlight or a user's selection survives that update.
+    const setText = (el,value) => { if (el.textContent !== value) el.textContent = value; };
     steps.forEach((step, i) => {
       let item = list.children[i];
       if (!item) {
@@ -50,22 +56,26 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         item.append(document.createElement('span'), document.createElement('span'));
         list.append(item);
       }
-      syncFace(item.firstChild, faces && step.actorId, 23);
+      const previous = i ? steps[i-1].actorId : owner;
+      const handoff = step.actorId && step.actorId !== previous;
+      syncFace(item.firstChild, faces && handoff && step.actorId, 23);
+      item.dataset.actor = step.actorId || '';
+      item.dataset.handoff = String(!!handoff);
       item.dataset.status = step.status;
       const line = item.lastChild;
       if (step.target) {
         line.className = 'web-step';
         if (line.children.length !== 3)
           line.replaceChildren(document.createElement('span'),document.createElement('strong'),document.createElement('span'));
-        line.children[0].textContent = step.label;
+        setText(line.children[0],(handoff ? step.actor + ' · ' : '') + step.label);
         line.children[0].title = step.actor;
-        line.children[1].textContent = step.target;
-        line.children[2].textContent = step.status;
+        setText(line.children[1],step.target);
+        setText(line.children[2],step.status);
         item.setAttribute('aria-label', [step.actor, step.label, step.target, step.status].join('，'));
       } else {
         line.className = '';
         item.removeAttribute('aria-label');
-        line.textContent = step.actor + ' · ' + step.label + ' · ' + step.status + (step.approved ? '（已获允许）' : '');
+        setText(line,(handoff ? step.actor + ' · ' : '') + step.label + ' · ' + step.status + (step.approved ? '（已获允许）' : ''));
       }
     });
     while (list.children.length > steps.length) list.lastChild.remove();
@@ -76,8 +86,10 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     const folded = new Set(live?.progress?.notes);
     for (const progress of progressByReply.values()) for (const seq of progress.notes) folded.add(seq);
     const visible = state.messages.filter(m => !folded.has(m.seq));
-    const thread = $('thread'),
-      bottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
+    const thread = $('thread'), sameChat = thread.dataset.chat === c.id;
+    const position = sameChat ? reader.capture() : null;
+    reader.setSize(state.readingSize);
+    if (!sameChat) reader.close();
     const focused = thread.dataset.chat === c.id && document.activeElement.closest('#delta .live-worklog');
     const focusMore = focused && document.activeElement.tagName === 'BUTTON';
     const d = $('decisions');
@@ -102,6 +114,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     thread.querySelectorAll('.message').forEach((el, i) => {
       const m = visible[i], id = m.author;
       el.dataset.seq = m.seq;
+      el.dataset.actor = id;
       const body = el.querySelector('.message-body'), previous = previousBodies.get(String(m.seq));
       if (previous?.messageSource === m.body && previous.messageStamp === m.stamp) body.replaceWith(previous);
       else {
@@ -242,7 +255,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         }
         const interrupted = el.classList.contains('system');
         details.open = expandedLogs.has(seq) || (interrupted && !closedErrors.has(seq));
-        drawSteps(list, steps, details.open);
+        drawSteps(list, steps, details.open, el.dataset.actor);
         details.ontoggle = () => {
           if (details.isConnected) {
             drawSteps(list, steps, details.open);
@@ -366,7 +379,8 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       }
       (live && waiting ? thread : d).append(el);
     }
-    if (bottom) thread.scrollTop = thread.scrollHeight;
+    reader.search();
+    reader.restore(position);
   }
   function messageWithRefs(layout, chip) {
     const prefix = 'KBotRef' + crypto.randomUUID().replaceAll('-', '') + '_';
@@ -406,11 +420,12 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       const plainText = /\.txt$/i.test(path);
       $('deliveryBody').classList.toggle('plain-text', plainText);
       if (plainText) $('deliveryBody').textContent = data.text;
-      else $('deliveryBody').replaceChildren(renderMarkdown(data.text, { html: /\.html?$/i.test(path) }));
+      else $('deliveryBody').replaceChildren(renderMarkdown(data.text, { html: /\.html?$/i.test(path), report: /\.md$/i.test(path) }));
       $('openOriginal').textContent = /\.html?$/i.test(path) ? '在文件夹中显示' : '用系统应用打开';
       if (data.more)
         $('deliveryBody').append(document.createTextNode('… 文件较长，可用系统应用查看全文。'));
       $('delivery').showModal();
+      if (/\.md$/i.test(path)) void enhanceReport($('deliveryBody'));
     });
     return btn;
   }
@@ -451,8 +466,6 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         el.className = 'message stream';
         $('thread').append(el);
       }
-      const t = $('thread'),
-        nearBottom = t.scrollHeight - t.scrollTop - t.clientHeight < 80;
       el.dataset.author = byId(e.bot)?.name || '';
       if (el.dataset.actor !== e.bot) streamContents(el, e.bot, '', 'streaming');
       if (!state.pending.length) showActivity('正在回复', 'streaming');
@@ -461,16 +474,15 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       if (!body.paintTimer) body.paintTimer = setTimeout(() => {
         body.paintTimer = null;
         if (!body.isConnected) return;
-        const follow = t.scrollHeight - t.scrollTop - t.clientHeight < 80;
+        const position = reader.capture();
         body.replaceChildren(renderMarkdown(body.streamSource));
-        if (follow) t.scrollTop = t.scrollHeight;
+        reader.search(); reader.restore(position);
       }, 80);
       const face = el.querySelector('[data-bot]');
       if (face && face.dataset.phase !== 'streaming') {
         face.update({ state: 'streaming' });
         face.dataset.phase = 'streaming';
       }
-      if (nearBottom) t.scrollTop = t.scrollHeight;
     }
   }
   function setStreamText(body, text) {

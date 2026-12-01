@@ -456,6 +456,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
       files: s.all('SELECT path FROM files WHERE chat=?', id),
       integrations: integrations.visible(),
       judgeConnection: judge(),
+      readingSize: s.one("SELECT v FROM settings WHERE k='readingSize'")?.v || '15',
     };
   }
   function prepareInput(v) {
@@ -526,6 +527,11 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
   }
   return {
     ...management,
+    setReadingSize(value) {
+      if (!['14','15','18'].includes(value)) throw Error('请选择有效字号');
+      s.run("INSERT OR REPLACE INTO settings VALUES('readingSize',?)", value);
+      changed();
+    },
     async mentionFiles({ chat: id, actor, query }) {
       const c = chat(id);
       if (!c || typeof query !== 'string' || query.length > 256) return [];
