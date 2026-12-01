@@ -52,6 +52,11 @@ const server = createServer(async (req, res) => {
   for await (const c of req) chunks.push(c);
   const body = JSON.parse(Buffer.concat(chunks)),
     history = body.messages;
+  // Route fixture replies by user input. The wire-level regression checks the appended context separately.
+  for (const message of history) {
+    if (message.role === 'user' && typeof message.content === 'string')
+      message.content = message.content.split('\n\n[工作台本轮上下文；')[0];
+  }
   requests.push(body.model);
   const latest = history.at(-1),
     tool = (name, args) => ({
@@ -1260,7 +1265,8 @@ async function verifyOffline(ev) {
   await ev.capture('rich-reply', '#thread .message:last-child');
   await ev('document.querySelector("#input").focus()');
   await ev.typeText('请生成 **HTML 阅读样例**。');
-  await ev.press('Enter');
+  await until(() => ev('document.querySelector("#input").textContent.includes("HTML 阅读样例") && !document.querySelector("#send").disabled'), 'HTML 阅读请求尚未就绪');
+  await click('send');
   await btn('#decisions button', '允许一次');
   await btn('#thread .file', 'reading.html');
   await until(() => ev('document.querySelector("#delivery").open && document.querySelector("#deliveryBody h1")?.textContent==="交付摘要"'), 'HTML 交付未按文档预览');

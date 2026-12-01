@@ -48,6 +48,7 @@ test('legacy memory migrates once; each engine receives only its own topic updat
   s.app.deleteMemory({bot:'kbot',topic:legacy.topic});s.reopen();
   assert.deepEqual(s.app.listMemories('kbot').map(m=>m.content),['定版']);
   for(const bot of ['kbot',helper]) await s.app.run({chat:bot,text:'核对记忆'});
-  assert.match(s.log[0].bot.role,/定版/);assert.doesNotMatch(s.log[0].bot.role,/简短|旧要求/);
-  assert.match(s.log[1].bot.role,/简短/);assert.doesNotMatch(s.log[1].bot.role,/定版/);
+  for (const turn of s.log) assert.doesNotMatch(turn.bot.role,/本人长期记忆|本机时间/);
+  assert.match(s.log[0].messages.at(-1).content,/定版/);assert.doesNotMatch(s.log[0].messages.at(-1).content,/简短|旧要求/);
+  assert.match(s.log[1].messages.at(-1).content,/简短/);assert.doesNotMatch(s.log[1].messages.at(-1).content,/定版/);
 });

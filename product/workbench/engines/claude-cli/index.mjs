@@ -126,6 +126,7 @@ export function claudeEngine({executable=process.env.KBOT_CLAUDE_BIN,prefix=[]}=
         // Other members can speak while this Bot is away. The Host transcript is authoritative for groups.
         const context=previous && !turn.group ? turn.messages.slice(-1) : turn.messages;
         const result=await runProcess(bin,args,JSON.stringify(context),cwd,turn);
+        turn.signal?.throwIfAborted();
         if(key && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(result.session_id))
           binding(db=>db.prepare('INSERT OR REPLACE INTO bindings VALUES(?,?,?)').run(key.chatId,key.botId,result.session_id));
         return result.result;

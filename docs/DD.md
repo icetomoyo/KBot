@@ -17,7 +17,9 @@
 
 核心只需要一个执行入口，可记为 `runTurn({ bot, conversation, input, sessionRef, tools, signal, onEvent })`。工具来自 Host，适配器提供对 SDK 会话的不透明引用。最初只返回文本／文件引用、完成／中断／失败状态及后续所需的会话引用。取消走 signal。历史消息可读、业务工作可续办、进程被杀后外部操作能否确定完成，分别验收。保存会话记录本身不证明能安全重放工具。
 
-适配器在本机 Host 调用 `@kodax-ai/kodax@0.7.97-rc.7` 的公开 `/coding.runManagedTask`。设置 `workMode: 'agent'` 与 `context.workModePolicy: 'intersect'`，在执行前通过 `resolveWorkMode` 核验。Bot 的身份、职责、记忆和工作约束进入 `agentProfile`，提示词使用 `kodaxGuidance: 'omit'`。KBot 投入该会话允许的历史和图片，由 SDK 管理回合内的工具循环及上下文压缩。供应商凭据按请求绑定。内置模型沿用 SDK 的推理能力配置，自定义模型可以在连接资料中声明推理能力。桌面只展示思考活动状态。
+适配器在本机 Host 调用 `@kodax-ai/kodax@0.7.97-rc.7` 的公开 `/coding.runManagedTask`。设置 `workMode: 'agent'` 与 `context.workModePolicy: 'intersect'`，在执行前通过 `resolveWorkMode` 核验。Bot 的身份、职责、模型能力和会话角色边界构成稳定的系统前缀，进入 `agentProfile`，提示词使用 `kodaxGuidance: 'omit'`。KBot 投入该会话允许的历史和图片，由 SDK 管理回合内的工具循环及上下文压缩。供应商凭据按请求绑定。内置模型沿用 SDK 的推理能力配置，自定义模型可以在连接资料中声明推理能力。桌面只展示思考活动状态。
+
+Host 只在发给引擎的副本中，把本机时间、当前同事的长期记忆摘要和本会话内可见的历史工具摘要追加到最后一条用户输入，标明仅供参考。图片输入追加独立文本块。聊天记录保存原文，下一轮复用此前已成为历史的消息前缀。Claude 私聊续接也收到当轮上下文。切换引擎时清除该同事在原引擎的会话绑定，保留工作台对话。接入 KodaX 嵌入式引擎后继续沿用这一分层，届时只移除 Host 拼装的历史工具摘要（`tool_notes`）。
 
 SDK 执行原生 `read/write/edit/glob/grep/web_search/web_fetch`。同事协作、记忆、职责、技能和工作台配置的 MCP 以本次运行的扩展工具注入。`beforeToolExecute` 将实际动作交给同一项 Bot 策略，拒绝发生在工具启动前。对获准的外部文本写入，向该回合的 SDK 文本事务登记目标所在目录，每次后续操作仍需单独通过策略。SDK 内部子 Agent 与工作流工具从可见范围排除。
 

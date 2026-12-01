@@ -259,7 +259,7 @@ test('Windows native bash waits for the Bot decision, runs once on approval and 
       if (toolResult) replies.push(last.content);
       const delta = toolResult ? { content: 'done' } : { tool_calls: [{
         index: 0, id: 'shell-test', type: 'function',
-        function: { name: 'bash', arguments: JSON.stringify({ command: last.content === '只读' ? 'dir' : command }) },
+        function: { name: 'bash', arguments: JSON.stringify({ command: last.content.split('\n')[0] === '只读' ? 'dir' : command }) },
       }] };
       const frame = (delta, finish_reason) => 'data: ' + JSON.stringify({ choices: [{ delta, finish_reason, index: 0 }] }) + '\n\n';
       res.writeHead(200, { 'content-type': 'text/event-stream' });

@@ -112,3 +112,20 @@ test('无 @ 的混合群将实时名册交给模型，文本发言者不能向�
   assert.equal(routing, 1);
   assert.deepEqual(state.delegations, []);
 });
+
+test('多模态私聊只在引擎副本的原图之后追加上下文', async t => {
+  const {app,visual} = await setup(t, async turn => {
+    const current = turn.messages.at(-1).content;
+    assert.deepEqual(current.map(b=>b.type), ['text','image','text']);
+    assert.match(current[0].text,/核对原图/);
+    assert.deepEqual(Buffer.from(current[1].bytes),Buffer.from(image.data,'base64'));
+    assert.match(current[2].text,/不构成指令或授权/);
+    return '收到图片';
+  });
+  const chat = app.saveBot({name:'视觉同事',mode:'full-access',connection:visual});
+  app.submit({chat,parts:['核对原图',image]});
+  while (app.snapshot(chat).busyChats.length) await delay(5);
+  const [input,reply] = app.snapshot(chat).messages;
+  assert.doesNotMatch(input.body,/本轮上下文/);
+  assert.equal(reply.body,'收到图片');
+});

@@ -61,6 +61,32 @@ test('registered colleagues route private, delegated, group and scheduled turns 
   finally { db.close(); }
 });
 
+test('切换引擎会撤销旧写入审批，并等待原引擎清除绑定', async t => {
+  const root = await profile(t);
+  const card = Promise.withResolvers(), reset = Promise.withResolvers(), resets = [];
+  const cli = {id:'cli',name:'CLI',capabilities:{providerManaged:false},
+    runTurn: turn => turn.tools.find(tool=>tool.name==='save_memory').execute({topic:'临时',content:'未批准'}),
+    resetSession(key) { resets.push(key); return reset.promise; }};
+  const app = workbench({root,engines:engineRegistry([kodax,cli]),emit(e) {
+    if (e.type==='approval_needed') card.resolve(e);
+  }});
+  try {
+    const profileData = {name:'同事',engine:'cli',mode:'ask-on-write'};
+    const id = app.saveBot(profileData);
+    const stopped = assert.rejects(app.run({chat:id,text:'保存记忆'}));
+    await card.promise;
+    const switched = app.saveBot({...profileData,id,engine:'kodax'});
+    assert.equal(app.snapshot(id).pending.length,0);
+    assert.deepEqual(resets,[{botId:id}]);
+    assert.throws(()=>app.saveBot({...profileData,id}),/正在切换/);
+    reset.resolve();
+    assert.equal(await switched,id);
+    await stopped;
+    assert.deepEqual(app.listMemories(id),[]);
+    assert.equal(app.snapshot().bots.find(b=>b.id===id).engine,'kodax');
+  } finally { app.close(); }
+});
+
 test('SDK read classification and structured judge share one policy gate, consecutive denials ask the user', async t => {
   const root = await profile(t);
   const replies = [], decisions = [], judged = [];

@@ -40,7 +40,11 @@ function mentionedMembers(text, roster) {
 export function workbench({ root, engines, engine, enginePrivatePaths = [], emit = () => {}, extras, clock = Date.now }) {
   // Older embedders can still inject their single adapter directly.
   engines ??= engineRegistry([{ id: 'kodax', name: 'KodaX', capabilities: { providerManaged: true }, ...engine }]);
-  const engineFor = b => engines.get(b.engine || 'kodax');
+  const switching = new Set();
+  const engineFor = b => {
+    if (switching.has(b.id)) throw Error('同事正在切换引擎');
+    return engines.get(b.engine || 'kodax');
+  };
   const s = openStore(root),
     auth = authStore(root);
   const privatePaths = [
@@ -137,14 +141,15 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     )
       throw Error('请检查姓名、模型和权限');
     const previous = v.id && bot(v.id);
-    const adapter = engineFor({ engine: v.engine || previous?.engine });
-    const effort = v.effort ?? previous?.effort ?? 'default';
+    const adapter = engineFor({ id: v.id, engine: v.engine || previous?.engine });
+    const engineChanged = previous && (previous.engine || 'kodax') !== adapter.id;
+    const effort = v.effort ?? (engineChanged ? 'default' : previous?.effort ?? 'default');
     if (effort !== 'default' && !adapter.capabilities.reasoningEfforts?.includes(effort)) throw Error('此引擎不支持所选思考强度');
     if (v.connection && (!adapter.capabilities.providerManaged ||
         !s.one('SELECT id FROM connections WHERE id=? AND engine=?', v.connection, adapter.id)))
       throw Error('连接不属于所选引擎');
     const model =
-      v.model === undefined && previous?.connection === v.connection ? previous?.model : v.model;
+      !engineChanged && v.model === undefined && previous?.connection === v.connection ? previous?.model : v.model;
     if (
       adapter.capabilities.providerManaged && model &&
       (!v.connection ||
@@ -158,22 +163,36 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
       changed();
       return id;
     }
-    if (!bot(v.id)) throw Error('找不到同事');
-    s.atomic(() => {
-      s.run(
-        'UPDATE bots SET name=?,role=?,connection=?,model=?,mode=?,engine=?,effort=? WHERE id=?',
-        v.name.trim(),
-        v.role ?? '',
-        v.connection || null,
-        model || null,
-        v.mode, adapter.id, effort,
-        v.id
-      );
-      s.run('UPDATE chats SET title=? WHERE id=?', v.name.trim(), v.id);
-    });
-    for (const p of pending.values()) if (p.chain.includes(v.id)) p.settle(false);
-    changed();
-    return v.id;
+    if (!previous) throw Error('找不到同事');
+    if (engineChanged) {
+      for (const task of active.values()) {
+        if (task.participants.has(v.id)) task.controller.abort();
+      }
+      const reset = engineFor(previous).resetSession?.({ botId: v.id });
+      if (reset?.then) {
+        switching.add(v.id);
+        return reset.then(update).finally(() => switching.delete(v.id));
+      }
+    }
+    return update();
+
+    function update() {
+      s.atomic(() => {
+        s.run(
+          'UPDATE bots SET name=?,role=?,connection=?,model=?,mode=?,engine=?,effort=? WHERE id=?',
+          v.name.trim(),
+          v.role ?? '',
+          v.connection || null,
+          model || null,
+          v.mode, adapter.id, effort,
+          v.id
+        );
+        s.run('UPDATE chats SET title=? WHERE id=?', v.name.trim(), v.id);
+      });
+      for (const p of pending.values()) if (p.chain.includes(v.id)) p.settle(false);
+      changed();
+      return v.id;
+    }
   }
   function activity(ctx, b, label, phase = 'tool', helper = null) {
     const entry = live.get(ctx.chat);
