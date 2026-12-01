@@ -101,7 +101,12 @@ const server = createServer(async (req, res) => {
     chunk('> 本次在桌面窗口核对。\n\n- [x] 检查表格和任务列表\n\n<details><summary>查看依据</summary><p>流式正文和完成后的消息使用同一套排版。</p></details>\n\n[Markdown 规范](https://spec.commonmark.org/)');
     chunk('', 'stop'); res.end('data: [DONE]\n\n'); return;
   }
-  if (latest.content === '打开本地验收网页') {
+  if (latest.content === '图文专员最近交付了什么？') {
+    out = tool('get_bot_work',{botId:ids.writer});
+  } else if (latest.role==='tool' && history.at(-2)?.tool_calls?.[0]?.function?.name==='get_bot_work') {
+    const work=JSON.parse(latest.content);
+    out={content:'从工作记录查到：'+work.recent.flatMap(r=>r.deliveries || []).join('、')};
+  } else if (latest.content === '打开本地验收网页') {
     out = tool('web_fetch',{url:'http://127.0.0.1:' + server.address().port + '/source-page'});
   } else if (latest.role === 'tool' && history.findLast(m=>m.role==='user')?.content === '打开本地验收网页') {
     out = {content:'此轮答复没有内嵌引用。'};
@@ -683,6 +688,13 @@ async function verifyOffline(ev) {
     '文件未交付'
   );
   assert.match(await readFile(minutes, 'utf8'), /图文专员 · 周五/);
+  await click('primaryBot');
+  await until(()=>ev('document.querySelector("#head").innerText.includes("KBot")'),'主 Bot 私聊未打开');
+  await send('图文专员最近交付了什么？');
+  await until(()=>ev('document.querySelector("#thread").innerText.includes("从工作记录查到：actions.md")'),'主 Bot 没有查到另一段私聊的文件交付');
+  await idle();
+  await btn('#people button','图文专员');
+  await until(()=>ev('document.querySelector("#head").innerText.includes("图文专员")'),'专员私聊未打开');
   if (process.platform === 'win32') {
     const workspace = join(root, 'bots', ids.writer, 'workspace');
     const marker = join(workspace, 'shell-marker.txt');

@@ -22,7 +22,7 @@ const categories = {
   搜索:['web_search'], 读网页:['web_fetch'],
   文件操作:['read_file','write_file','edit_file','list_files','search_files','multi_edit','insert_after_anchor','undo'],
   命令执行:['run_command'], 请教同事:['delegate_to_bot'], 扩展与技能:['list_mcp_tools','call_mcp','read_skill'],
-  团队操作:['list_bots','list_model_connections','create_bot','rename_bot','create_group','list_groups','group_post'],
+  团队操作:['list_bots','get_bot_work','list_model_connections','create_bot','rename_bot','create_group','list_groups','group_post'],
   记忆:['list_memories','save_memory','delete_memory'], 待办:['todo_create','todo_update','todo_list','todo_get'],
   长期职责:['schedule_task','list_duties','suggest'],
 };

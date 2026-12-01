@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { turnRunner } from './turn-runner.mjs';
+import { botWork } from './bot-work.mjs';
 import { engineRegistry } from '../engines/registry.mjs';
 import { botMemories } from './memories.mjs';
 import { readablePathGuard } from './path-policy.mjs';
@@ -98,6 +99,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     s.one('SELECT * FROM bots WHERE id=? AND id NOT IN (SELECT id FROM archived_bots)', id);
   const chat = (id) => s.one('SELECT * FROM chats WHERE id=?', id);
   const modelSettings = modelConnections({ s, auth, engines, root, changed });
+  const work = botWork(s,clock,auth.redact,readablePathGuard(root,privatePaths));
   const { judge, choices, connection, publicBot } = modelSettings;
   const transcript = (id, actor, vision = false) => {
     const imageSeq = vision ? parts.latest(id, actor) : null;
@@ -230,7 +232,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
   }
   const permit = toolPolicy({ bot, chat, engineFor, connection, judgeBot: () => judge() && s.one('SELECT id AS connection,engine FROM connections WHERE id=?', judge()), auth, pending, event, changed, activity });
   const execute = turnRunner({
-    root, s, auth, active, live, parts, integrations, extras, privatePaths, engineFor, modelSettings, memories,
+    root, s, auth, active, live, parts, integrations, extras, privatePaths, engineFor, modelSettings, memories, work, pending,
     bot, chat, botCreation, saveBot, permit, activity, event, changed, clock,
     createDuty: v => scheduler.create(v), toolsVersion: () => integrationVersion,
   });
@@ -274,7 +276,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
       if (progress && (steps.length || progress.thinking || progress.notes.length))
         s.run('INSERT INTO reply_links VALUES(?,?,?)', seq, 'progress', JSON.stringify(progress));
     }
-    let userSeq, turnFailed = false;
+    let userSeq, currentWork, turnFailed = false;
     try {
       lastCompleted.delete(id);
       if (!scheduled)
@@ -349,9 +351,12 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
           entry.progress = { id: turnId + '/' + member.id, notes: [], thinking: false };
         }
         const links = { files: new Set(), delegations: new Set() };
+        currentWork = work.start({id:turnId+'/'+member.id,chat:id,bot:member.id,
+          origin:scheduled?'duty':c.kind,duty:scheduled?.id,goal:text});
         reply = await execute(
           {
             chat: id,
+            workId: currentWork,
             group: c.kind === 'group',
             goal: text,
             links,
@@ -370,11 +375,14 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
         if (!scheduled || reply.trim() !== quiet)
           s.atomic(() => {
             const seq = s.append(id, member.id, reply).lastInsertRowid;
+            work.finish(currentWork,'已回复',seq,reply);
             saveActivity(seq);
             for (const [kind, refs] of Object.entries(links))
               for (const ref of refs)
                 s.run('INSERT INTO reply_links VALUES(?,?,?)', seq, kind, ref);
           });
+        else work.finish(currentWork,'静默结束');
+        currentWork = null;
         changed();
       }
       return reply;
@@ -393,7 +401,9 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
             : ('未完成 · ' + auth.redact(e.message)).slice(0, 700)
         );
         saveActivity(message.lastInsertRowid);
+        if (currentWork) work.finish(currentWork,controller.signal.aborted?'已取消':'未完成',message.lastInsertRowid);
       });
+      else if (currentWork) work.finish(currentWork,controller.signal.aborted?'已取消':'未完成');
       throw e;
     } finally {
       if (!controller.signal.aborted && !turnFailed) lastCompleted.set(id,turnId);

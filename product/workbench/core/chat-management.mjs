@@ -4,7 +4,7 @@ export function chatManagement(s, active, changed, reset) {
     if (active.has(id)) throw Error('请先停止本对话的工作，结束后再操作');
   }
   function clear(id) {
-    for (const table of ['messages', 'tool_notes', 'delegations', 'files', 'inflight','queued_inputs'])
+    for (const table of ['bot_work','messages', 'tool_notes', 'delegations', 'files', 'inflight','queued_inputs'])
       s.run('DELETE FROM ' + table + ' WHERE chat=?', id);
   }
   function updateGroup({ id, title, members, expected }) {
