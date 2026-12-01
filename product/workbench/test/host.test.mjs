@@ -91,14 +91,18 @@ test('重开补查中断的只读轮次，保留会话新要求；可能有副�
   app.close();
 });
 
-test('前置说明与最终回复分开显示并分别保留', async () => {
+test('工具前的进度说明与思考信号归属同一条最终回复，重开仍可展开', async () => {
   const root = await profile();
   const engine = { nativeTools: fixtureTools,
     listProviders: () => [],
     async runTurn(t) {
-      t.onEvent({ type: 'text_delta', text: '我先核对。' });
-      t.onEvent({ type: 'tool_preamble', text: '我先核对。' });
+      t.onEvent({ type: 'thinking' });
+      for (const text of ['我先核对。','再查一个来源。']) {
+        t.onEvent({ type: 'text_delta', text });
+        t.onEvent({ type: 'tool_preamble', text });
+      }
       assert.equal(app.snapshot().live[0].text, '');
+      assert.equal(app.snapshot().live[0].progress.notes.length, 2);
       t.onEvent({ type: 'text_delta', text: '已核对。' });
       return '已核对。';
     },
@@ -108,9 +112,44 @@ test('前置说明与最终回复分开显示并分别保留', async () => {
   await app.run({ chat: 'kbot', text: '核对' });
   assert.deepEqual(
     app.snapshot().messages.map((m) => m.body),
-    ['核对', '我先核对。', '已核对。']
+    ['核对', '我先核对。', '再查一个来源。', '已核对。']
   );
   app.close();
+  const reopened = workbench({root,engine});
+  try {
+    const {messages,replyLinks} = reopened.snapshot();
+    const link = replyLinks.find(l => l.kind === 'progress');
+    assert.equal(link.seq,messages.at(-1).seq);
+    assert.deepEqual(JSON.parse(link.ref),{notes:messages.slice(1,-1).map(m=>m.seq),thinking:true});
+  } finally { reopened.close(); }
+});
+
+test('联网活动区分检索词与网页，隐藏凭据、网址参数和群内私下委托的目标', async () => {
+  const root = await profile();
+  let helper;
+  const engine = { listProviders: () => [],
+    nativeTools: () => ['web_search','web_fetch'].map(name=>({name,effect:'read',execute:async ()=>'ok'})),
+    async runTurn(turn) {
+      if (turn.bot.id === 'kbot')
+        return tool(turn,'delegate_to_bot',{botId:helper,goal:'核对'});
+      await tool(turn,'web_search',{query:'比对 secret-demo https://example.org/docs?q=private'});
+      await tool(turn,'web_fetch',{url:'https://user:pass@example.org/releases?v=private#token'});
+      return '已核对';
+    },
+  };
+  const app = workbench({root,engine});
+  try {
+    connect(app,'demo');
+    helper = app.saveBot({name:'研究员',mode:'full-access'});
+    const group = app.createGroup({title:'协作',members:['kbot',helper]});
+    const steps = async (chat,actor) => {
+      await app.run({chat,actor,text:'查询'});
+      return JSON.parse(app.snapshot(chat).replyLinks.find(l=>l.kind==='activity').ref).filter(s=>s.tool);
+    };
+    const direct = await steps(helper,helper);
+    assert.deepEqual(direct.map(s=>s.target),['比对 [已隐藏] example.org/docs','example.org/releases']);
+    assert.ok((await steps(group,'kbot')).every(s=>!s.target));
+  } finally { app.close(); }
 });
 
 test('跨流式片段也遮住凭据', async () => {

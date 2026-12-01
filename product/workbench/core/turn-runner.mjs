@@ -4,6 +4,16 @@ import { mkdirSync } from 'node:fs';
 import { skillTools, schema } from './local-tools.mjs';
 import { readablePathGuard } from './path-policy.mjs';
 
+function webTarget(name, args) {
+  const page = value => {
+    const url = URL.parse(value);
+    return url && ['https:', 'http:'].includes(url.protocol) ? url.host + url.pathname.replace(/\/$/, '') : '';
+  };
+  if (name === 'web_fetch') return page(args.url);
+  if (name === 'web_search') return String(args.query || '').replace(/https?:\/\/\S+/gi, page).replace(/\s+/g, ' ').trim();
+  return '';
+}
+
 function withTurnContext(messages, time, memory, notes) {
   const index = messages.findLastIndex(message => message.role === 'user');
   if (index < 0) throw Error('本轮缺少用户输入');
@@ -317,6 +327,11 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
         const publicLabel = protectedOutput.redact([titles[t.name] || t.name,
           ctx.nested && ctx.group ? '' : subject].filter(Boolean).join(' · ')).slice(0, 160);
         const step = { actorId: b.id, actor: protectedOutput.redact(b.name), label: publicLabel, status: '准备' };
+        if (['web_search','web_fetch'].includes(t.name)) {
+          step.tool = t.name;
+          if (!(ctx.nested && ctx.group))
+            step.target = protectedOutput.redact(webTarget(t.name, args)).slice(0, 240);
+        }
         if (t.name === 'delegate_to_bot' && subject && !(ctx.nested && ctx.group)) step.peerId = args.botId;
         const steps = !ctx.silent && live.get(ctx.chat)?.steps;
         if (steps) {
@@ -437,13 +452,16 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
       signal: ctx.signal,
       onEvent: (e) => {
         if (e.type === 'tool_activity') activity(ctx, b, '正在调用 ' + protectedOutput.redact(String(e.name)).slice(0,100));
-        if (e.type === 'thinking') activity(ctx, b, '正在思考', 'thinking');
+        if (e.type === 'thinking') {
+          if (!ctx.nested && !ctx.silent) live.get(ctx.chat).progress.thinking = true;
+          activity(ctx, b, '正在思考', 'thinking');
+        }
         if (e.type === 'text_delta') stream.push(e.text);
         if (e.type === 'tool_preamble' && !ctx.nested && !ctx.silent) {
           stream.finish();
           const preamble = protectedOutput.redact(e.text);
-          if (preamble.trim()) s.append(ctx.chat, b.id, preamble);
           const entry = live.get(ctx.chat);
+          if (preamble.trim()) entry.progress.notes.push(Number(s.append(ctx.chat, b.id, preamble).lastInsertRowid));
           if (entry) entry.text = '';
           event({ type: 'tool_preamble', chat: ctx.chat, bot: b.id, text: preamble });
           changed();

@@ -1,3 +1,4 @@
+import { appendProgressNotes, liveWorkLog, processSummary } from './work-progress.js';
 import { createRichRenderer } from './markdown.mjs';
 import { $, esc, call, state, selected, avatars, action, notice, byId, botFace, avatar, chart, modeLabels, botEngine, botConnection, avatarState } from "./view-elements.js";
 export function conversationView({editor, panel, openSettings, schedule, checkImageInput}) {
@@ -17,7 +18,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
   function updateElapsed() {
     const el = $('activity');
     if (el) el.lastChild.textContent = el.dataset.started && el.dataset.phase !== 'waiting'
-      ? Math.max(0, Math.floor((Date.now() - Number(el.dataset.started)) / 1000)) + ' 秒' : '';
+      ? '本轮已用 ' + Math.max(0, Math.floor((Date.now() - Number(el.dataset.started)) / 1000)) + ' 秒' : '';
   }
   function showLiveActivity(live) {
     const approval = state.pending[0];
@@ -25,8 +26,13 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     const actor = approval ? approval.bot : live.helper;
     const helper = actor !== live.bot ? actor : null;
     const label = waiting ? (helper ? (byId(helper)?.name || '同事') + ' 等你确认' : '等你确认') : live.label;
-    showActivity(label, waiting ? 'waiting' : live.phase, live.started, live.steps, helper,
+    const outstanding = (live.steps || []).filter(step => step.tool && step.status === '执行中').length;
+    const heading = !waiting && live.phase === 'tool' && !helper && outstanding > 1
+      ? '联网调研 · ' + outstanding + ' 项工具待返回' : label;
+    showActivity(heading, waiting ? 'waiting' : live.phase, live.started, live.steps, helper,
       waiting ? 'asking' : avatarState(live.helperPhase, live.helperLabel || ''));
+    const block = $('delta');
+    if (block) liveWorkLog(block,live,state.messages,expandedLogs,drawSteps);
   }
   setInterval(updateElapsed, 1000);
   function syncFace(slot, id, size, status = 'idle', still = true) {
@@ -44,12 +50,33 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         list.append(item);
       }
       syncFace(item.firstChild, faces && step.actorId, 23);
-      item.lastChild.textContent = step.actor + ' · ' + step.label + ' · ' + step.status + (step.approved ? '（已获允许）' : '');
+      item.dataset.status = step.status;
+      const line = item.lastChild;
+      if (step.target) {
+        line.className = 'web-step';
+        if (line.children.length !== 3)
+          line.replaceChildren(document.createElement('span'),document.createElement('strong'),document.createElement('span'));
+        line.children[0].textContent = step.label;
+        line.children[0].title = step.actor;
+        line.children[1].textContent = step.target;
+        line.children[2].textContent = step.status;
+        item.setAttribute('aria-label', [step.actor, step.label, step.target, step.status].join('，'));
+      } else {
+        line.className = '';
+        item.removeAttribute('aria-label');
+        line.textContent = step.actor + ' · ' + step.label + ' · ' + step.status + (step.approved ? '（已获允许）' : '');
+      }
     });
     while (list.children.length > steps.length) list.lastChild.remove();
   }
   function renderChat(c) {
     const live = state.live.find((l) => l.chat === selected);
+    // Keep the original transcript for the engine. Fold only explicitly linked progress notes.
+    const progressByReply = new Map(state.replyLinks.filter(l => l.kind === 'progress')
+      .map(l => [l.seq, JSON.parse(l.ref)]));
+    const folded = new Set(live?.progress?.notes);
+    for (const progress of progressByReply.values()) for (const seq of progress.notes) folded.add(seq);
+    const visible = state.messages.filter(m => !folded.has(m.seq));
     const thread = $('thread'),
       bottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
     const d = $('decisions');
@@ -61,7 +88,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     }
     thread.dataset.chat = c.id;
     const layouts = new Map(state.messageParts.map((p) => [p.seq, p.layout]));
-    thread.innerHTML = state.messages
+    thread.innerHTML = visible
       .map(
         (m) =>
           '<div class="message ' +
@@ -72,7 +99,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       )
       .join('');
     thread.querySelectorAll('.message').forEach((el, i) => {
-      const m = state.messages[i], id = m.author;
+      const m = visible[i], id = m.author;
       el.dataset.seq = m.seq;
       const body = el.querySelector('.message-body'), previous = previousBodies.get(String(m.seq));
       if (previous?.messageSource === m.body && previous.messageStamp === m.stamp) body.replaceWith(previous);
@@ -88,20 +115,20 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         } else body.append(renderMarkdown(m.body));
       }
       if (byId(id)) el.querySelector('small').prepend(avatar(id, 30, 'idle', true));
-      const stamp = new Date(state.messages[i].stamp),
+      const stamp = new Date(m.stamp),
         time = document.createElement('time');
       time.dateTime = stamp.toISOString();
       time.title = stamp.toLocaleString();
       time.textContent = stamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       el.querySelector('small').append(time);
-      if (state.messages[i].author !== 'system') {
+      if (id !== 'system') {
         const copy = document.createElement('button');
         copy.type = 'button';
         copy.className = 'copy-turn';
         copy.textContent = '复制';
         copy.setAttribute('aria-label', '复制这条消息');
         copy.onclick = action(async () => {
-          await navigator.clipboard.writeText(state.messages[i].body);
+          await navigator.clipboard.writeText(m.body);
           notice('已复制消息');
         });
         el.querySelector('small').append(copy);
@@ -173,7 +200,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     }
     const messages = new Map(
       [...thread.querySelectorAll('.message:not(.stream)')].map((el, i) => [
-        state.messages[i]?.seq,
+        visible[i]?.seq,
         el,
       ])
     );
@@ -192,16 +219,18 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         .map((l) => helpers.get(l.ref))
         .filter(Boolean);
       const recorded = links.find((l) => l.kind === 'activity');
-      if (recorded || (c.kind === 'direct' && work.length)) {
+      const progress = progressByReply.get(seq);
+      if (recorded || progress || (c.kind === 'direct' && work.length)) {
         const details = document.createElement('details'),
           summary = document.createElement('summary');
         details.className = 'worklog';
-        summary.textContent = '查看工作过程';
+        const steps = recorded ? JSON.parse(recorded.ref) : [];
+        summary.textContent = ['查看工作过程', processSummary(progress, steps)].filter(Boolean).join(' · ');
         if (c.kind === 'direct') for (const id of new Set(work.map((d) => d.helper))) {
           summary.append(' · ', botFace(id, 22), byId(id)?.name || '同事');
         }
         details.append(summary);
-        const steps = recorded ? JSON.parse(recorded.ref) : [];
+        appendProgressNotes(details, progress, state.messages);
         const list = document.createElement('ol');
         list.className = 'reply-steps';
         if (steps.length) details.append(list);
@@ -220,10 +249,11 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
             botFace(d.helper, 22), byId(d.helper)?.name || '同事', ' · ', d.summary || d.status);
           details.append(row);
         }
-        el.append(details);
+        if (progress) el.querySelector('.message-body').before(details);
+        else el.append(details);
       }
       for (const link of links.filter((l) => l.kind === 'files')) {
-        el.insertBefore(fileCard(link.ref, c.id), el.querySelector('.worklog'));
+        el.insertBefore(fileCard(link.ref, c.id), progress ? null : el.querySelector('.worklog'));
         linkedFiles.add(link.ref);
       }
     }
@@ -379,7 +409,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       });
       const block = $('delta');
       if (!block || block.dataset.actor !== e.bot) { schedule(); return; }
-      showLiveActivity(e);
+      showLiveActivity(live || e);
       for (const a of avatars)
         if (a.dataset.bot === e.bot && !a.dataset.historical)
           a.update({

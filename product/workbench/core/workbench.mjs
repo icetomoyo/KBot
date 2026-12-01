@@ -216,7 +216,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     Object.assign(entry, { label: auth.redact(label), phase, helper,
       helperPhase: helper ? helperPhase : null, helperLabel: helper ? auth.redact(helperLabel) : '' });
     event({ type: 'activity', chat: ctx.chat, bot: entry.bot, label: entry.label, phase,
-      helper, helperPhase: entry.helperPhase, helperLabel: entry.helperLabel, started: entry.started, steps: entry.steps.slice(-3) });
+      helper, helperPhase: entry.helperPhase, helperLabel: entry.helperLabel, started: entry.started, steps: entry.steps.slice() });
   }
   const permit = toolPolicy({ bot, chat, engineFor, connection, judgeBot: () => judge() && s.one('SELECT id AS connection,engine FROM connections WHERE id=?', judge()), auth, pending, event, changed, activity });
   const execute = turnRunner({
@@ -258,8 +258,10 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     live.set(id, { chat: id, bot: routing ? null : actor, label: routing ? '正在选择接单同事' : '正在等待模型响应',
       phase: 'connecting', started: clock(), steps: [], text: '' });
     function saveActivity(seq) {
-      const steps = live.get(id)?.steps || [];
+      const { steps = [], progress } = live.get(id) || {};
       if (steps.length) s.run('INSERT INTO reply_links VALUES(?,?,?)', seq, 'activity', JSON.stringify(steps));
+      if (progress?.thinking || progress?.notes.length)
+        s.run('INSERT INTO reply_links VALUES(?,?,?)', seq, 'progress', JSON.stringify(progress));
     }
     let userSeq;
     try {
@@ -331,6 +333,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
           entry.text = '';
           entry.started = clock();
           entry.steps = [];
+          entry.progress = { notes: [], thinking: false };
         }
         const links = { files: new Set(), delegations: new Set() };
         reply = await execute(

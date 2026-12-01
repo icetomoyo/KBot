@@ -876,6 +876,18 @@ label textarea {
   font-size: 12px;
   padding: 7px 0;
 }
+.worklog > p, .live-worklog section > p {
+  margin: 6px 0;
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.stream:has(.live-worklog[open]) > .reply-steps { display: none; }
+.reply-steps li[data-status="失败"] { color: #985330; }
+.web-step { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
+.web-step > span { font-size: 12px; }
+.web-step > strong { font-weight: 550; color: #363e36; overflow-wrap: anywhere; }
+.web-step > span:last-child { opacity: .85; }
 .worklog > div {
   display: flex;
   gap: 8px;

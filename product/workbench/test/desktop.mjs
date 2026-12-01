@@ -46,8 +46,20 @@ const firstConsult = new Promise((resolve) => {
 });
 const waitFrame = Promise.withResolvers(), thinkFrame = Promise.withResolvers(), groupFrame = Promise.withResolvers();
 const finishRichReply = Promise.withResolvers();
+const finishSearch = Promise.withResolvers();
+const topics = ['协作工作台 发布记录', '团队检索 来源引用', '本地助理 支持平台'];
+const searched = [];
 let firstWriter = true;
+let announceWrite = false;
 const server = createServer(async (req, res) => {
+  if (req.method === 'GET' && req.url.startsWith('/lookup?')) {
+    const query = new URL(req.url,'http://localhost').searchParams.get('q');
+    searched.push(query);
+    await finishSearch.promise;
+    res.writeHead(query === topics[2] ? 503 : 200, {'content-type':'text/html; charset=utf-8'});
+    res.end('<a class="result__a" href="https://example.org/docs">资料说明</a>');
+    return;
+  }
   const chunks = [];
   for await (const c of req) chunks.push(c);
   const body = JSON.parse(Buffer.concat(chunks)),
@@ -83,7 +95,13 @@ const server = createServer(async (req, res) => {
     chunk('> 本次在桌面窗口核对。\n\n- [x] 检查表格和任务列表\n\n<details><summary>查看依据</summary><p>流式正文和完成后的消息使用同一套排版。</p></details>\n\n[Markdown 规范](https://spec.commonmark.org/)');
     chunk('', 'stop'); res.end('data: [DONE]\n\n'); return;
   }
-  if (latest.content === '请生成 **HTML 阅读样例**。') out = tool('write', {
+  if (latest.content === '请分别查证三项产品信息。') {
+    out = {content:'我会分别核对发布记录、来源引用和支持平台。',tool_calls:topics.map((query,index)=>({
+      index,id:'lookup-'+index,type:'function',function:{name:'web_search',arguments:JSON.stringify({query})}
+    }))};
+  } else if (latest.role === 'tool' && history.findLast(m=>m.role==='user')?.content === '请分别查证三项产品信息。') {
+    out = {content:'已取得前两项检索结果。平台查询未成功，该项仍待核实。'};
+  } else if (latest.content === '请生成 **HTML 阅读样例**。') out = tool('write', {
     path: join(root, 'reading.html'),
     content: '<!doctype html><html><body><h1>交付摘要</h1><details open><summary>核对依据</summary><p>原始记录</p></details><pre>reading.html</pre></body></html>',
   });
@@ -226,6 +244,11 @@ const server = createServer(async (req, res) => {
     await waitFrame.promise;
     chunk({ reasoning_content: 'fixture-private-thinking' }, null);
     await thinkFrame.promise;
+    chunk({content:'我先查看会议笔记。'}, null);
+    announceWrite = true;
+  } else if (announceWrite && out.tool_calls?.[0]?.function.name === 'write') {
+    chunk({content:'笔记已核对，接下来整理行动项。'}, null);
+    announceWrite = false;
   }
   if (out.content?.includes('文件正文中的版本是')) await groupFrame.promise;
   chunk(out, null);
@@ -237,6 +260,7 @@ if (process.env.KBOT_MANAGED_LIVE !== '1') {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   baseUrl = 'http://127.0.0.1:' + server.address().port + '/v1';
+  desktopEnv.KODAX_WEB_SEARCH_ENDPOINT = 'http://127.0.0.1:' + server.address().port + '/lookup';
 }
 const delay = (n) => new Promise((r) => setTimeout(r, n));
 async function until(fn, desc) {
@@ -611,6 +635,8 @@ async function verifyOffline(ev) {
     () => ev('document.querySelector("#decisions").innerText.includes("允许一次")'),
     '未观察到写入决定'
   );
+  await until(() => ev('document.querySelector("#delta .worklog summary")?.textContent.includes("2 条进度说明")'), '两段进度说明未归入接单同事的当前回复');
+  assert.ok(await ev('!document.querySelector("#delta .worklog").open && ![...document.querySelectorAll("#thread .message-body")].some(el=>el.textContent.includes("我先查看会议笔记。"))'));
   await ev('document.querySelector("#decisions details").open=true');
   await ev.screen(true);
   assert.ok(await ev(`[...document.querySelectorAll('#decisions .decision-actions button')].every(b => {
@@ -628,6 +654,10 @@ async function verifyOffline(ev) {
   assert.equal(await ev('getComputedStyle(document.querySelector("#activity"),"::before").animationName'), 'none');
   await btn('#decisions button', '拒绝');
   await idle();
+  await until(() => ev('document.querySelector("#thread .message:last-child .worklog summary")?.textContent.includes("有思考信号 · 2 条进度说明")'), '最终回复没有保留工作经过');
+  assert.ok(await ev('document.querySelectorAll("#thread .message").length === 2 && !document.querySelector("#thread .worklog").open'));
+  await ev('document.querySelector("#thread .worklog summary").click()');
+  assert.ok(await ev('document.querySelector("#thread .worklog").innerText.includes("笔记已核对，接下来整理行动项。") && !document.querySelector("#thread").textContent.includes("fixture-private-thinking")'));
   await assert.rejects(stat(minutes));
   await send('现在请写出行动项');
   await until(
@@ -1272,6 +1302,30 @@ async function verifyOffline(ev) {
   await until(() => ev('document.querySelector("#delivery").open && document.querySelector("#deliveryBody h1")?.textContent==="交付摘要"'), 'HTML 交付未按文档预览');
   assert.equal(await ev('document.querySelector("#thread .message.mine:last-of-type strong")?.textContent || [...document.querySelectorAll("#thread .message.mine strong")].at(-1)?.textContent'), 'HTML 阅读样例');
   await click('closeDelivery');
+  await ev('document.querySelector("#input").focus()');
+  await ev.typeText('请分别查证三项产品信息。');
+  await until(() => ev('!document.querySelector("#send").disabled'), '检索请求尚未就绪');
+  await click('send');
+  const captureResearch = async (name, selector) => {
+    if (!process.env.KBOT_UI_CAPTURE_DIR) return;
+    await ev('document.querySelector(' + JSON.stringify(selector) + ').scrollIntoView({block:"center",behavior:"instant"})');
+    await ev('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))');
+    await ev.capture(name,selector);
+  };
+  try {
+    await until(()=>ev('document.querySelector("#delta > .reply-steps")?.innerText.includes("协作工作台 发布记录")'), '实时进度缺少实际检索词');
+    await captureResearch('research-running','#delta');
+  } finally { finishSearch.resolve(); }
+  await until(()=>ev('document.querySelector("#thread .message:last-child .message-body")?.textContent.includes("该项仍待核实")'), '缺少检索总结');
+  assert.deepEqual([...searched].sort(), [...topics].sort());
+  const research = '#thread .message:last-child';
+  await until(()=>ev('document.querySelector("'+research+' .worklog summary")?.textContent.includes("搜索 3 次")'), '缺少实际调用次数');
+  assert.ok(await ev('!document.querySelector("'+research+' .worklog").open'));
+  await captureResearch('research-answer',research);
+  await ev('document.querySelector("'+research+' .worklog summary").click()');
+  const rows = await ev('[...document.querySelectorAll("'+research+' .reply-steps li")].map(li=>li.innerText)');
+  for (const [i,topic] of topics.entries()) assert.ok(rows.some(row=>row.includes(topic) && row.includes(i===2?'失败':'已完成')), JSON.stringify(rows));
+  await captureResearch('research-details',research);
   await click('add');
   await ev(`const select=document.querySelector('#form [name=engine]');select.value='claude-cli';select.dispatchEvent(new Event('change',{bubbles:true}));`);
   assert.ok(await ev("document.querySelector('#form [name=connection]').closest('label').hidden && !document.querySelector('#form [name=cliModel]').disabled"));
