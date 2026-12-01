@@ -35,7 +35,7 @@ async function imageRef(source, label) {
 export function composer({ input, menu, call, skills, servers, colleagues, memberRow, group, manageMembers, recentFiles, actor, manage, chat, notice, inspect, changed, keepDraft }) {
   const refs = new WeakMap();
   const keyHint = document.querySelector('.keyhint');
-  const sendHint = keyHint.textContent;
+  const sendHint = () => keyHint.dataset.sendHint || 'Enter 发送 · Shift + Enter 换行';
   let anchor,
     pending = 0,
     generation = 0,
@@ -135,7 +135,7 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
   }
   function hide() {
     menu.hidden = true;
-    keyHint.textContent = sendHint;
+    keyHint.textContent = sendHint();
     trigger = null;
     clearTimeout(searchTimer);
     document.getElementById('attachments').setAttribute('aria-expanded', 'false');
@@ -147,7 +147,7 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
     document.getElementById('attachments').setAttribute('aria-expanded', 'true');
     const token = trigger;
     const resources = !token || token.mark === '$';
-    keyHint.textContent = token ? '↑ ↓ 选择 · Enter / Tab 插入 · Esc 关闭' : sendHint;
+    keyHint.textContent = token ? '↑ ↓ 选择 · Enter / Tab 插入 · Esc 关闭' : sendHint();
     const query = token?.filter || '';
     const match = (text) => text.toLowerCase().includes(query.toLowerCase());
     const insertion = token?.range || anchor;

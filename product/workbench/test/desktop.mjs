@@ -53,6 +53,11 @@ const searched = [];
 let firstWriter = true;
 let announceWrite = false;
 const server = createServer(async (req, res) => {
+  if (req.method === 'GET' && req.url === '/source-page') {
+    res.writeHead(200, {'content-type':'text/html; charset=utf-8'});
+    res.end('<title>发布说明</title><p>已发布修订版。</p>');
+    return;
+  }
   if (req.method === 'GET' && req.url.startsWith('/lookup?')) {
     const query = new URL(req.url,'http://localhost').searchParams.get('q');
     searched.push(query);
@@ -96,7 +101,12 @@ const server = createServer(async (req, res) => {
     chunk('> 本次在桌面窗口核对。\n\n- [x] 检查表格和任务列表\n\n<details><summary>查看依据</summary><p>流式正文和完成后的消息使用同一套排版。</p></details>\n\n[Markdown 规范](https://spec.commonmark.org/)');
     chunk('', 'stop'); res.end('data: [DONE]\n\n'); return;
   }
-  if (latest.content === '请分别查证三项产品信息。') {
+  if (latest.content === '打开本地验收网页') {
+    out = tool('web_fetch',{url:'http://127.0.0.1:' + server.address().port + '/source-page'});
+  } else if (latest.role === 'tool' && history.findLast(m=>m.role==='user')?.content === '打开本地验收网页') {
+    out = {content:'此轮答复没有内嵌引用。'};
+  } else if (latest.content === '请先处理新指令') out = {content:'已单独处理新指令。'};
+  else if (latest.content === '请分别查证三项产品信息。') {
     out = {content:'我会分别核对发布记录、来源引用和支持平台。',tool_calls:topics.map((query,index)=>({
       index,id:'lookup-'+index,type:'function',function:{name:'web_search',arguments:JSON.stringify({query})}
     }))};
@@ -605,6 +615,7 @@ async function verifyOffline(ev) {
   };
   ids.writer = await addBot('图文专员', 'writer', 'ask-on-write');
   async function send(text) {
+    await until(()=>ev('!document.querySelector("#delta") && !document.querySelector("#send").disabled'), '对话尚未就绪');
     await ev(
       'document.querySelector("#input").textContent=' +
         JSON.stringify(text) +
@@ -615,7 +626,7 @@ async function verifyOffline(ev) {
     until(
       () =>
         ev(
-          '!document.querySelector("#send").disabled && !document.querySelector("#input").textContent && document.querySelector("#thread").querySelector(".message:not(.mine)")'
+          '!document.querySelector("#delta") && !document.querySelector("#send").disabled && !document.querySelector("#input").textContent && document.querySelector("#thread").querySelector(".message:not(.mine)")'
         ),
       '对话未完成'
     );
@@ -637,7 +648,9 @@ async function verifyOffline(ev) {
     '未观察到写入决定'
   );
   await until(() => ev('document.querySelector("#delta .worklog summary")?.textContent.includes("2 条进度说明")'), '两段进度说明未归入接单同事的当前回复');
-  assert.ok(await ev('!document.querySelector("#delta .worklog").open && ![...document.querySelectorAll("#thread .message-body")].some(el=>el.textContent.includes("我先查看会议笔记。"))'));
+  assert.ok(await ev('document.querySelector("#delta .worklog").open && document.querySelector("#delta .worklog").innerText.includes("笔记已核对") && ![...document.querySelectorAll("#thread .message-body")].some(el=>el.textContent.includes("我先查看会议笔记。"))'));
+  await btn('#delta .worklog button','查看全部经过');
+  assert.ok(await ev('document.querySelector("#delta .worklog").innerText.includes("我先查看会议笔记。")'));
   await ev('document.querySelector("#decisions details").open=true');
   await ev.screen(true);
   assert.ok(await ev(`[...document.querySelectorAll('#decisions .decision-actions button')].every(b => {
@@ -656,8 +669,7 @@ async function verifyOffline(ev) {
   await btn('#decisions button', '拒绝');
   await idle();
   await until(() => ev('document.querySelector("#thread .message:last-child .worklog summary")?.textContent.includes("有思考信号 · 2 条进度说明")'), '最终回复没有保留工作经过');
-  assert.ok(await ev('document.querySelectorAll("#thread .message").length === 2 && !document.querySelector("#thread .worklog").open'));
-  await ev('document.querySelector("#thread .worklog summary").click()');
+  assert.ok(await ev('document.querySelectorAll("#thread .message").length === 2 && document.querySelector("#thread .worklog").open'));
   assert.ok(await ev('document.querySelector("#thread .worklog").innerText.includes("笔记已核对，接下来整理行动项。") && !document.querySelector("#thread").textContent.includes("fixture-private-thinking")'));
   await assert.rejects(stat(minutes));
   await send('现在请写出行动项');
@@ -914,7 +926,7 @@ async function verifyOffline(ev) {
     await ev.capture('reply-group-tools');
   } finally { groupFrame.resolve(); }
   await until(
-    () => ev('document.querySelector("#thread").innerText.includes("文件正文中的版本是 v8")'),
+    () => ev('[...document.querySelectorAll("#thread .message[data-seq] .message-body")].some(m=>m.innerText.includes("文件正文中的版本是 v8"))'),
     '原群没有收到具名复核'
   );
   const groupId = (await snapshot()).chats.find((c) => c.title === '协作群').id;
@@ -1331,9 +1343,10 @@ async function verifyOffline(ev) {
     await ev.capture(name,selector);
   };
   try {
-    await until(()=>ev('document.querySelector("#delta > .reply-steps")?.innerText.includes("协作工作台 发布记录")'), '实时进度缺少实际检索词');
+    await until(()=>ev('document.querySelector("#delta .worklog[open] .reply-steps")?.innerText.includes("协作工作台 发布记录")'), '实时进度缺少实际检索词');
     await captureResearch('research-running','#delta');
   } finally { finishSearch.resolve(); }
+  await idle();
   await until(()=>ev('document.querySelector("#thread .message:last-child .message-body")?.textContent.includes("该项仍待核实")'), '缺少检索总结');
   assert.deepEqual([...searched].sort(), [...topics].sort());
   const research = '#thread .message:last-child';
@@ -1344,6 +1357,27 @@ async function verifyOffline(ev) {
   const rows = await ev('[...document.querySelectorAll("'+research+' .reply-steps li")].map(li=>li.innerText)');
   for (const [i,topic] of topics.entries()) assert.ok(rows.some(row=>row.includes(topic) && row.includes(i===2?'失败':'已完成')), JSON.stringify(rows));
   await captureResearch('research-details',research);
+  assert.ok(await ev('document.querySelector(".message:last-child .research-sources")?.textContent.includes("未附")'));
+  await send('打开本地验收网页');
+  await until(()=>ev('document.querySelector(".message:last-child .research-sources a")?.pathname === "/source-page"'), '获取网页后缺少实际来源');
+  await send('检查命令审批');
+  await until(()=>ev('!!document.querySelector("#delta #decisions .decision-actions")'), '未进入待确认状态');
+  await ev('document.querySelector("#input").focus()');
+  await ev.typeText('预算 $500');
+  await until(()=>ev('document.querySelector("#send").innerText === "排队发送" && !document.querySelector("#stop").hidden'), '两个操作未同时显示');
+  assert.ok(await ev('document.querySelector("#stop").getBoundingClientRect().right < document.querySelector("#send").getBoundingClientRect().left'));
+  await captureResearch('queue-controls','#composer');
+  await ev('document.querySelector("#input").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}))');
+  await until(()=>ev('document.querySelector("#messageQueue").innerText.includes("预算 $500") && !!document.querySelector("#decisions .decision-actions")'), '排队干扰了当前审批');
+  await ev.typeText('请先处理新指令');
+  await click('stop');
+  await until(()=>ev('!document.querySelector("#delta") && document.querySelector("#messageQueue").innerText.includes("继续队列") && document.querySelector("#send").ariaLabel === "发送" && document.querySelector("#stop").hidden'), '停止后队列应暂停，同时恢复普通发送');
+  await captureResearch('queue-paused','#composer');
+  assert.equal(await ev('document.querySelector("#input").textContent'),'请先处理新指令');
+  await ev('document.querySelector("#input").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}))');
+  await until(()=>ev('!document.querySelector("#delta") && document.querySelector("#messageQueue").innerText.includes("继续队列") && [...document.querySelectorAll(".message.mine")].at(-1).innerText.includes("请先处理新指令")'), '新指令应独立发送，原队列继续暂停');
+  await btn('#messageQueue button','继续队列');
+  await until(()=>ev('!document.querySelector("#delta") && document.querySelector("#messageQueue").hidden && [...document.querySelectorAll("#thread .message[data-seq] .message-body")].at(-1)?.textContent.includes("已收到预算金额。")'), '队列未在用户继续后完成');
   await click('add');
   await ev(`const select=document.querySelector('#form [name=engine]');select.value='claude-cli';select.dispatchEvent(new Event('change',{bubbles:true}));`);
   assert.ok(await ev("document.querySelector('#form [name=connection]').closest('label').hidden && !document.querySelector('#form [name=cliModel]').disabled"));

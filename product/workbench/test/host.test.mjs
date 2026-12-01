@@ -120,7 +120,9 @@ test('工具前的进度说明与思考信号归属同一条最终回复，重�
     const {messages,replyLinks} = reopened.snapshot();
     const link = replyLinks.find(l => l.kind === 'progress');
     assert.equal(link.seq,messages.at(-1).seq);
-    assert.deepEqual(JSON.parse(link.ref),{notes:messages.slice(1,-1).map(m=>m.seq),thinking:true});
+    const {id,...saved} = JSON.parse(link.ref);
+    assert.ok(id);
+    assert.deepEqual(saved,{notes:messages.slice(1,-1).map(m=>m.seq),thinking:true});
   } finally { reopened.close(); }
 });
 

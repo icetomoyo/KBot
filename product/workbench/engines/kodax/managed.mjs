@@ -260,11 +260,15 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
           const receipt = operations.get(id);
           if (!receipt) return;
           operations.delete(id);
-          if (result.toolResult?.is_error || /^\[(?:Tool )?Error\]/i.test(result.content))
+          // rc.7 can return an HTTP error page inside a successful retrieval envelope.
+          const fetchSummary = result.name === 'web_fetch' && result.content.startsWith('Retrieval result for web_fetch\n')
+            ? result.content.split('\n\n',1)[0].split('\n').find(line=>line.startsWith('Summary: ')) : '';
+          if (result.toolResult?.is_error || /^\[(?:Tool )?Error\]/i.test(result.content) || / with non-success status \d{3}\.$/.test(fetchSummary))
             receipt.failed(Error('工具未完成'));
           else {
             const restored = result.name === 'undo' && /^Restored: (.+)$/.exec(result.content)?.[1];
-            receipt.completed(result.content, restored && writePaths.has(restored) ? restored : undefined);
+            const source = fetchSummary && /Fetched (https?:\/\/\S+) \(2\d\d\)\.$/.exec(fetchSummary)?.[1];
+            receipt.completed(result.content, restored && writePaths.has(restored) ? restored : undefined,source);
           }
         },
       },

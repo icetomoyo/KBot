@@ -31,6 +31,7 @@ const allowed = new Set([
   'submit',
   'decide',
   'stop',
+  'removeQueued','resumeQueue',
   'createDuty',
   'toggleDuty',
   'suggestion',

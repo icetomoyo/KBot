@@ -4,7 +4,7 @@ export function chatManagement(s, active, changed, reset) {
     if (active.has(id)) throw Error('请先停止本对话的工作，结束后再操作');
   }
   function clear(id) {
-    for (const table of ['messages', 'tool_notes', 'delegations', 'files', 'inflight'])
+    for (const table of ['messages', 'tool_notes', 'delegations', 'files', 'inflight','queued_inputs'])
       s.run('DELETE FROM ' + table + ' WHERE chat=?', id);
   }
   function updateGroup({ id, title, members, expected }) {
@@ -29,6 +29,7 @@ export function chatManagement(s, active, changed, reset) {
         s.run('DELETE FROM suggestions WHERE chat=? AND bot=?', id, removed);
       }
       s.run('UPDATE chats SET title=?,members=? WHERE id=?', title.trim(), JSON.stringify(ids), id);
+      if (old.members !== JSON.stringify(ids)) s.run("UPDATE queued_inputs SET paused='群成员已变更' WHERE chat=?",id);
     });
     changed();
     return id;
@@ -72,6 +73,7 @@ export function chatManagement(s, active, changed, reset) {
             JSON.stringify(JSON.parse(g.members).filter((b) => b !== id)),
             g.id
           );
+        for (const g of groups) s.run("UPDATE queued_inputs SET paused='群成员已变更' WHERE chat=?",g.id);
         s.run("UPDATE duties SET enabled=0,state='已暂停' WHERE bot=?", id);
         s.run("DELETE FROM suggestions WHERE bot=? AND state='待决定'", id);
       });

@@ -12,6 +12,8 @@ import { duties } from './duties.mjs';
 import { chatManagement } from './chat-management.mjs';
 import { integrationSettings } from './integration-settings.mjs';
 import { messageParts } from './message-parts.mjs';
+import { messageQueue } from './message-queue.mjs';
+import { randomUUID } from 'node:crypto';
 
 const modes = ['ask-on-write', 'full-access', 'auto[llm]'];
 const quiet = '[静默]';
@@ -59,6 +61,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
   ].map((f) => join(root, f)).concat(enginePrivatePaths);
   const pending = new Map(),
     active = new Map(),
+    lastCompleted = new Map(),
     live = new Map();
   let closed = false;
   s.db.exec(
@@ -85,6 +88,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     if (!closed) emit(payload);
   };
   const changed = () => event({ type: 'changed' });
+  const queue = messageQueue(s);
   const memories = botMemories(s,changed,auth.redact,clock);
   const management = chatManagement(s, active, changed, key => Promise.all(engines.list().map(e => e.resetSession?.(key))));
   const parts = messageParts(s);
@@ -240,7 +244,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
       }) || roster[0]
     );
   }
-  async function run({ chat: id, actor, text, scheduled, prepared }) {
+  async function run({ chat: id, actor, text, scheduled, prepared, queuedId }) {
     const c = chat(id);
     if (!c) throw Error('找不到对话');
     const members = JSON.parse(c.members),
@@ -253,20 +257,23 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     if (active.has(id)) throw Error('本对话有工作正在进行');
     connection(b);
     const controller = new AbortController();
-    active.set(id, { controller, duty: scheduled?.id, participants: new Set([actor]) });
+    const turnId = randomUUID();
+    active.set(id, { controller, turnId, duty: scheduled?.id, participants: new Set([actor]) });
     const routing = route && !prepared?.mentions.length && !mentionedMembers(address, members.map(bot)).length;
-    live.set(id, { chat: id, bot: routing ? null : actor, label: routing ? '正在选择接单同事' : '正在等待模型响应',
+    live.set(id, { chat: id, turnId, bot: routing ? null : actor, label: routing ? '正在选择接单同事' : '正在等待模型响应',
       phase: 'connecting', started: clock(), steps: [], text: '' });
     function saveActivity(seq) {
       const { steps = [], progress } = live.get(id) || {};
       if (steps.length) s.run('INSERT INTO reply_links VALUES(?,?,?)', seq, 'activity', JSON.stringify(steps));
-      if (progress?.thinking || progress?.notes.length)
+      if (progress && (steps.length || progress.thinking || progress.notes.length))
         s.run('INSERT INTO reply_links VALUES(?,?,?)', seq, 'progress', JSON.stringify(progress));
     }
-    let userSeq;
+    let userSeq, turnFailed = false;
     try {
+      lastCompleted.delete(id);
       if (!scheduled)
         s.atomic(() => {
+          if (queuedId && !queue.remove(id,queuedId).changes) throw Error('排队消息已移除');
           userSeq = s.append(id, 'user', text).lastInsertRowid;
           if (prepared) parts.save(userSeq, prepared);
           s.run('INSERT INTO inflight VALUES(?,?,?)', id, actor, '');
@@ -333,7 +340,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
           entry.text = '';
           entry.started = clock();
           entry.steps = [];
-          entry.progress = { notes: [], thinking: false };
+          entry.progress = { id: turnId + '/' + member.id, notes: [], thinking: false };
         }
         const links = { files: new Set(), delegations: new Set() };
         reply = await execute(
@@ -366,6 +373,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
       }
       return reply;
     } catch (e) {
+      turnFailed = true;
+      queue.pause(id,controller.signal.aborted ? '本轮已停止' : '上一轮未完成');
       if (!scheduled) s.atomic(() => {
         for (const step of live.get(id)?.steps || []) {
           if (['准备', '待确认', '执行中'].includes(step.status)) step.status = '已中断，请核对';
@@ -381,9 +390,11 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
       });
       throw e;
     } finally {
+      if (!controller.signal.aborted && !turnFailed) lastCompleted.set(id,turnId);
       if (!scheduled) s.run('DELETE FROM inflight WHERE chat=?', id);
       active.delete(id);
       live.delete(id);
+      if (!closed) drain(id);
       changed();
     }
   }
@@ -433,6 +444,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
         id
       ),
       busyChats: [...live.keys()],
+      queue: queue.list(id),
       ...modelSettings.snapshot(),
       pending: [...pending.values()]
         .filter((p) => p.chat === id)
@@ -446,7 +458,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
       judgeConnection: judge(),
     };
   }
-  function submit(v) {
+  function prepareInput(v) {
     const c = chat(v.chat);
     if (!c) throw Error('找不到对话');
     const members = JSON.parse(c.members);
@@ -461,10 +473,34 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     if (!clean(v.text)) throw Error('请输入内容');
     if (!members.length || !bot(v.actor || members[0])) throw Error('请先选择有效的同事');
     if (v.actor && !members.includes(v.actor)) throw Error('请选择群内同事');
-    if (active.has(c.id)) throw Error('请等待当前工作或先停止');
     const address = prepared?.address ?? v.text;
     connection(initialResponder(c, members, v.actor || (c.kind === 'group' && prepared?.mentions[0]), address));
-    void run({ ...v, prepared }).catch(() => {});
+    return { chat:c.id, actor:v.actor, text:v.text, prepared };
+  }
+  function drain(chat) {
+    const first = queue.head(chat);
+    if (!first || first.paused || active.has(chat) || closed) return;
+    const pause = e => { queue.pause(chat,auth.redact(e.message).slice(0,160)); changed(); };
+    try {
+      const input = prepareInput({...queue.input(first.id),chat});
+      void run({...input,queuedId:first.id}).catch(e => {
+        // Errors before claiming the head need an explicit retry. Later errors
+        // already paused the remaining messages in the turn's catch block.
+        if (queue.head(chat)?.id === first.id) pause(e);
+      });
+    } catch (e) { pause(e); }
+  }
+  function submit(v) {
+    const input = prepareInput(v);
+    const first = queue.head(input.chat);
+    const task = active.get(input.chat);
+    const staleTurn = v.afterTurn && v.afterTurn !== (task?.turnId || lastCompleted.get(input.chat));
+    if (task || staleTurn || (first && (!first.paused || v.afterTurn))) {
+      const payload = v.parts ? {parts:v.parts} : {text:input.text};
+      const reason = first?.paused || (staleTurn ? '原轮次已结束，待继续' : task?.controller.signal.aborted ? '本轮已停止' : '');
+      queue.add(input.chat,{...payload,actor:input.actor},auth.redact(input.text).replace(/\s+/g,' '),reason);
+      changed();
+    } else void run(input).catch(() => {});
     return true;
   }
   function imageInputIssue({ chat: id, actor, address, mentions = [] }) {
@@ -527,8 +563,20 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
       if (!p || p.chat !== chat) throw Error('请回到原会话处理有效的决定');
       p.settle(allow === true);
     },
-    stop(id) {
-      active.get(id)?.controller.abort();
+    stop(request) {
+      const id = typeof request === 'string' ? request : request.chat;
+      const task = active.get(id);
+      if (!task || (typeof request !== 'string' && request.turnId !== task.turnId)) return false;
+      queue.pause(id,'本轮已停止');
+      task.controller.abort();
+      if (live.has(id)) live.get(id).stopping = true;
+      changed();
+      return true;
+    },
+    removeQueued({chat,id}) { queue.remove(chat,id); changed(); },
+    resumeQueue(chat) {
+      if (active.has(chat)) throw Error('请等当前工作结束');
+      queue.pause(chat,''); drain(chat); changed();
     },
     listMemories: memories.listMemories, saveMemory: memories.saveMemory, deleteMemory: memories.deleteMemory,
     createDuty: (v) => {

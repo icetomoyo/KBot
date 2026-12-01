@@ -1,12 +1,14 @@
 import { softwareSettings } from './software-settings.js';
 import { composer } from './composer.js';
+import { renderQueue } from './message-queue.js';
 import { findTeam, resultLabel } from './team-search.mjs';
 import { $, esc, call, state, selected, setSnapshot, selectChat, recentChats, drafts, narrow, notice, action, byId, current, avatar, chart, botFace, disposeFaces, option, field, select, botEngine, botConnection, controls } from "./view-elements.js";
 
 import {teamForms} from './team-forms.js';
 import {profilePanel} from './profile-panel.js';
 import {conversationView} from './conversation.js';
-let serial=0,timer,sendingChat,collapsed=false;
+let serial=0,timer,collapsed=false;
+const sending = new Set();
 const forms=teamForms({refresh,switchChat,hideComposer:()=>editor.hide()});
 const {botEditor,groupEditor,directoryBots,providerOptions,bindBotModelFields,openDirectory,confirmAction,drawIntegrations}=forms;
 const drawer=profilePanel({forms,refresh,clearComposer:()=>editor.set(),openSettings:()=>settings.open()});
@@ -107,6 +109,8 @@ function render() {
     (c.kind === 'group' ? '发到' + c.title : '给' + c.title + '发消息') + '，@ 同事 · $ 文件、目录或 MCP · / 技能';
   $('modelChip').hidden = c.kind === 'group' && !$('speaker').value;
   renderChat(c);
+  updateSendActions();
+  renderQueue($('messageQueue'),state.queue || [],state.busyChats.includes(c.id),call,action,c.id);
   if (drawer.mode && !settings.isOpen() && !$('botForm')) drawPanel();
   settings.refreshExtensions();
 }
@@ -130,8 +134,8 @@ const send = action(async () => {
   if (!parts.some((p) => typeof p !== 'string' || p.trim()) || $('send').disabled || editor.pending)
     return;
   const chat = selected;
-  if (sendingChat === chat) return;
-  sendingChat = chat;
+  if (sending.has(chat) || $('speaker').dataset.chat !== chat) return;
+  sending.add(chat);
   $('send').disabled = true;
   if (!$('delta')) {
     const owner = current().kind === 'direct' ? current().members[0] : $('speaker').value || parts.find((p) => p.kind === 'bot')?.value;
@@ -147,12 +151,12 @@ const send = action(async () => {
     const payload = parts.every((p) => typeof p === 'string')
       ? { text: parts.join('').trim() }
       : { parts };
-    await call('submit', { chat, actor: $('speaker').value || undefined, ...payload });
+    await call('submit', { chat, afterTurn: state.live.find(l => l.chat === chat)?.turnId, actor: $('speaker').value || undefined, ...payload });
     if (selected === chat && JSON.stringify(editor.parts()) === JSON.stringify(parts)) editor.set();
     if (selected === chat || JSON.stringify(drafts.get(chat)) === JSON.stringify(parts))
       drafts.delete(chat);
   } finally {
-    sendingChat = null;
+    sending.delete(chat);
     schedule();
   }
 });
@@ -160,7 +164,7 @@ $('send').onclick = send;
 for (const surface of [$('thread'), $('deliveryBody')]) surface.addEventListener(
   'click',
   action(async (event) => {
-    const link = event.target.closest('.message-body a[href]');
+    const link = event.target.closest('.message-body a[href], .research-sources a[href]');
     if (link) {
       event.preventDefault();
       if (event.isTrusted) await call('openWebLink', link.href);
@@ -178,7 +182,36 @@ $('input').onkeydown = (e) => {
     send();
   }
 };
-$('stop').onclick = action(() => call('stop', selected));
+$('stop').onclick = action(async () => {
+  const chat = selected;
+  const turnId = $('stop').dataset.turn;
+  if (!turnId) return;
+  $('stop').disabled = true;
+  try {
+    await call('stop',{chat,turnId});
+    if (selected === chat && [document.body,$('stop')].includes(document.activeElement)) $('input').focus();
+  } finally { schedule(); }
+});
+function updateSendActions() {
+  if (!state) return;
+  const live = state.live.find(l=>l.chat === selected);
+  const queued = !!live && !live.stopping;
+  const hasInput = !!$('input').textContent.trim() || !!$('input').querySelector('[contenteditable="false"]');
+  const send = $('send'), stop = $('stop');
+  send.hidden = !!live?.stopping || (queued && !hasInput);
+  send.textContent = queued ? '排队发送' : '↑';
+  send.dataset.queued = String(queued);
+  send.title = queued ? '将这条消息加入本对话的待发送队列' : '发送';
+  send.setAttribute('aria-label',queued ? '排队发送' : '发送');
+  if (sending.has(selected) || editor.pending || live?.stopping) send.disabled = true;
+  stop.hidden = !live; stop.dataset.turn = live?.turnId || '';
+  stop.disabled = !!live?.stopping;
+  stop.textContent = live?.stopping ? '正在停止…' : '■ 停止本轮';
+  const hint = document.querySelector('.keyhint');
+  hint.dataset.sendHint = (live?.stopping ? '正在停止，草稿会保留' : queued && state.queue?.[0]?.paused
+    ? 'Enter 加入已暂停队列' : queued ? 'Enter 排队发送' : 'Enter 发送') + ' · Shift + Enter 换行';
+  if ($('attachMenu').hidden) hint.textContent = hint.dataset.sendHint;
+}
 let preparing = false,
   hintTimer,
   hintVersion = 0;
@@ -235,6 +268,7 @@ const editor = composer({
   notice,
   inspect: (ref) => openImage(ref.label, ref.data),
   changed: () => {
+    updateSendActions();
     checkImageInput();
     const busy = !!editor.pending;
     if (busy !== preparing) {

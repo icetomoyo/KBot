@@ -46,34 +46,44 @@ export function appendProgressNotes(container, progress, messages, renderMarkdow
   }
 }
 
-// Keep one disclosure mounted while streamed events update the status and steps.
-export function liveWorkLog(block, live, messages, expanded, drawSteps) {
-  const steps = live.steps || [];
-  if (!steps.length && !live.progress?.notes.length) return;
-  let details = block.querySelector('.worklog');
+// The live disclosure shows the latest update and three tools by default. Only a
+// deliberate request for the full history pins it open when the reply is saved.
+export function liveWorkLog(block, live, messages, choices, drawSteps) {
+  const steps = live.steps || [], progress = live.progress;
+  if (!steps.length && !progress?.notes.length) return;
+  let details = block.querySelector('.live-worklog');
   if (!details) {
     details = document.createElement('details');
     details.className = 'worklog live-worklog';
     const list = document.createElement('ol');
     list.className = 'reply-steps';
-    details.append(document.createElement('summary'),document.createElement('section'),list);
+    const more = document.createElement('button');
+    more.type = 'button';
+    details.append(document.createElement('summary'), document.createElement('section'), list, more);
     block.querySelector('.stream-text').before(details);
   }
-  const key = 'live-' + live.chat + '-' + live.bot + '-' + live.started;
-  const summary = processSummary(live.progress,steps);
-  details.firstChild.textContent = ['工作进展',summary || steps.length + ' 项工具活动'].join(' · ');
-  function showDetails() {
-    const notes = details.children[1];
+  const key = progress?.id || live.turnId;
+  details.dataset.replyId = key;
+  const [summary,notes,list,more] = details.children;
+  const info = processSummary(progress,steps);
+  function paint() {
+    const mode = choices.get(key) || 'recent';
+    details.open = mode !== 'closed';
+    summary.textContent = ['工作进展',info || steps.length + ' 项工具活动'].join(' · ');
+    if (!details.open) return;
+    const all = mode === 'all';
     notes.replaceChildren();
-    if (details.open) appendProgressNotes(notes,live.progress,messages);
-    drawSteps(details.lastChild,details.open ? steps : [], details.open);
+    if (progress?.notes.length)
+      appendProgressNotes(notes,all ? progress : {notes:progress.notes.slice(-1)},messages);
+    drawSteps(list,all ? steps : steps.slice(-3));
+    more.hidden = !(steps.length > 3 || progress?.notes.length > 1);
+    more.textContent = all ? '只看最新进展' : '查看全部经过';
   }
-  if (!details.ontoggle) details.open = expanded.has(key);
-  details.ontoggle = () => {
-    if (!details.isConnected) return;
-    if (details.open) expanded.add(key);
-    else expanded.delete(key);
-    showDetails();
+  summary.onclick = e => {
+    e.preventDefault();
+    choices.set(key, details.open ? 'closed' : 'all');
+    paint();
   };
-  if (details.open) showDetails();
+  more.onclick = () => { choices.set(key,choices.get(key) === 'all' ? 'recent' : 'all'); paint(); };
+  paint();
 }

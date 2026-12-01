@@ -40,6 +40,7 @@
       <section id="thread" aria-live="polite"></section>
       <section id="decisions"></section>
       <section id="composer">
+        <section id="messageQueue" aria-label="待发送消息" hidden></section>
         <div id="imageHint" role="status" hidden></div>
         <div id="input" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="把事情交给这位同事…" aria-label="消息"></div>
         <div class="bar">
@@ -47,8 +48,8 @@
           <div id="attachMenu" hidden></div>
           <button id="modelChip" title="设置此 Bot 的模型"></button>
           <select id="speaker" aria-label="接单同事"></select>
-          <button id="stop" hidden>停止</button
-          ><button class="primary" id="send" aria-label="发送" title="发送">↑</button>
+          <button id="stop" hidden title="停止本轮工作，并暂停待发送消息">■ 停止本轮</button>
+          <button class="primary" id="send" aria-label="发送" title="发送">↑</button>
         </div>
       </section>
       <small class="keyhint">Enter 发送 · Shift + Enter 换行</small>

@@ -1,0 +1,21 @@
+// Only a claimed message enters the transcript. The caller claims it in the same
+// SQLite transaction that appends the user input and creates the inflight record.
+export function messageQueue(store) {
+  store.db.exec(`CREATE TABLE IF NOT EXISTS queued_inputs(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,chat TEXT REFERENCES chats(id) ON DELETE CASCADE,
+    payload TEXT NOT NULL,preview TEXT NOT NULL,paused TEXT NOT NULL DEFAULT '');
+    CREATE INDEX IF NOT EXISTS queued_by_chat ON queued_inputs(chat,id);
+    UPDATE queued_inputs SET paused='重新打开后待继续' WHERE paused='';`);
+  const head = chat => store.one('SELECT id,paused FROM queued_inputs WHERE chat=? ORDER BY id LIMIT 1',chat);
+  return {
+    head,
+    add(chat,payload,preview,reason) {
+      store.run('INSERT INTO queued_inputs(chat,payload,preview,paused) VALUES(?,?,?,?)',
+        chat,JSON.stringify(payload),preview.slice(0,180),reason);
+    },
+    list: chat => store.all('SELECT id,preview,paused FROM queued_inputs WHERE chat=? ORDER BY id',chat),
+    input: id => JSON.parse(store.one('SELECT payload FROM queued_inputs WHERE id=?',id).payload),
+    pause: (chat,reason) => store.run('UPDATE queued_inputs SET paused=? WHERE chat=?',reason,chat),
+    remove: (chat,id) => store.run('DELETE FROM queued_inputs WHERE chat=? AND id=?',chat,id),
+  };
+}

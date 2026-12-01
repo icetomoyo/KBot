@@ -583,6 +583,17 @@ footer button {
   padding: 0;
   font-size: 19px;
 }
+#composer .bar { flex-wrap: wrap; }
+#send[data-queued="true"], #stop { width: auto; padding: 5px 10px; font-size: 13px; white-space: nowrap; }
+#stop { border: 1px solid #c8c9bd; border-radius: 8px; }
+#messageQueue { padding: 4px 7px 7px; border-bottom: 1px solid #deded4; font-size: 12px; }
+#messageQueue > div, #messageQueue li { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+#messageQueue ol { max-height: 5.5em; overflow-y: auto; margin: 2px 0; padding-left: 0; }
+#messageQueue li span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#messageQueue button { font-size: inherit; flex: none; }
+.research-sources { margin: 8px 0 8px 36px; color: #636957; font-size: 13px; }
+.research-sources a { display: block; overflow-wrap: anywhere; }
+.live-worklog > button { font-size: 12px; margin-bottom: 4px; }
 #thread {
   padding: 20px max(28px, calc((100% - 828px) / 2));
 }
@@ -882,7 +893,6 @@ label textarea {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.stream:has(.live-worklog[open]) > .reply-steps { display: none; }
 .reply-steps li[data-status="失败"] { color: #985330; }
 .web-step { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
 .web-step > span { font-size: 12px; }

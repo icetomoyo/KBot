@@ -1,9 +1,11 @@
 import { appendProgressNotes, liveWorkLog, processSummary, progressForReplies } from './work-progress.js';
+import { webLink } from './web-link.mjs';
 import { createRichRenderer } from './markdown.mjs';
 import { $, esc, call, state, selected, avatars, action, notice, byId, botFace, avatar, chart, modeLabels, botEngine, botConnection, avatarState } from "./view-elements.js";
 export function conversationView({editor, panel, openSettings, schedule, checkImageInput}) {
   let delivery;
   const expandedLogs = new Set();
+  const liveChoices = new Map(), closedErrors = new Set();
   const renderMarkdown = createRichRenderer(window);
   function showActivity(label, phase = '', started, steps, helper, helperState = 'working') {
     const el = $('activity');
@@ -13,7 +15,6 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     el.dataset.phase = phase;
     if (started) el.dataset.started = started;
     updateElapsed();
-    if (steps) drawSteps(el.nextElementSibling, steps.slice(-3));
   }
   function updateElapsed() {
     const el = $('activity');
@@ -27,12 +28,12 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     const helper = actor !== live.bot ? actor : null;
     const label = waiting ? (helper ? (byId(helper)?.name || '同事') + ' 等你确认' : '等你确认') : live.label;
     const outstanding = (live.steps || []).filter(step => step.tool && step.status === '执行中').length;
-    const heading = !waiting && live.phase === 'tool' && !helper && outstanding > 1
+    const heading = live.stopping ? '正在停止本轮' : !waiting && live.phase === 'tool' && !helper && outstanding > 1
       ? '联网调研 · ' + outstanding + ' 项工具待返回' : label;
     showActivity(heading, waiting ? 'waiting' : live.phase, live.started, live.steps, helper,
       waiting ? 'asking' : avatarState(live.helperPhase, live.helperLabel || ''));
     const block = $('delta');
-    if (block) liveWorkLog(block,live,state.messages,expandedLogs,drawSteps);
+    if (block) liveWorkLog(block,live,state.messages,liveChoices,drawSteps);
   }
   setInterval(updateElapsed, 1000);
   function syncFace(slot, id, size, status = 'idle', still = true) {
@@ -77,6 +78,8 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     const visible = state.messages.filter(m => !folded.has(m.seq));
     const thread = $('thread'),
       bottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
+    const focused = thread.dataset.chat === c.id && document.activeElement.closest('#delta .live-worklog');
+    const focusMore = focused && document.activeElement.tagName === 'BUTTON';
     const d = $('decisions');
     if (thread.contains(d)) $('composer').before(d);
     const previousBodies = new Map();
@@ -222,6 +225,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         const details = document.createElement('details'),
           summary = document.createElement('summary');
         details.className = 'worklog';
+        if (progress?.id) details.dataset.replyId = progress.id;
         const steps = recorded ? JSON.parse(recorded.ref) : [];
         summary.textContent = ['查看工作过程', processSummary(progress, steps)].filter(Boolean).join(' · ');
         if (c.kind === 'direct') for (const id of new Set(work.map((d) => d.helper))) {
@@ -232,13 +236,18 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         const list = document.createElement('ol');
         list.className = 'reply-steps';
         if (steps.length) details.append(list);
-        details.open = expandedLogs.has(seq);
+        if (progress?.id && liveChoices.has(progress.id)) {
+          if (liveChoices.get(progress.id) === 'all') expandedLogs.add(seq);
+          liveChoices.delete(progress.id);
+        }
+        const interrupted = el.classList.contains('system');
+        details.open = expandedLogs.has(seq) || (interrupted && !closedErrors.has(seq));
         drawSteps(list, steps, details.open);
         details.ontoggle = () => {
           if (details.isConnected) {
             drawSteps(list, steps, details.open);
             if (details.open) expandedLogs.add(seq);
-            else expandedLogs.delete(seq);
+            else { expandedLogs.delete(seq); if (interrupted) closedErrors.add(seq); }
           }
         };
         for (const d of c.kind === 'direct' ? work : []) {
@@ -249,6 +258,21 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         }
         if (progress) el.querySelector('.message-body').before(details);
         else el.append(details);
+        if (!interrupted && steps.some(s => s.tool === 'web_search' || s.tool === 'web_fetch' || ['读取网页','联网搜索'].includes(s.label))) {
+          const body = el.querySelector(':scope > .message-body');
+          if (!body.querySelector('a[href]')) {
+            const info = document.createElement('div');
+            info.className = 'research-sources';
+            info.textContent = '这份回答未附可核对的引用链接。';
+            const sources = [...new Set(steps.filter(s=>s.status === '已完成').map(s=>webLink(s.source)).filter(Boolean))];
+            if (sources.length) info.append('本轮已读取：');
+            for (const href of sources) {
+              const a = document.createElement('a');
+              a.href = href; a.textContent = href; info.append(a);
+            }
+            body.after(info);
+          }
+        }
       }
       for (const link of links.filter((l) => l.kind === 'files')) {
         el.insertBefore(fileCard(link.ref, c.id), progress ? null : el.querySelector('.worklog'));
@@ -266,8 +290,12 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     }
     const waiting = state.pending.length > 0;
     if (live) showLiveActivity(live);
+    if (focused?.dataset?.replyId) {
+      const log = [...thread.querySelectorAll('.worklog')].find(el => el.dataset.replyId === focused.dataset.replyId);
+      (focusMore && log?.querySelector('button:not([hidden])') || log?.querySelector('summary'))?.focus({preventScroll:true});
+    }
 
-    $('send').disabled = !!live || !c.members.length || !ready || !!editor.pending;
+    $('send').disabled = !c.members.length || !ready || !!editor.pending;
     checkImageInput();
     $('stop').hidden = !live;
     d.replaceChildren();
@@ -458,16 +486,15 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     const body = document.createElement('div');
     body.className = 'stream-text message-body';
     setStreamText(body, text);
-    const status = document.createElement('div'), steps = document.createElement('ol');
+    const status = document.createElement('div');
     status.id = 'activity';
     status.setAttribute('role', 'status');
     const elapsed = document.createElement('time');
     elapsed.setAttribute('aria-hidden', 'true');
     status.append(document.createElement('span'), document.createElement('span'), elapsed);
-    steps.className = 'reply-steps';
     // Preserve a mounted approval if streaming changes the responding member.
     const decisions = el.querySelector('#decisions');
-    el.replaceChildren(name, status, steps, body);
+    el.replaceChildren(name, status, body);
     if (decisions) el.append(decisions);
   }
   function openImage(name, data) {

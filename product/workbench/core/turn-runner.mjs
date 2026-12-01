@@ -378,8 +378,13 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
           remember('失败 ' + label + ' · ' + detail);
           // Only the adapter exposes bounded diagnostics to a model.
         }
-        function completed(result, restoredPath) {
+        function completed(result, restoredPath, source) {
           step.status = '已完成';
+          if (source && step.target && t.name === 'web_fetch') {
+            const url = URL.parse(source);
+            if (url && ['http:','https:'].includes(url.protocol) && !url.username && !url.password &&
+                !url.search && !url.hash && protectedOutput.redact(url.href) === url.href) step.source = url.href;
+          }
           activity(ctx, b, '正在等待模型响应', 'connecting');
           if (['write_file', 'edit_file', 'multi_edit', 'insert_after_anchor'].includes(t.name) || (t.name === 'undo' && restoredPath)) {
             const path = entry.native ? assertPath(restoredPath || args.path) : result;
@@ -412,6 +417,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
     });
     const prompt = [
       b.role,
+      '联网调研时，在关键结论旁用 Markdown 链接标出实际依据的具体网页，优先一手来源。区分已读取的原文与仅见的检索摘要；未能核实的结论标为待核实，不要猜测或补造链接。',
       '当前模型：' + (connection(b)?.model || b.model || engine.name) + '；图片输入：' + (publicBot(b).capabilities.imageInput ? '支持' : '仅接收附件引用，图片理解需有视觉能力的同事协助') + '。',
       '你可以自己工作，也可以按需要用 list_bots 查询同事当前职责、模型、可用状态和能力，再决定是否委托。只有收到原图才可自行判断图中内容；只有引用时可通过 delegate_to_bot 的 imageRefs 交给合适的同事。按用户指定的分享范围办。没有合适同事时，可用 list_model_connections 查模型，再提议或创建合适的同事；无可用模型时请用户配置。',
       '你是 ' +
