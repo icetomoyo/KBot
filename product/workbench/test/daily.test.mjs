@@ -8,7 +8,9 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { workbench } from '../core/workbench.mjs';
 import { extensions } from '../engines/kodax/extensions.mjs';
-import { renderMarkdown } from '../desktop/markdown.mjs';
+import { JSDOM } from 'jsdom';
+import { createRichRenderer } from '../desktop/markdown.mjs';
+import { webLink } from '../desktop/web-link.mjs';
 
 async function fixture(t, runTurn, options = {}) {
   const root = await mkdtemp(join(tmpdir(), 'kbot-daily-'));
@@ -28,10 +30,12 @@ async function fixture(t, runTurn, options = {}) {
   return { app, root, connect };
 }
 
-test('消息只渲染受支持的 Markdown，原始 HTML 与链接保持惰性，代码块逐块可复制', () => {
+test('消息排版保留 Markdown、静态 HTML 与公开网页链接，原文不能创建交互控件', () => {
+  const { window } = new JSDOM();
+  const renderMarkdown = createRichRenderer(window);
   const tick = String.fromCharCode(96),
     fence = tick.repeat(3);
-  const html = renderMarkdown(
+  const doc = renderMarkdown(
     [
       '# 标题',
       '**粗体** *斜体* ' + tick + 'code' + tick,
@@ -43,21 +47,32 @@ test('消息只渲染受支持的 Markdown，原始 HTML 与链接保持惰性�
       '|---|---|',
       '| 1 | 2 |',
       '',
-      '<iframe src="/sample">',
+      '<details open><summary>来源</summary><mark>原文</mark></details>',
+      '',
+      '<iframe src="/sample"></iframe><button>伪按钮</button>',
+      '',
       '[网站](https://example.org)',
       '![图片](https://example.org/img)',
+      '- [x] 已核对',
       '',
       fence + 'html',
       '<sample> &',
       fence,
     ].join('\n')
   );
-  for (const tag of ['h1', 'strong', 'em', 'ul', 'table', 'code', 'pre'])
-    assert.ok(html.includes('<' + tag + '>'), tag);
-  assert.match(html, /&lt;iframe/);
-  assert.match(html, /&lt;sample&gt; &amp;/);
-  assert.match(html, /class="copy-code"/);
-  assert.doesNotMatch(html, /<(?:iframe|img|a)(?:\s|>)/i);
+  for (const tag of ['h1', 'strong', 'em', 'ul', 'table', 'code', 'details[open] > summary','mark','.task-item'])
+    assert.ok(doc.querySelector(tag), tag);
+  assert.equal(doc.querySelector('pre code').textContent.trim(), '<sample> &');
+  assert.equal(doc.querySelectorAll('button').length, 1);
+  assert.ok(doc.querySelector('button.copy-code'));
+  assert.equal(doc.querySelector('a').href, 'https://example.org/');
+  assert.equal(doc.querySelector('iframe,img'), null);
+  const report = renderMarkdown('<h2 id="settings" style="display:none">摘要</h2><p class="copy-code" onclick="unused()">结论</p><a href="file:///tmp/test">本机</a><form>样例</form>', {html:true});
+  assert.equal(report.querySelector('h2').textContent, '摘要');
+  assert.equal(report.querySelector('[id],[style],[class],[onclick],form,a'), null);
+  for (const blocked of ['file:///local','//example.org','javascript:void(0)','https://user:pass@example.org'])
+    assert.equal(webLink(blocked), null);
+  window.close();
 });
 
 test('连接检查只发送一次；失败脱敏，独立裁判与执行连接分离，移除后回落', async (t) => {

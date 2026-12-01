@@ -15,6 +15,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { extname, join } from 'node:path';
 import { describePath, clipboardPaths } from './file-references.mjs';
+import { webLink } from './web-link.mjs';
 const src = (p) => fileURLToPath(new URL(p, import.meta.url));
 if (process.env.KBOT_WORKBENCH_HOME)
   app.setPath('userData', join(process.env.KBOT_WORKBENCH_HOME, 'desktop'));
@@ -122,6 +123,12 @@ async function start() {
   ipcMain.handle('workbench', async (e, op, args) => {
     if (!win || e.senderFrame !== win.webContents.mainFrame) throw Error('无效窗口');
     if (op === 'describePath') return describePath(args);
+    if (op === 'openWebLink') {
+      const href = webLink(args);
+      if (!href) throw Error('此链接无法在浏览器打开');
+      await shell.openExternal(href);
+      return;
+    }
     if (op === 'pickFolder')
       return (await dialog.showOpenDialog(win, { properties: ['openDirectory'] })).filePaths;
     if (op === 'clipboardRefs') {

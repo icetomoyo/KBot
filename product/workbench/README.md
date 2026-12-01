@@ -32,6 +32,8 @@ npm run release
 
 工作过程中，每项动作旁的 BotUI 头像对应实际执行者。私聊委托保留接单人的回复头像，在「正在请教」旁显示协作者的形象。审批卡也标明是哪位同事提出请求。新记录按 Bot 的固定 ID 保存身份，改名或与另一位同事同名后仍可辨认。[私聊协作截图](../../docs/assets/kbot-design/space-workbench/0.1.10/active-delegation.png)
 
+对话支持 Markdown 标题、列表、任务清单、表格、引用和可复制代码块。回复过程中即可阅读已收到的排版。静态 HTML 支持表格、折叠说明、高亮等；如要展示 HTML 源码，请放在代码围栏内。点击 HTTP(S) 来源链接会打开系统浏览器，远程 Markdown 图片显示为可打开的链接。交付的 Markdown 和 HTML 文件在工作台内预览，HTML 使用相同的标签白名单，脚本、表单、嵌入网页和自定义样式会被过滤。[桌面实测画面](../../docs/assets/kbot-design/space-workbench/0.1.12/rich-reply.png)
+
 当创建同事需要你确认时，原对话中会出现「创建视觉助理」这样的卡片，直接列出提议人、新同事的职责、供应商、模型和权限。若跟随默认连接或模型，卡片也会标明。选择「确认创建」后即可在侧栏找到这位同事。[主 Bot 提议](../../docs/assets/kbot-design/space-workbench/0.1.6/create-colleague.png) · [具名同事提议（窄窗）](../../docs/assets/kbot-design/space-workbench/0.1.6/peer-create-narrow.png)
 
 侧栏「找同事或群聊」可用 Ctrl+K 打开，支持按名字、拼音全拼、首字母和职责搜索。看头像和职责可以区分同名同事。↑↓ 选人，Enter 进入对话。侧栏保留最近的对话、正在工作和等你处理的对话；点「全部」可浏览完整名单。

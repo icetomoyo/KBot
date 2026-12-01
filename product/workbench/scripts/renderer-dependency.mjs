@@ -11,5 +11,9 @@ const source = join(
 const vendor = new URL('../desktop/vendor/', import.meta.url);
 await mkdir(vendor, { recursive: true });
 await copyFile(source, new URL('markdown-it.mjs', vendor));
+const purify = dirname(require.resolve('dompurify'));
+await copyFile(join(purify, 'purify.es.mjs'), new URL('purify.mjs', vendor));
+await copyFile(join(purify, '../LICENSE'), new URL('purify-LICENSE', vendor));
+await copyFile(join(purify, '../LICENSE-MPL'), new URL('purify-LICENSE-MPL', vendor));
 await cp(dirname(require.resolve('pinyin-pro/dist/esm/index.mjs')), new URL('pinyin/', vendor), { recursive: true });
 await copyFile(join(dirname(require.resolve('pinyin-pro/package.json')), 'LICENSE'), new URL('pinyin/LICENSE', vendor));

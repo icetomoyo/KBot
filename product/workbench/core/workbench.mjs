@@ -1130,7 +1130,7 @@ export function workbench({ root, engine, emit = () => {}, extras, clock = Date.
     async previewDelivery({ chat, path }) {
       if (
         !s.one('SELECT 1 FROM files WHERE chat=? AND path=?', chat, path) ||
-        !/\.(md|txt)$/i.test(path)
+        !/\.(md|txt|html?)$/i.test(path)
       )
         throw Error('请选择当前会话的文本交付文件');
       const read = localTools({ workspace: root, privatePaths, redact: auth.redact }).find(

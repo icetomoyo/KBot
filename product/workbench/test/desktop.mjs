@@ -45,6 +45,7 @@ const firstConsult = new Promise((resolve) => {
   finishFirstConsult = resolve;
 });
 const waitFrame = Promise.withResolvers(), thinkFrame = Promise.withResolvers(), groupFrame = Promise.withResolvers();
+const finishRichReply = Promise.withResolvers();
 let firstWriter = true;
 const server = createServer(async (req, res) => {
   const chunks = [];
@@ -64,7 +65,23 @@ const server = createServer(async (req, res) => {
       ],
     });
   let out;
-  if (latest.content === 'OK?' && !body.tools?.length) out = { content: 'OK' };
+  if (latest.content === '请整理这次排版验收的结果。') {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    const chunk = (content, finish_reason = null) => res.write('data: ' + JSON.stringify({
+      choices: [{ index: 0, delta: { content }, finish_reason }],
+    }) + '\n\n');
+    chunk('## 工作台阅读体验\n\n| 项目 | 当前结果 |\n|---|---|\n| 代码 | 保留缩进，可复制 |\n| 表格 | 按列对齐 |\n\n');
+    await finishRichReply.promise;
+    chunk('> 本次在桌面窗口核对。\n\n- [x] 检查表格和任务列表\n\n<details><summary>查看依据</summary><p>流式正文和完成后的消息使用同一套排版。</p></details>\n\n[Markdown 规范](https://spec.commonmark.org/)');
+    chunk('', 'stop'); res.end('data: [DONE]\n\n'); return;
+  }
+  if (latest.content === '请生成 **HTML 阅读样例**。') out = tool('write_file', {
+    path: join(root, 'reading.html'),
+    content: '<!doctype html><html><body><h1>交付摘要</h1><details open><summary>核对依据</summary><p>原始记录</p></details><pre>reading.html</pre></body></html>',
+  });
+  else if (latest.role === 'tool' && String(history.at(-2)?.tool_calls?.[0]?.function.arguments).includes('reading.html'))
+    out = { content: '已生成 HTML 阅读样例。' };
+  else if (latest.content === 'OK?' && !body.tools?.length) out = { content: 'OK' };
   else if (latest.role === 'user' && latest.content === '预算 $500') out = { content: '已收到预算金额。' };
   else if (latest.role === 'user' && String(latest.content).startsWith('请 @预算专员')) {
     out = { content: latest.content.includes(ids.finance) ? '已接到预算核对请求。' : '点名身份缺失' };
@@ -1201,6 +1218,26 @@ try {
     return reply?.author === finance && reply.body === '已接到预算核对请求。';
   }, '新增成员未以本人的身份在原群回复');
   assert.equal(requests.length - beforeMention, 1);
+  await click('primaryBot');
+  await until(() => ev('document.querySelector("#speaker").dataset.chat==="kbot"'), '未打开原私聊');
+  await ev('document.querySelector("#input").focus()');
+  await ev.typeText('请整理这次排版验收的结果。');
+  await ev.press('Enter');
+  try {
+    await until(() => ev('document.querySelector("#delta .stream-text h2")?.textContent==="工作台阅读体验" && !!document.querySelector("#delta table td")'), '流式表格未渲染');
+  } finally { finishRichReply.resolve(); }
+  await until(() => ev('document.querySelector("#thread .message:last-child .message-body summary")?.textContent==="查看依据"'), '定版消息未保留 HTML 折叠内容');
+  await btn('#thread .message:last-child summary', '查看依据');
+  assert.ok(await ev('document.querySelector("#thread .message:last-child details").open'));
+  await ev.capture('rich-reply', '#thread .message:last-child');
+  await ev('document.querySelector("#input").focus()');
+  await ev.typeText('请生成 **HTML 阅读样例**。');
+  await ev.press('Enter');
+  await btn('#decisions button', '允许一次');
+  await btn('#thread .file', 'reading.html');
+  await until(() => ev('document.querySelector("#delivery").open && document.querySelector("#deliveryBody h1")?.textContent==="交付摘要"'), 'HTML 交付未按文档预览');
+  assert.equal(await ev('document.querySelector("#thread .message.mine:last-of-type strong")?.textContent || [...document.querySelectorAll("#thread .message.mine strong")].at(-1)?.textContent'), 'HTML 阅读样例');
+  await click('closeDelivery');
   console.log(
     JSON.stringify({
       desktop: true,

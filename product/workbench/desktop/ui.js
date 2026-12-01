@@ -1,9 +1,10 @@
 import { softwareSettings } from './software-settings.js';
 import { createBotAvatar } from './bot-avatar/index.js';
-import { renderMarkdown } from './markdown.mjs';
+import { createRichRenderer } from './markdown.mjs';
 import { composer } from './composer.js';
 import { directory, findTeam, resultLabel } from './team-search.mjs';
 const $ = (id) => document.getElementById(id);
+const renderMarkdown = createRichRenderer(window);
 const esc = (x) =>
   String(x ?? '').replace(
     /[&<>"']/g,
@@ -239,6 +240,13 @@ function render() {
     bottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
   const d = $('decisions');
   if (thread.contains(d)) $('composer').before(d);
+  const previousBodies = new Map();
+  if (thread.dataset.chat === c.id) {
+    for (const row of thread.querySelectorAll('.message[data-seq]'))
+      previousBodies.set(row.dataset.seq, row.querySelector('.message-body'));
+  }
+  thread.dataset.chat = c.id;
+  const layouts = new Map(state.messageParts.map((p) => [p.seq, p.layout]));
   thread.innerHTML = state.messages
     .map(
       (m) =>
@@ -246,13 +254,25 @@ function render() {
         (m.author === 'user' ? 'mine' : m.author === 'system' ? 'system' : '') +
         '"><small>' +
         esc(m.author === 'user' ? '你' : byId(m.author)?.name || '工作台') +
-        '</small><div class="message-body">' +
-        renderMarkdown(m.body) +
-        '</div></div>'
+        '</small><div class="message-body"></div></div>'
     )
     .join('');
   thread.querySelectorAll('.message').forEach((el, i) => {
-    const id = state.messages[i].author;
+    const m = state.messages[i], id = m.author;
+    el.dataset.seq = m.seq;
+    const body = el.querySelector('.message-body'), previous = previousBodies.get(String(m.seq));
+    if (previous?.messageSource === m.body && previous.messageStamp === m.stamp) body.replaceWith(previous);
+    else {
+      body.messageSource = m.body;
+      body.messageStamp = m.stamp;
+      const layout = layouts.get(m.seq);
+      if (id === 'user' && layout?.some((p) => typeof p !== 'string')) {
+        body.append(messageWithRefs(layout, (p, pos) => editor.chip(p, false, action(async (ref) => {
+          if (ref.kind === 'image') openImage(ref.label, await call('messageImage', { chat: c.id, seq: m.seq, pos }));
+          else notice(ref.value);
+        }))));
+      } else body.append(renderMarkdown(m.body));
+    }
     if (byId(id)) el.querySelector('small').prepend(avatar(id, 30, 'idle', true));
     const stamp = new Date(state.messages[i].stamp),
       time = document.createElement('time');
@@ -272,30 +292,6 @@ function render() {
       });
       el.querySelector('small').append(copy);
     }
-  });
-  const userMessages = state.messages.filter((m) => m.author === 'user');
-  const layouts = new Map(state.messageParts.map((p) => [p.seq, p.layout]));
-  thread.querySelectorAll('.message.mine').forEach((el, i) => {
-    const m = userMessages[i],
-      layout = layouts.get(m.seq);
-    if (!layout) return;
-    const body = el.querySelector('.message-body');
-    body.classList.add('user-parts');
-    body.replaceChildren(
-      ...layout.map((p, pos) =>
-        typeof p === 'string'
-          ? document.createTextNode(p)
-          : editor.chip(
-              p,
-              false,
-              action(async (ref) => {
-                if (ref.kind === 'image')
-                  openImage(ref.label, await call('messageImage', { chat: c.id, seq: m.seq, pos }));
-                else notice(ref.value);
-              })
-            )
-      )
-    );
   });
   const receiver = byId($('speaker').value || c.members[0]);
   const service =
@@ -505,6 +501,24 @@ function render() {
   if (panelMode && !settings.isOpen() && !$('botForm')) drawPanel();
   settings.refreshExtensions();
 }
+function messageWithRefs(layout, chip) {
+  const prefix = 'KBotRef' + crypto.randomUUID().replaceAll('-', '') + '_';
+  const fragment = renderMarkdown(layout.map((p, i) => typeof p === 'string' ? p : prefix + i + '_').join(''));
+  const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) if (walker.currentNode.data.includes(prefix)) nodes.push(walker.currentNode);
+  const resolved = new Set();
+  for (const node of nodes) {
+    const parts = node.data.split(new RegExp(prefix + '(\\d+)_', 'g'));
+    node.replaceWith(...parts.map((s, i) => {
+      if (!(i % 2)) return s;
+      const pos = Number(s); resolved.add(pos); return chip(layout[pos], pos);
+    }));
+  }
+  // Keep attachments available even when the surrounding markup had no visible text.
+  layout.forEach((p, i) => { if (typeof p !== 'string' && !resolved.has(i)) fragment.append(chip(p, i)); });
+  return fragment;
+}
 function fileCard(path, chat) {
   const btn = document.createElement('button');
   btn.className = 'file';
@@ -515,15 +529,18 @@ function fileCard(path, chat) {
   hint.textContent = '本机文件　↗ 打开';
   btn.append(name, hint);
   btn.onclick = action(async () => {
-    if (!/\.(md|txt)$/i.test(path)) {
+    if (!/\.(md|txt|html?)$/i.test(path)) {
       await call('openFile', { chat, path });
       return;
     }
     const data = await call('previewDelivery', { chat, path });
     delivery = { chat, path };
     $('deliveryName').textContent = name.textContent;
-    if (/\.md$/i.test(path)) $('deliveryBody').innerHTML = renderMarkdown(data.text);
-    else $('deliveryBody').textContent = data.text;
+    const plainText = /\.txt$/i.test(path);
+    $('deliveryBody').classList.toggle('plain-text', plainText);
+    if (plainText) $('deliveryBody').textContent = data.text;
+    else $('deliveryBody').replaceChildren(renderMarkdown(data.text, { html: /\.html?$/i.test(path) }));
+    $('openOriginal').textContent = /\.html?$/i.test(path) ? '在文件夹中显示' : '用系统应用打开';
     if (data.more)
       $('deliveryBody').append(document.createTextNode('… 文件较长，可用系统应用查看全文。'));
     $('delivery').showModal();
@@ -551,7 +568,7 @@ window.kbot.on((e) => {
   }
   if (e.chat !== selected) return;
   if (e.type === 'tool_preamble') {
-    if ($('delta')) $('delta').querySelector('.stream-text').textContent = '';
+    if ($('delta')) setStreamText($('delta').querySelector('.stream-text'), '');
     return;
   }
   if (e.type === 'activity') {
@@ -577,7 +594,15 @@ window.kbot.on((e) => {
     el.dataset.author = byId(e.bot)?.name || '';
     if (el.dataset.actor !== e.bot) streamContents(el, e.bot, '', 'streaming');
     if (!state.pending.length) showActivity('正在回复', 'streaming');
-    el.querySelector('.stream-text').append(document.createTextNode(e.text));
+    const body = el.querySelector('.stream-text');
+    body.streamSource += e.text;
+    if (!body.paintTimer) body.paintTimer = setTimeout(() => {
+      body.paintTimer = null;
+      if (!body.isConnected) return;
+      const follow = t.scrollHeight - t.scrollTop - t.clientHeight < 80;
+      body.replaceChildren(renderMarkdown(body.streamSource));
+      if (follow) t.scrollTop = t.scrollHeight;
+    }, 80);
     const face = el.querySelector('[data-bot]');
     if (face && face.dataset.phase !== 'streaming') {
       face.update({ state: 'streaming' });
@@ -618,12 +643,18 @@ const send = action(async () => {
   }
 });
 $('send').onclick = send;
-$('thread').addEventListener(
+for (const surface of [$('thread'), $('deliveryBody')]) surface.addEventListener(
   'click',
   action(async (event) => {
+    const link = event.target.closest('.message-body a[href]');
+    if (link) {
+      event.preventDefault();
+      if (event.isTrusted) await call('openWebLink', link.href);
+      return;
+    }
     const button = event.target.closest('.copy-code');
     if (!button) return;
-    await navigator.clipboard.writeText(button.parentElement.querySelector('code').textContent);
+    await navigator.clipboard.writeText(button.nextElementSibling.textContent);
     notice('代码已复制');
   })
 );
@@ -634,6 +665,11 @@ $('input').onkeydown = (e) => {
   }
 };
 $('stop').onclick = action(() => call('stop', selected));
+function setStreamText(body, text) {
+  clearTimeout(body.paintTimer); body.paintTimer = null;
+  body.streamSource = text || '';
+  body.replaceChildren(renderMarkdown(body.streamSource));
+}
 function streamContents(el, id, text, phase) {
   el.dataset.actor = id;
   const name = document.createElement('small');
@@ -641,7 +677,7 @@ function streamContents(el, id, text, phase) {
   name.append(byId(id)?.name || '群聊');
   const body = document.createElement('div');
   body.className = 'stream-text message-body';
-  body.textContent = text;
+  setStreamText(body, text);
   const status = document.createElement('div'), steps = document.createElement('ol');
   status.id = 'activity';
   status.setAttribute('role', 'status');
