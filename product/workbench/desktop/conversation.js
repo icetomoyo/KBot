@@ -1,0 +1,454 @@
+import { createRichRenderer } from './markdown.mjs';
+import { $, esc, call, state, selected, avatars, action, notice, byId, botFace, avatar, chart, modeLabels, botEngine, botConnection, avatarState } from "./view-elements.js";
+export function conversationView({editor, panel, openSettings, schedule, checkImageInput}) {
+  let delivery;
+  const expandedLogs = new Set();
+  const renderMarkdown = createRichRenderer(window);
+  function showActivity(label, phase = '', started, steps, helper, helperState = 'working') {
+    const el = $('activity');
+    if (!el) return;
+    syncFace(el.firstChild, helper, 26, helperState, false);
+    el.children[1].textContent = label;
+    el.dataset.phase = phase;
+    if (started) el.dataset.started = started;
+    updateElapsed();
+    if (steps) drawSteps(el.nextElementSibling, steps.slice(-3));
+  }
+  function updateElapsed() {
+    const el = $('activity');
+    if (el) el.lastChild.textContent = el.dataset.started && el.dataset.phase !== 'waiting'
+      ? Math.max(0, Math.floor((Date.now() - Number(el.dataset.started)) / 1000)) + ' 秒' : '';
+  }
+  function showLiveActivity(live) {
+    const approval = state.pending[0];
+    const waiting = approval || live.phase === 'waiting';
+    const actor = approval ? approval.bot : live.helper;
+    const helper = actor !== live.bot ? actor : null;
+    const label = waiting ? (helper ? (byId(helper)?.name || '同事') + ' 等你确认' : '等你确认') : live.label;
+    showActivity(label, waiting ? 'waiting' : live.phase, live.started, live.steps, helper,
+      waiting ? 'asking' : avatarState(live.helperPhase, live.helperLabel || ''));
+  }
+  setInterval(updateElapsed, 1000);
+  function syncFace(slot, id, size, status = 'idle', still = true) {
+    const face = slot.firstElementChild;
+    if (!id) { if (face) face.remove(); return; }
+    if (face?.dataset.bot !== id) slot.replaceChildren(botFace(id, size, status, still));
+    else if (face.dataset.avatarState !== status) face.update({ state: status });
+  }
+  function drawSteps(list, steps, faces = true) {
+    steps.forEach((step, i) => {
+      let item = list.children[i];
+      if (!item) {
+        item = document.createElement('li');
+        item.append(document.createElement('span'), document.createElement('span'));
+        list.append(item);
+      }
+      syncFace(item.firstChild, faces && step.actorId, 23);
+      item.lastChild.textContent = step.actor + ' · ' + step.label + ' · ' + step.status + (step.approved ? '（已获允许）' : '');
+    });
+    while (list.children.length > steps.length) list.lastChild.remove();
+  }
+  function renderChat(c) {
+    const live = state.live.find((l) => l.chat === selected);
+    const thread = $('thread'),
+      bottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
+    const d = $('decisions');
+    if (thread.contains(d)) $('composer').before(d);
+    const previousBodies = new Map();
+    if (thread.dataset.chat === c.id) {
+      for (const row of thread.querySelectorAll('.message[data-seq]'))
+        previousBodies.set(row.dataset.seq, row.querySelector('.message-body'));
+    }
+    thread.dataset.chat = c.id;
+    const layouts = new Map(state.messageParts.map((p) => [p.seq, p.layout]));
+    thread.innerHTML = state.messages
+      .map(
+        (m) =>
+          '<div class="message ' +
+          (m.author === 'user' ? 'mine' : m.author === 'system' ? 'system' : '') +
+          '"><small>' +
+          esc(m.author === 'user' ? '你' : byId(m.author)?.name || '工作台') +
+          '</small><div class="message-body"></div></div>'
+      )
+      .join('');
+    thread.querySelectorAll('.message').forEach((el, i) => {
+      const m = state.messages[i], id = m.author;
+      el.dataset.seq = m.seq;
+      const body = el.querySelector('.message-body'), previous = previousBodies.get(String(m.seq));
+      if (previous?.messageSource === m.body && previous.messageStamp === m.stamp) body.replaceWith(previous);
+      else {
+        body.messageSource = m.body;
+        body.messageStamp = m.stamp;
+        const layout = layouts.get(m.seq);
+        if (id === 'user' && layout?.some((p) => typeof p !== 'string')) {
+          body.append(messageWithRefs(layout, (p, pos) => editor.chip(p, false, action(async (ref) => {
+            if (ref.kind === 'image') openImage(ref.label, await call('messageImage', { chat: c.id, seq: m.seq, pos }));
+            else notice(ref.value);
+          }))));
+        } else body.append(renderMarkdown(m.body));
+      }
+      if (byId(id)) el.querySelector('small').prepend(avatar(id, 30, 'idle', true));
+      const stamp = new Date(state.messages[i].stamp),
+        time = document.createElement('time');
+      time.dateTime = stamp.toISOString();
+      time.title = stamp.toLocaleString();
+      time.textContent = stamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      el.querySelector('small').append(time);
+      if (state.messages[i].author !== 'system') {
+        const copy = document.createElement('button');
+        copy.type = 'button';
+        copy.className = 'copy-turn';
+        copy.textContent = '复制';
+        copy.setAttribute('aria-label', '复制这条消息');
+        copy.onclick = action(async () => {
+          await navigator.clipboard.writeText(state.messages[i].body);
+          notice('已复制消息');
+        });
+        el.querySelector('small').append(copy);
+      }
+    });
+    const receiver = byId($('speaker').value || c.members[0]);
+    const service = botConnection(receiver);
+    const usable = b => {
+      if (botEngine(b)?.capabilities.providerManaged === false) return botEngine(b).status.available;
+      const c = botConnection(b);
+      return c && (c.maskedKey || (c.credentialSource === 'env' &&
+        state.providers.find(p => p.id === c.builtin && p.engine === c.engine)?.environmentAvailable));
+    };
+    const ready = c.kind === 'group' && !$('speaker').value
+      ? c.members.some(id => usable(byId(id))) : usable(receiver);
+    if (!ready && c.members.length && !live) {
+      const intro = document.createElement('div');
+      intro.className = 'intro setup';
+      intro.innerHTML =
+        '<div><span class="smallmark" aria-hidden="true">⌘</span><h1>连接 ' +
+        esc(byId('kbot').name) +
+        ' 的第一个模型</h1><p>添加模型服务后，就可以与 Bot 对话、委托工作。</p><button class="primary">添加模型连接</button><small>软件设置　›　模型连接</small></div>';
+      if (service) {
+        intro.querySelector('h1').textContent = '配置 ' + service.name + ' 的密钥';
+        intro.querySelector('p').textContent =
+          (receiver?.name || c.title) + ' 已选择此供应商。添加或更新密钥后即可继续。';
+        intro.querySelector('button').textContent = '配置供应商密钥';
+      }
+      if (botEngine(receiver)?.capabilities.providerManaged === false) {
+        intro.querySelector('h1').textContent = botEngine(receiver).name + ' 未就绪';
+        intro.querySelector('p').textContent = botEngine(receiver).status.detail;
+        intro.querySelector('button').textContent = '查看 Bot 设置';
+        intro.querySelector('button').onclick = () => panel('profile',receiver.id);
+      } else intro.querySelector('button').onclick = () => openSettings('connections', true, service);
+      thread.prepend(intro);
+    } else if (!state.messages.length && !live) {
+      const box = document.createElement('div');
+      box.className = 'intro';
+      if (c.kind === 'group') box.append(chart(c, 48));
+      else if (c.members.length) box.append(avatar(c.members[0], 80));
+      const h = document.createElement('h2');
+      h.textContent = c.title;
+      box.append(h);
+      const p = document.createElement('p');
+      p.textContent = !c.members.length
+        ? '在右侧「资料」中添加群成员后即可发言。'
+        : ready
+          ? c.kind === 'group'
+            ? '直接发起讨论，或 @ 一位同事接手。'
+            : '当前使用 ' + (service ? service.name + ' / ' + (receiver.model || service.model) : botEngine(receiver).name)
+          : '在「模型服务」中连接你的第一个模型。';
+      box.append(p);
+      if (c.kind === 'direct' && ready) {
+        const link = document.createElement('button');
+        link.className = 'text-link';
+        link.textContent = '查看 Bot 资料';
+        link.onclick = () => panel('profile', c.id);
+        box.append(link);
+      }
+      thread.append(box);
+    }
+    if (live) {
+      const block = document.createElement('div');
+      block.id = 'delta';
+      block.className = 'message stream';
+      block.dataset.author = byId(live.bot)?.name || '';
+      streamContents(block, live.bot, live.text, live.phase);
+      thread.append(block);
+    }
+    const messages = new Map(
+      [...thread.querySelectorAll('.message:not(.stream)')].map((el, i) => [
+        state.messages[i]?.seq,
+        el,
+      ])
+    );
+    const helpers = new Map(state.delegations.map((d) => [d.id, d])),
+      linkedFiles = new Set();
+    const byReply = new Map();
+    for (const link of state.replyLinks) {
+      if (!byReply.has(link.seq)) byReply.set(link.seq, []);
+      byReply.get(link.seq).push(link);
+    }
+    for (const [seq, links] of byReply) {
+      const el = messages.get(seq);
+      if (!el) continue;
+      const work = links
+        .filter((l) => l.kind === 'delegations')
+        .map((l) => helpers.get(l.ref))
+        .filter(Boolean);
+      const recorded = links.find((l) => l.kind === 'activity');
+      if (recorded || (c.kind === 'direct' && work.length)) {
+        const details = document.createElement('details'),
+          summary = document.createElement('summary');
+        details.className = 'worklog';
+        summary.textContent = '查看工作过程';
+        if (c.kind === 'direct') for (const id of new Set(work.map((d) => d.helper))) {
+          summary.append(' · ', botFace(id, 22), byId(id)?.name || '同事');
+        }
+        details.append(summary);
+        const steps = recorded ? JSON.parse(recorded.ref) : [];
+        const list = document.createElement('ol');
+        list.className = 'reply-steps';
+        if (steps.length) details.append(list);
+        details.open = expandedLogs.has(seq);
+        drawSteps(list, steps, details.open);
+        details.ontoggle = () => {
+          if (details.isConnected) {
+            drawSteps(list, steps, details.open);
+            if (details.open) expandedLogs.add(seq);
+            else expandedLogs.delete(seq);
+          }
+        };
+        for (const d of c.kind === 'direct' ? work : []) {
+          const row = document.createElement('div');
+          row.append(botFace(d.owner, 22), byId(d.owner)?.name || '同事', ' 请教 ',
+            botFace(d.helper, 22), byId(d.helper)?.name || '同事', ' · ', d.summary || d.status);
+          details.append(row);
+        }
+        el.append(details);
+      }
+      for (const link of links.filter((l) => l.kind === 'files')) {
+        el.insertBefore(fileCard(link.ref, c.id), el.querySelector('.worklog'));
+        linkedFiles.add(link.ref);
+      }
+    }
+    const older = state.files.filter((f) => !linkedFiles.has(f.path));
+    if (older.length) {
+      const history = document.createElement('details');
+      history.className = 'older-files';
+      const title = document.createElement('summary');
+      title.textContent = '会话中的其他文件 · ' + older.length;
+      history.append(title, ...older.map((f) => fileCard(f.path, c.id)));
+      thread.append(history);
+    }
+    const waiting = state.pending.length > 0;
+    if (live) showLiveActivity(live);
+
+    $('send').disabled = !!live || !c.members.length || !ready || !!editor.pending;
+    checkImageInput();
+    $('stop').hidden = !live;
+    d.replaceChildren();
+    if (live && waiting) $('delta').append(d);
+    for (const p of state.pending) {
+      const el = document.createElement('div');
+      el.className = 'card';
+      const buttons = document.createElement('div');
+      buttons.className = 'decision-actions';
+      const subject = document.createElement('strong');
+      const created = p.detail?.newBot;
+      if (created) {
+        el.classList.add('creation-card');
+        subject.textContent = '创建' + created.name;
+        const proposer = document.createElement('small');
+        proposer.append(botFace(p.bot, 23, 'asking'), byId(p.bot).name + ' 提议');
+        const heading = document.createElement('div');
+        heading.className = 'creation-heading';
+        heading.append(subject, proposer);
+        const fields = document.createElement('dl');
+        for (const [label, value] of [
+          ['职责', created.role || '未填写'],
+          ['供应商', (created.provider || '未配置') + (created.defaultConnection ? '（跟随工作台默认）' : '')],
+          ['模型', (created.model || '未配置') + (created.defaultModel ? '（跟随连接默认）' : '')],
+          ['权限', modeLabels[created.mode]],
+        ]) {
+          const dt = document.createElement('dt'), dd = document.createElement('dd');
+          dt.textContent = label;
+          dd.textContent = value;
+          fields.append(dt, dd);
+        }
+        el.append(heading, fields, buttons);
+      } else {
+        const name = p.detail?.target?.split(/[\\/]/).pop();
+        subject.textContent =
+          byId(p.bot).name + ' 申请' + (p.detail?.action || '执行操作') + (name ? ' · ' + name : '');
+        subject.prepend(botFace(p.bot, 23, 'asking'));
+        const info = document.createElement('details'), summary = document.createElement('summary');
+        summary.textContent = p.detail?.preview ? '查看位置和拟写内容' : '查看操作详情';
+        const path = document.createElement('p');
+        path.textContent = p.detail?.target || p.label;
+        info.append(summary, path);
+        if (p.detail?.preview) {
+          const preview = document.createElement('pre');
+          preview.textContent = p.detail.preview + (p.detail.truncated ? '\n…（仅展示开头）' : '');
+          info.append(preview);
+        }
+        el.append(subject, buttons, info);
+      }
+      for (const allow of [false, true]) {
+        const b = document.createElement('button');
+        b.textContent = allow ? (created ? '确认创建' : '允许一次') : '拒绝';
+        b.onclick = action(() => call('decide', { id: p.id, chat: selected, allow }));
+        buttons.append(b);
+      }
+      d.append(el);
+    }
+    for (const p of state.suggestions) {
+      const el = document.createElement('div');
+      el.className = 'card';
+      el.textContent = p.body;
+      for (const choice of ['接受', '忽略', '拒绝']) {
+        const b = document.createElement('button');
+        b.textContent = choice;
+        b.disabled = choice === '接受' && !!live;
+        b.onclick = action(() => call('suggestion', { ...p, choice }));
+        el.append(b);
+      }
+      (live && waiting ? thread : d).append(el);
+    }
+    if (bottom) thread.scrollTop = thread.scrollHeight;
+  }
+  function messageWithRefs(layout, chip) {
+    const prefix = 'KBotRef' + crypto.randomUUID().replaceAll('-', '') + '_';
+    const fragment = renderMarkdown(layout.map((p, i) => typeof p === 'string' ? p : prefix + i + '_').join(''));
+    const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while (walker.nextNode()) if (walker.currentNode.data.includes(prefix)) nodes.push(walker.currentNode);
+    const resolved = new Set();
+    for (const node of nodes) {
+      const parts = node.data.split(new RegExp(prefix + '(\\d+)_', 'g'));
+      node.replaceWith(...parts.map((s, i) => {
+        if (!(i % 2)) return s;
+        const pos = Number(s); resolved.add(pos); return chip(layout[pos], pos);
+      }));
+    }
+    // Keep attachments available even when the surrounding markup had no visible text.
+    layout.forEach((p, i) => { if (typeof p !== 'string' && !resolved.has(i)) fragment.append(chip(p, i)); });
+    return fragment;
+  }
+  function fileCard(path, chat) {
+    const btn = document.createElement('button');
+    btn.className = 'file';
+    btn.title = path;
+    const name = document.createElement('b');
+    name.textContent = path.split(/[\\/]/).pop();
+    const hint = document.createElement('small');
+    hint.textContent = '本机文件　↗ 打开';
+    btn.append(name, hint);
+    btn.onclick = action(async () => {
+      if (!/\.(md|txt|html?)$/i.test(path)) {
+        await call('openFile', { chat, path });
+        return;
+      }
+      const data = await call('previewDelivery', { chat, path });
+      delivery = { chat, path };
+      $('deliveryName').textContent = name.textContent;
+      const plainText = /\.txt$/i.test(path);
+      $('deliveryBody').classList.toggle('plain-text', plainText);
+      if (plainText) $('deliveryBody').textContent = data.text;
+      else $('deliveryBody').replaceChildren(renderMarkdown(data.text, { html: /\.html?$/i.test(path) }));
+      $('openOriginal').textContent = /\.html?$/i.test(path) ? '在文件夹中显示' : '用系统应用打开';
+      if (data.more)
+        $('deliveryBody').append(document.createTextNode('… 文件较长，可用系统应用查看全文。'));
+      $('delivery').showModal();
+    });
+    return btn;
+  }
+  $('closeDelivery').onclick = () => $('delivery').close();
+  $('openOriginal').onclick = action(() => call('openFile', delivery));
+  $('delivery').onclose = () => {
+    $('deliveryBody').replaceChildren();
+    delivery = null;
+  };
+  function liveEvent(e) {
+    if (e.chat !== selected) return;
+    const live = state?.live.find(l => l.chat === e.chat && l.bot === e.bot);
+    if (e.type === 'tool_preamble') {
+      if (live) live.text = '';
+      if ($('delta')) setStreamText($('delta').querySelector('.stream-text'), '');
+      return;
+    }
+    if (e.type === 'activity') {
+      if (live) Object.assign(live, {
+        phase: e.phase, label: e.label, helper: e.helper, helperPhase: e.helperPhase,
+        helperLabel: e.helperLabel, started: e.started, steps: e.steps,
+      });
+      const block = $('delta');
+      if (!block || block.dataset.actor !== e.bot) { schedule(); return; }
+      showLiveActivity(e);
+      for (const a of avatars)
+        if (a.dataset.bot === e.bot && !a.dataset.historical)
+          a.update({
+            state: avatarState(e.phase, e.label),
+          });
+    }
+    if (e.type === 'text_delta') {
+      if (live) { live.text += e.text; live.phase = 'streaming'; }
+      let el = $('delta');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'delta';
+        el.className = 'message stream';
+        $('thread').append(el);
+      }
+      const t = $('thread'),
+        nearBottom = t.scrollHeight - t.scrollTop - t.clientHeight < 80;
+      el.dataset.author = byId(e.bot)?.name || '';
+      if (el.dataset.actor !== e.bot) streamContents(el, e.bot, '', 'streaming');
+      if (!state.pending.length) showActivity('正在回复', 'streaming');
+      const body = el.querySelector('.stream-text');
+      body.streamSource += e.text;
+      if (!body.paintTimer) body.paintTimer = setTimeout(() => {
+        body.paintTimer = null;
+        if (!body.isConnected) return;
+        const follow = t.scrollHeight - t.scrollTop - t.clientHeight < 80;
+        body.replaceChildren(renderMarkdown(body.streamSource));
+        if (follow) t.scrollTop = t.scrollHeight;
+      }, 80);
+      const face = el.querySelector('[data-bot]');
+      if (face && face.dataset.phase !== 'streaming') {
+        face.update({ state: 'streaming' });
+        face.dataset.phase = 'streaming';
+      }
+      if (nearBottom) t.scrollTop = t.scrollHeight;
+    }
+  }
+  function setStreamText(body, text) {
+    clearTimeout(body.paintTimer); body.paintTimer = null;
+    body.streamSource = text || '';
+    body.replaceChildren(renderMarkdown(body.streamSource));
+  }
+  function streamContents(el, id, text, phase) {
+    el.dataset.actor = id;
+    const name = document.createElement('small');
+    if (id) name.append(avatar(id, 32, avatarState(phase, state.live.find((l) => l.bot === id)?.label)));
+    name.append(byId(id)?.name || '群聊');
+    const body = document.createElement('div');
+    body.className = 'stream-text message-body';
+    setStreamText(body, text);
+    const status = document.createElement('div'), steps = document.createElement('ol');
+    status.id = 'activity';
+    status.setAttribute('role', 'status');
+    const elapsed = document.createElement('time');
+    elapsed.setAttribute('aria-hidden', 'true');
+    status.append(document.createElement('span'), document.createElement('span'), elapsed);
+    steps.className = 'reply-steps';
+    // Preserve a mounted approval if streaming changes the responding member.
+    const decisions = el.querySelector('#decisions');
+    el.replaceChildren(name, status, steps, body);
+    if (decisions) el.append(decisions);
+  }
+  function openImage(name, data) {
+    $('imageName').textContent = name;
+    $('fullImage').alt = name;
+    $('fullImage').src = 'data:image/png;base64,' + data;
+    $('imageViewer').showModal();
+  }
+  $('closeImage').onclick = () => $('imageViewer').close();
+  $('imageViewer').onclose = () => $('fullImage').removeAttribute('src');
+  return { renderChat, liveEvent, showActivity, streamContents, openImage };
+}
