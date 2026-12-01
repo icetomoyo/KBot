@@ -339,4 +339,5 @@ document.addEventListener('keydown', (e) => {
   else if (drawer.mode) panel('');
 });
 $('background').onclick = action(() => call('hide'));
+$('quitApp').onclick = action(() => call('quit'));
 refresh().catch((e) => notice(e.message));

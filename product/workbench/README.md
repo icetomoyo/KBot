@@ -5,9 +5,10 @@
 | 命令 | 结果 |
 | --- | --- |
 | `npm ci` | 按锁文件安装依赖，并准备 Markdown 渲染模块。首次启动或打包还会获取对应版本的 Electron。 |
-| `npm start` | 从源码打开 KBot。退出窗口可在托盘继续运行。 |
+| `npm start` | 从源码打开 KBot。关闭窗口后继续在托盘运行。右键托盘图标或打开「软件设置」，点「退出 KBot」即可结束后台运行。 |
 | `npm test` | 运行 Host、工具、权限和 KodaX SDK 回归。 |
 | `npm run test:desktop` | 用隔离档案、本机模型端点和真实 Electron 窗口验证协作、文件、管理操作和重开。 |
+| `pwsh -STA -File product/workbench/test/tray-windows.ps1` | 在交互式 Windows 桌面验证其他程序占用前台时的托盘菜单与完整退出。可加 `-Executable` 指定构建出的 KBot.exe。 |
 | `npm run clean` | 清理 `product/workbench/dist/`。依赖和个人档案保留。 |
 | `npm run build` | 生成 `product/workbench/dist/win-unpacked/KBot.exe`，保留整个目录即可运行。 |
 | `npm run release` | 运行单测，重新打包 Windows x64 的 NSIS 安装程序和便携 ZIP，解压 ZIP 后跑桌面回归，通过后生成 `SHA256SUMS.txt`。 |

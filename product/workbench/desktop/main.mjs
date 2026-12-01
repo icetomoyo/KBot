@@ -1,6 +1,7 @@
 import {
   app,
   BrowserWindow,
+  BaseWindow,
   Tray,
   Menu,
   Notification,
@@ -9,6 +10,7 @@ import {
   ipcMain,
   dialog,
   powerMonitor,
+  screen,
   shell,
 } from 'electron';
 import { spawn } from 'node:child_process';
@@ -39,19 +41,22 @@ async function start() {
     show();
     win.webContents.send('event', { type: 'open_chat', chat });
   }
-  function trayMenu() {
-    if (!tray) return;
+  // Let the native menu or IPC handler return before tearing down its window.
+  const quit = () => { setImmediate(() => app.quit()); };
+  function buildTrayMenu() {
+    return Menu.buildFromTemplate([
+      { label: '打开 KBot', click: show },
+      ...[...approvals.values()].map((a) => ({
+        label: '待确认 · ' + a.title + ' · ' + a.bot,
+        click: () => openChat(a.chat),
+      })),
+      { label: '退出 KBot', click: quit },
+    ]);
+  }
+  function updateTray() {
+    if (!tray || quitting) return;
     tray.setToolTip(approvals.size ? 'KBot · ' + approvals.size + ' 项待确认' : 'KBot · 数字同事');
-    tray.setContextMenu(
-      Menu.buildFromTemplate([
-        { label: '打开 KBot', click: show },
-        ...[...approvals.values()].map((a) => ({
-          label: '待确认 · ' + a.title + ' · ' + a.bot,
-          click: () => openChat(a.chat),
-        })),
-        { label: '退出 KBot', click: () => app.quit() },
-      ])
-    );
+    if (process.platform !== 'win32') tray.setContextMenu(buildTrayMenu());
   }
   function invoke(op, args) {
     return new Promise((ok, fail) => {
@@ -89,7 +94,7 @@ async function start() {
       const e = m.event;
       if (e.type === 'approval_needed') {
         approvals.set(e.id, e);
-        trayMenu();
+        updateTray();
         if (!win?.isFocused() && Notification.isSupported()) {
           const note = new Notification({
             title: 'KBot · 等待确认',
@@ -100,7 +105,7 @@ async function start() {
         }
       } else if (e.type === 'approval_closed') {
         approvals.delete(e.id);
-        trayMenu();
+        updateTray();
       }
       win?.webContents.send('event', m.event);
       return;
@@ -142,6 +147,7 @@ async function start() {
       win.hide();
       return;
     }
+    if (op === 'quit') return quit();
     if (op === 'pickFile')
       return (await dialog.showOpenDialog(win, { properties: ['openFile'] })).filePaths[0] ?? '';
     if (op === 'pickFiles')
@@ -199,8 +205,29 @@ async function start() {
       bitmap.set(eye ? [250, 245, 233, 255] : [88, 101, 42, 255], i);
     }
   tray = new Tray(nativeImage.createFromBitmap(bitmap, { width: size, height: size }));
-  tray.setToolTip('KBot · 数字同事');
-  trayMenu();
+  updateTray();
+  if (process.platform === 'win32') {
+    // Electron's automatic tray menu can silently drop a click when Windows denies foreground activation.
+    // A visible native owner anchors the popup even while the workbench is hidden.
+    // BaseWindow needs no renderer. Reuse it across popups and keep it off the taskbar.
+    let menuOwner, menuOpen = false;
+    tray.on('right-click', () => {
+      if (quitting || menuOpen) return;
+      const { x, y } = screen.getCursorScreenPoint();
+      if (!menuOwner || menuOwner.isDestroyed()) {
+        menuOwner = new BaseWindow({
+          x, y, width: 1, height: 1, frame: false, show: false, opacity: 0, skipTaskbar: true,
+        });
+      }
+      menuOwner.setPosition(x, y);
+      menuOwner.showInactive();
+      menuOpen = true;
+      buildTrayMenu().popup({ window: menuOwner, callback: () => setImmediate(() => {
+        if (!menuOwner.isDestroyed()) menuOwner.hide();
+        menuOpen = false;
+      }) });
+    });
+  }
   tray.on('click', show);
   powerMonitor.on('resume', () => host?.connected && host.send({ op: 'wake' }));
   app.on('before-quit', () => {

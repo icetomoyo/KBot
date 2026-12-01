@@ -1280,6 +1280,10 @@ async function verifyOffline(ev) {
   await ev("const f=document.querySelector('#form').elements;f.kind.value='schedule';f.kind.dispatchEvent(new Event('change',{bubbles:true}));");
   await save({goal:'工作日检查',frequency:'weekdays',time:'09:00'});
   await until(()=>ev("document.querySelector('#panel').textContent.includes('工作日 09:00')"),'日历职责未显示');
+  await click('settings');
+  const desktop = child;
+  await click('quitApp');
+  await until(() => desktop.exitCode === 0, '从软件设置退出后桌面仍在运行');
   console.log(
     JSON.stringify({
       desktop: true,
@@ -1295,6 +1299,7 @@ async function verifyOffline(ev) {
       openedDelivery: release,
       paidRequests: 0,
       coldRestart: true,
+      settingsQuit: true,
       backgroundDutyChecks: dutyChecks,
       ignoredSuppressed: true,
       pauseStoppedReads: true,
