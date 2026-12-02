@@ -37,7 +37,7 @@ export function duties(
     const x=JSON.parse(a.calendar),y=JSON.parse(b.calendar);
     return x.frequency===y.frequency && x.time===y.time && (x.frequency!=='weekly'||x.weekday===y.weekday);
   }
-  const collision=()=>Object.assign(Error('该同事在此会话已有相同触发条件的职责。先 list_duties 核对；调整原职责用 manage_duty。确需并行新建独立职责才传 separate=true。'),{code:'E_DUTY_ACTION'});
+  const collision=()=>Object.assign(Error('该同事在此会话已有相同触发条件的职责。先用 manage_duty.list 核对，修改原职责用 update。确需并行新建独立职责才传 separate=true。'),{code:'E_DUTY_ACTION'});
   async function create(input, fromTool=false) {
     const {chat,bot}=input;
     const d=definition(input);
@@ -159,12 +159,15 @@ export function duties(
     }
     await Promise.all(started);
   }
-  async function runNow(id) {
+  async function runNow(id,claim) {
     const duty = store.one('SELECT * FROM duties WHERE id=?', id);
     if (!duty) throw Error('找不到职责');
     if (busy(duty.chat) || !['就绪', '已暂停', '待补查'].includes(duty.state))
       throw Error('请先结束当前工作，或核对上次结果');
-    store.run("UPDATE duties SET state='巡查中' WHERE id=?", id);
+    store.atomic(()=>{
+      claim?.();
+      store.run("UPDATE duties SET state='巡查中' WHERE id=?", id);
+    });
     notify();
     try {
       await dispatch(duty);

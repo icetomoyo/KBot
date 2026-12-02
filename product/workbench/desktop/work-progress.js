@@ -22,8 +22,8 @@ const categories = {
   搜索:['web_search'], 读网页:['web_fetch'],
   文件操作:['read_file','write_file','edit_file','list_files','search_files','multi_edit','insert_after_anchor','undo'],
   命令执行:['run_command'], 请教同事:['delegate_to_bot'], 扩展与技能:['list_mcp_tools','call_mcp','read_skill'],
-  团队操作:['list_bots','get_bot_work','read_my_work','assign_task','list_team_deliverables','list_model_connections','create_bot','rename_bot','create_group','update_group','delete_group','list_groups','group_post'],
-  记忆:['list_memories','save_memory','delete_memory'], 待办:['todo_create','todo_update','todo_list','todo_get'],
+  团队操作:['team_roster','inspect_work','manage_task','manage_bot','manage_group','list_bots','get_bot_work','read_my_work','assign_task','list_team_deliverables','list_model_connections','create_bot','rename_bot','create_group','update_group','delete_group','list_groups','group_post'],
+  记忆:['memory','list_memories','save_memory','delete_memory'], 待办:['todo_create','todo_update','todo_list','todo_get'],
   长期职责:['schedule_task','manage_duty','list_duties','suggest'],
 };
 const categoryByTool = new Map(Object.entries(categories).flatMap(([group,names])=>names.map(name=>[name,group])));
@@ -36,6 +36,23 @@ export function parallelHeading(steps = []) {
   if (running.length < 2) return '';
   const web = running.every(s=>['搜索','读网页'].includes(category(s)));
   return (web ? '联网调研' : '正在并行处理') + ' · ' + running.length + ' 项工具待返回';
+}
+// Keep every invocation in the receipt; group only consecutive completed rows in the view.
+export function visibleSteps(steps) {
+  const rows=[];
+  for(const step of steps) {
+    const previous=rows.at(-1);
+    const legacy=!step.target && !previous?.target &&
+      (step.tool==='list_duties' || (step.tool==='manage_duty' && step.label==='管理长期职责'));
+    if(previous && previous.tool===step.tool && previous.label===step.label &&
+      previous.actorId===step.actorId && previous.actor===step.actor && previous.approved===step.approved &&
+      previous.status==='已完成' && step.status==='已完成' &&
+      (legacy || ((step.tool==='list_duties' || step.tool==='manage_duty' && step.label==='查看长期职责') &&
+        step.sameResult && previous.target===step.target))) {
+      rows[rows.length-1]={...previous,count:(previous.count||1)+1};
+    } else rows.push(step);
+  }
+  return rows;
 }
 export function processSummary(progress, steps = []) {
   const counts = new Map();
@@ -111,8 +128,9 @@ export function liveWorkLog(block, live, messages, choices, drawSteps) {
     notes.replaceChildren();
     if (progress?.notes.length)
       appendProgressNotes(notes,all ? progress : {notes:progress.notes.slice(-1)},messages);
-    drawSteps(list,all ? steps : steps.slice(-3));
-    more.hidden = !(steps.length > 3 || progress?.notes.length > 1);
+    const rows=visibleSteps(steps);
+    drawSteps(list,all ? rows : rows.slice(-3));
+    more.hidden = !(rows.length > 3 || progress?.notes.length > 1);
     more.textContent = all ? '只看最新进展' : '查看全部经过';
   }
   summary.onclick = e => {

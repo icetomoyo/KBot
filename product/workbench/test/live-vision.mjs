@@ -41,7 +41,7 @@ globalThis.fetch = async (url, init) => {
 const root = await mkdtemp(join(tmpdir(), 'kbot-live-capabilities-'));
 const app = workbench({ root, engine: { ...sdk, runTurn: (turn) => sdk.runTurn({
   ...turn, tools: turn.tools.map((tool) => ({ ...tool, execute(args) {
-    if (!['list_bots','list_model_connections','delegate_to_bot'].includes(tool.name))
+    if (!['team_roster','delegate_to_bot'].includes(tool.name))
       throw Error('本次合成材料验收仅提供会话附件和团队资料');
     return tool.execute(args);
   } })),
@@ -71,7 +71,7 @@ try {
       answer: state.messages.at(-1)?.body };
     rounds.push(result);
     const requests = records.filter((r) => r.round === round);
-    assert.ok(requests.some((r) => r.toolsInHistory.includes('list_bots')));
+    assert.ok(requests.some((r) => r.toolsInHistory.includes('team_roster')));
     assert.ok(requests.some((r) => r.model === visionModel && r.images.includes(digest(png))));
     assert.ok(requests.filter((r) => r.model === textModel).every((r) => !r.images.length));
     assert.deepEqual(result.delegated, [result.expected]);

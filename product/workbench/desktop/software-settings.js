@@ -1,4 +1,5 @@
 /** The software page manages shared connections. Bot assignments stay in the inspector. */
+import { modeLabels } from './view-elements.js';
 export function softwareSettings({
   $,
   state,
@@ -80,8 +81,14 @@ export function softwareSettings({
               .map((c) => option(c.id, c.name + ' · ' + c.model, data.judgeConnection))
               .join('')
         ) +
-        '</section>';
-      body.querySelector('select').onchange = action((e) => call('setJudge', e.target.value));
+        '</section><section class="settingrow"><div><h3>新建同事</h3><small>新同事默认使用此权限，可在同事资料中单独调整。</small></div>' +
+        select('默认工具权限','defaultNewBotMode',Object.entries(modeLabels)
+          .map(([mode,label])=>option(mode,label,data.settings.defaultNewBotMode)).join('')) + '</section>';
+      body.querySelector('[name=judge]').onchange = action((e) => call('setJudge', e.target.value));
+      body.querySelector('[name=defaultNewBotMode]').onchange = action(async e => {
+        await call('setDefaultNewBotMode', e.target.value);
+        await refresh();
+      });
       return;
     }
     const c = data.connections.find((x) => x.id === connectionId) || {};

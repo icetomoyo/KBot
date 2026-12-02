@@ -356,9 +356,9 @@ test('HTTP errors use SDK metadata for safe hints and never retry', { timeout: 1
 
 test('custom provider names are stable per connection and tool failures are safe to replay', { timeout: 10000 }, async (t) => {
   const failures = [
-    { name: 'create_group', args: {}, hint: /已有同名群.*update_group/ },
+    { name: 'manage_group', args: {}, hint: /已有同名群.*manage_group/ },
     { name: 'read_fixture', args: {}, hint: /找不到指定路径.*检查路径/ },
-    { name: 'delegate_to_bot', args: { botId: 'missing' }, hint: /找不到指定同事.*list_bots/ },
+    { name: 'delegate_to_bot', args: { botId: 'missing' }, hint: /找不到指定同事.*team_roster/ },
     { name: 'delegate_to_bot', args: { botId: 'cycle' }, hint: /同一委托链.*选链外同事/ },
     { name: 'run_command', args: { command: 'fixture-command' }, hint: /^命令执行失败（退出码 23）。请检查命令与参数。$/ },
   ];
@@ -411,8 +411,8 @@ test('custom provider names are stable per connection and tool failures are safe
     messages: [{ role: 'user', content: label }], signal: AbortSignal.timeout(5000),
     ...(label === 'a' ? {
       tools: [
-        { name:'create_group',description:'建群',inputSchema:{type:'object'},
-          execute:()=>{throw Object.assign(Error('已有同名群，请用 update_group 修改原群。'),{code:'E_GROUP_ACTION'});} },
+        { name:'manage_group',description:'建群',inputSchema:{type:'object'},
+          execute:()=>{throw Object.assign(Error('已有同名群，请用 manage_group 修改原群。'),{code:'E_GROUP_ACTION'});} },
         { name: 'read_fixture', description: '读取', inputSchema: { type: 'object' }, execute: () => fail('ENOENT') },
         { name: 'delegate_to_bot', description: '委托', inputSchema: { type: 'object', properties: { botId: { type: 'string' } } },
           execute: ({ botId }) => fail(botId === 'missing' ? 'E_BOT_UNKNOWN' : 'E_DELEGATION_CYCLE') },

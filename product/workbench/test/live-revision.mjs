@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 
 export async function verifyLiveCase(ev,root,scenario) {
-  assert.ok(['closing','exhibit','duties','assignment-scope'].includes(scenario));
+  assert.ok(['closing','exhibit','duties','assignment-scope','team-operations'].includes(scenario));
   console.log(root);
   const call=(op,arg)=>ev('window.kbot.call('+JSON.stringify(op)+','+JSON.stringify(arg)+')');
   const snap=chat=>call('snapshot',chat);
@@ -26,6 +26,10 @@ export async function verifyLiveCase(ev,root,scenario) {
     await wait(async()=>{const s=await snap(chat);return s.messages.length>n+1&&!s.busyChats.includes(chat);},text.slice(0,20));
   }
   const connection=await call('saveConnection',{builtin:'deepseek',model:'deepseek-flash',useEnvironment:true});
+  if (scenario==='team-operations') {
+    const {verifyTeamOperations}=await import('./live-team-operations.mjs');
+    return verifyTeamOperations({ev,root,call,snap,into,send,connection});
+  }
   const add=(name,role,id)=>call('saveBot',{id,name,role,connection,model:'deepseek-flash',mode:'full-access'});
   let chat='kbot', worker;
   try {

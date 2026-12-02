@@ -93,32 +93,45 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
         ] || 'mutates-state',
       planModeAllowed: t.effect === 'read' || t.effect === 'internal',
     }));
-  const shellCalls = new Map();
+  const shellMode = bot.mode === 'full-access' ? 'full-access' : bot.mode === 'auto[llm]' ? 'auto' : undefined;
+  // The SDK requires a host receipt on its full-access direct-host branch.
+  // Other modes execute after beforeToolExecute without a second callback.
+  const shellCalls = shellMode === 'full-access' ? new Map() : undefined;
   const leases = new Map(),
     operations = new Map();
   const key = (name, args) => JSON.stringify([name, args]);
   let attemptedTool = false, replayUnsafe = false, readOnlyContinuation = false;
   const readEvidence = [];
-  const isRead = t => t?.effect === 'read' || (t?.effect === 'internal' &&
-    ['list_bots','list_model_connections','list_groups'].includes(t.name));
-  function rememberRead(name, content) {
-    if (!recoverProvider || !isRead(tools.get(name))) return;
+  const isRead = (t,args) => t?.effect === 'read' || t?.readOnly === true ||
+    (typeof args?.action === 'string' && t?.readonlyActions?.includes(args.action));
+  const readScope = scoped.flatMap(schema => {
+    const tool = tools.get(schema.name);
+    if (isRead(tool)) return [schema];
+    const action = schema.inputSchema?.properties?.action;
+    const choices = action?.enum?.filter(value => tool.readonlyActions?.includes(value));
+    if (!choices?.length) return [];
+    return [{ ...schema, sideEffect:'readonly', planModeAllowed:true, inputSchema:{...schema.inputSchema,
+      properties:{...schema.inputSchema.properties,action:{...action,enum:choices}}} }];
+  });
+  const readable = new Set([...tools.values()].filter(t=>isRead(t)).map(t=>t.name).concat(readScope.map(t=>t.name)));
+  function rememberRead(name, content, args) {
+    if (!recoverProvider || !isRead(tools.get(name),args)) return;
     readEvidence.push({tool:name,result:redact(String(content)).slice(0,4000)});
     if (readEvidence.length>3) readEvidence.shift();
   }
   const extensionRuntime = {
-    listRunTools: (id) => id !== 'mcp' ? [] : readOnlyContinuation ? scoped.filter(t=>isRead(tools.get(t.name))) : scoped,
+    listRunTools: (id) => id !== 'mcp' ? [] : readOnlyContinuation ? readScope : scoped,
     async executeCapability(id, name, args) {
       signal?.throwIfAborted();
       const admitted = leases.get(key(name, args))?.shift();
       if (id !== 'mcp' || !admitted) return { kind: 'tool', isError: true, content: '本轮工具未获授权' };
       try {
         const content = await admitted.perform();
-        rememberRead(name,content);
+        rememberRead(name,content,args);
         return { kind: 'tool', content };
       } catch (e) {
         signal?.throwIfAborted();
-        return { kind: 'tool', isError: true, content: toolFailure(e, name) };
+        return { kind: 'tool', isError: true, content: redact(toolFailure(e, name)) };
       }
     },
   };
@@ -179,13 +192,12 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
         prompt: { kodaxGuidance: 'omit' },
         hostMemory: 'off',
         executionCwd: cwd,
-        // Select the SDK host route. Each concrete bash call still needs its one-use KBot approval.
-        resolveShellPermissionMode: () => 'full-access',
-        async authorizeShellHostExecution(request) {
+        resolveShellPermissionMode: () => shellMode,
+        ...(shellCalls && { authorizeShellHostExecution(request) {
           const approved = shellCalls.get(request.toolCallId);
           shellCalls.delete(request.toolCallId);
           return !signal.aborted && !!approved && approved.input === JSON.stringify(request.toolInput) && (approved.recheck?.() ?? true);
-        },
+        } }),
         gitRoot: null,
         projectRulesRoot: cwd,
         configHome: turn.engineHome || taskDir,
@@ -201,7 +213,7 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
         },
         inputArtifacts: artifacts,
         excludeTools: excluded,
-        toolVisibilityPolicy: (t) => tools.has(t.name) && (!readOnlyContinuation || isRead(tools.get(t.name))),
+        toolVisibilityPolicy: (t) => tools.has(t.name) && (!readOnlyContinuation || readable.has(t.name)),
         assertReadablePath: turn.assertPath,
       },
       extensionRuntime,
@@ -228,8 +240,8 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
           attemptedTool = true;
           const t = tools.get(name);
           if (!t) return false;
-          if (readOnlyContinuation && !isRead(t)) return false;
-          if (!isRead(t)) replayUnsafe = true;
+          if (readOnlyContinuation && !isRead(t,args)) return false;
+          if (!isRead(t,args)) replayUnsafe = true;
           if (!sawTool) {
             output.finish();
             onEvent?.({ type: 'tool_preamble', text: segment });
@@ -260,7 +272,7 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
             admission = t.admit ? await t.admit(args, name === 'undo' ? [...writePaths].join('、') : undefined, pagedRead)
               : { perform: () => t.execute(args) };
           } catch (error) {
-            if (['E_GROUP_ACTION','E_DUTY_ACTION'].includes(error.code)) return toolFailure(error, name);
+            if (['E_GROUP_ACTION','E_DUTY_ACTION','E_TEAM_ACTION','E_BOT_ACTION'].includes(error.code)) return redact(toolFailure(error, name));
             throw error;
           }
           if (!admission) {
@@ -272,7 +284,7 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
               try { for (const path of writePaths) turn.assertPath?.(path); }
               catch { admission.failed(Error('撤销目标已变化')); return '撤销目标已不在允许范围'; }
             }
-            if (name === 'bash' && meta?.toolId) shellCalls.set(meta.toolId, { input: JSON.stringify(args), recheck: admission.recheck });
+            if (name === 'bash' && meta?.toolId) shellCalls?.set(meta.toolId, { input: JSON.stringify(args), recheck: admission.recheck });
             if (writesPath) {
               const target = turn.assertPath?.(args.path) || resolve(cwd, args.path);
               writeRoots.add(dirname(target));
@@ -287,7 +299,7 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
           return true;
         },
         onToolResult(result, meta) {
-          shellCalls.delete(result.id);
+          shellCalls?.delete(result.id);
           const id = operations.has(meta?.executionId) ? meta.executionId : result.id;
           const receipt = operations.get(id);
           if (!receipt) return;

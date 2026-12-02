@@ -4,13 +4,15 @@ import { join } from 'node:path';
 import { turnRunner } from './turn-runner.mjs';
 import { botWork } from './bot-work.mjs';
 import { teamAssignments } from './team-assignments.mjs';
+import { teamOperations as createTeamOperations } from './team-operations.mjs';
 import { engineRegistry } from '../engines/registry.mjs';
 import { botMemories } from './memories.mjs';
 import { readablePathGuard } from './path-policy.mjs';
 import { openStore } from './store.mjs';
 import { authStore } from './auth-store.mjs';
 import { modelConnections } from './model-connections.mjs';
-import { toolPolicy } from './tool-policy.mjs';
+import { MODE_RANK, toolPolicy } from './tool-policy.mjs';
+import { botAdministration } from './bot-admin.mjs';
 import { completeNames, readPreview } from './local-tools.mjs';
 import { duties } from './duties.mjs';
 import { chatManagement } from './chat-management.mjs';
@@ -20,7 +22,6 @@ import { messageParts } from './message-parts.mjs';
 import { messageQueue } from './message-queue.mjs';
 import { randomUUID } from 'node:crypto';
 
-const modes = ['ask-on-write', 'full-access', 'auto[llm]'];
 const quiet = '[静默]';
 const clean = (s) => (typeof s === 'string' ? s.trim() : '');
 function mentionedMembers(text, roster) {
@@ -98,6 +99,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
   const work = botWork(s,clock,auth.redact,readablePathGuard(root,privatePaths));
   const { judge, choices, connection, publicBot } = modelSettings;
   const assignments=teamAssignments({s,work,queue,bot,publicBot,parts,drain,changed,redact:auth.redact,guard:readablePathGuard(root,privatePaths)});
+  const teamOperations=createTeamOperations({s,bot,active,queue,assignments,stop,drain,changed});
   const transcript = (id, actor, vision = false, debateStart, closing = false) => {
     const imageSeq = vision ? parts.latest(id, actor) : null;
     return s
@@ -130,28 +132,38 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
         };
       });
   };
-  function botCreation({ name, role, connection: selected, model }) {
+  function defaultNewBotMode() {
+    return s.one("SELECT v FROM settings WHERE k='defaultNewBotMode'")?.v || 'ask-on-write';
+  }
+  function setDefaultNewBotMode(mode) {
+    if (!Object.hasOwn(MODE_RANK,mode)) throw Error('请选择有效的默认工具权限');
+    s.run("INSERT OR REPLACE INTO settings VALUES('defaultNewBotMode',?)", mode);
+    changed();
+    return mode;
+  }
+  function botCreation({ name, role, connection: selected, model, mode, effort }) {
     const selectedEngine = selected && s.one('SELECT engine FROM connections WHERE id=?', selected)?.engine;
     const c = connection({ engine: selectedEngine, connection: selected }, true);
     if ((selected || model) && (!c?.apiKey?.trim() || (model && !choices(c).models.includes(model))))
       throw Object.assign(Error('连接或模型不可用'), { code: 'E_BOT_CONNECTION' });
-    const profile = {
-      name: clean(name), role: role || '', mode: 'ask-on-write', engine: selectedEngine || 'kodax',
+    const profile = prepareProfile({
+      name: clean(name), role: role || '', mode: mode ?? defaultNewBotMode(), effort, engine: selectedEngine || 'kodax',
       connection: selected || (model ? c.id : null), model: model || null,
-    };
+    });
     return {
       profile, providerName: c?.name, effectiveModel: model || c?.model,
       connectionId: c?.id, baseUrl: c?.baseUrl, protocol: c?.protocol,
     };
   }
-  function saveBot(v) {
+  function prepareProfile(v, previous = v.id && bot(v.id)) {
+    if (v.id && !previous) throw Error('找不到同事');
+    const mode = v.mode ?? previous?.mode ?? defaultNewBotMode();
     if (
       !clean(v.name) ||
-      !modes.includes(v.mode) ||
+      !Object.hasOwn(MODE_RANK,mode) ||
       (v.connection && !s.one('SELECT id FROM connections WHERE id=?', v.connection))
     )
       throw Error('请检查姓名、模型和权限');
-    const previous = v.id && bot(v.id);
     const adapter = engineFor({ id: v.id, engine: v.engine || previous?.engine });
     const engineChanged = previous && (previous.engine || 'kodax') !== adapter.id;
     const effort = v.effort ?? (engineChanged ? 'default' : previous?.effort ?? 'default');
@@ -169,13 +181,29 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
         ))
     )
       throw Error('请选择该供应商提供的模型');
+    return {id:v.id,name:v.name.trim(),role:v.role ?? '',mode,engine:adapter.id,effort,model:model || null,connection:v.connection || null};
+  }
+  function writeProfiles(profiles) {
+    s.atomic(() => {
+      for (const p of profiles) {
+        s.run('UPDATE bots SET name=?,role=?,connection=?,model=?,mode=?,engine=?,effort=? WHERE id=?',
+          p.name,p.role,p.connection,p.model,p.mode,p.engine,p.effort,p.id);
+        s.run('UPDATE chats SET title=? WHERE id=?', p.name, p.id);
+      }
+    });
+    const ids = new Set(profiles.map(p=>p.id));
+    for (const p of pending.values()) if (p.chain.some(id=>ids.has(id))) p.settle(false);
+    changed();
+  }
+  function saveBot(v) {
+    const previous = v.id && bot(v.id);
+    const profile = prepareProfile(v,previous);
     if (!v.id) {
-      const id = s.createBot({ ...v, engine: adapter.id, effort, model: model || null, connection: v.connection || null });
+      const id = s.createBot(profile);
       changed();
       return id;
     }
-    if (!previous) throw Error('找不到同事');
-    if (engineChanged) {
+    if ((previous.engine || 'kodax') !== profile.engine) {
       for (const task of active.values()) {
         if (task.participants.has(v.id)) task.controller.abort();
       }
@@ -188,20 +216,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     return update();
 
     function update() {
-      s.atomic(() => {
-        s.run(
-          'UPDATE bots SET name=?,role=?,connection=?,model=?,mode=?,engine=?,effort=? WHERE id=?',
-          v.name.trim(),
-          v.role ?? '',
-          v.connection || null,
-          model || null,
-          v.mode, adapter.id, effort,
-          v.id
-        );
-        s.run('UPDATE chats SET title=? WHERE id=?', v.name.trim(), v.id);
-      });
-      for (const p of pending.values()) if (p.chain.includes(v.id)) p.settle(false);
-      changed();
+      writeProfiles([profile]);
       return v.id;
     }
   }
@@ -231,10 +246,12 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
       turnId:entry.turnId, progress:entry.progress });
   }
   const permit = toolPolicy({ bot, chat, engineFor, connection, judgeBot: () => judge() && s.one('SELECT id AS connection,engine FROM connections WHERE id=?', judge()), auth, pending, event, changed, activity });
+  const botAdmin = botAdministration({s,bot,work,modelSettings,pending,management,defaultNewBotMode,setDefaultNewBotMode,
+    botCreation,prepareProfile,writeProfiles,saveBot});
   const execute = turnRunner({
     root, s, auth, active, live, parts, integrations, extras, privatePaths, engineFor, modelSettings, memories, work, pending, assignments,
-    management, bot, chat, botCreation, saveBot, permit, activity, event, changed, clock,
-    dutyActions: {create:v=>scheduler.create(v,true),update:v=>scheduler.update(v),toggle:toggleDuty,remove:deleteDuty}, toolsVersion: () => integrationVersion,
+    management, bot, chat, botAdmin, permit, activity, event, changed, clock,
+    teamOperations, dutyActions: {create:v=>scheduler.create(v,true),update:v=>scheduler.update(v),toggle:toggleDuty,remove:deleteDuty,suggestion}, toolsVersion: () => integrationVersion,
   });
   function initialResponder(c, members, actor, text) {
     if (actor || c.kind !== 'group') return bot(actor || members[0]);
@@ -252,14 +269,14 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
       }) || roster[0]
     );
   }
-  async function run({ chat: id, actor, text, scheduled, prepared, queuedId, assignment, synthesis }) {
+  async function run({ chat: id, actor, text, scheduled, prepared, queuedId, assignment, synthesis, groupReply, fromSuggestion }) {
     const c = chat(id);
     if (!c) throw Error('找不到对话');
     const members = JSON.parse(c.members),
       route = c.kind === 'group' && !actor;
     if (!members.length) throw Error('请先添加群成员');
     const address = prepared?.address ?? text;
-    const groupInput = c.kind === 'group' && !scheduled && !synthesis;
+    const groupInput = c.kind === 'group' && !scheduled && !synthesis && !groupReply;
     const b = initialResponder(c, members, actor || (route && prepared?.mentions?.[0]), address);
     actor = b?.id;
     if (!b || !c || !JSON.parse(c.members).includes(actor)) throw Error('请选择此对话的一位成员');
@@ -267,7 +284,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     connection(b);
     const controller = new AbortController();
     const turnId = randomUUID();
-    active.set(id, { controller, turnId, duty: scheduled?.id, participants: new Set([actor]) });
+    active.set(id, { controller, turnId, duty: scheduled?.id, assignment:assignment?.id, participants: new Set([actor]) });
     const routing = route && !prepared?.mentions.length && !mentionedMembers(address, members.map(bot)).length;
     live.set(id, { chat: id, turnId, bot: routing ? null : actor, label: routing ? '正在选择接单同事' : '正在等待模型响应',
       phase: 'connecting', started: clock(), steps: [], text: '', progress:{notes:[],thinking:false} });
@@ -292,7 +309,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
         s.atomic(() => {
           if (queuedId && !queue.remove(id,queuedId).changes) throw Error('排队消息已移除');
           if (assignment) assignedImages=assignments.claim(assignment);
-          if (!synthesis) userSeq = s.append(id, assignment?.issuer || 'user', text).lastInsertRowid;
+          if (groupReply) userSeq=groupReply.seq;
+          else if (!synthesis) userSeq = s.append(id, assignment?.issuer || (fromSuggestion?'system':'user'), text).lastInsertRowid;
           if (prepared) parts.save(userSeq, prepared);
           s.run('INSERT INTO inflight VALUES(?,?,?)', id, actor, '');
         });
@@ -306,13 +324,17 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
               content:
                 '执行长期职责。正常只答 ' +
                 quiet +
-                '，需要用户决定的职责外事项用 suggest 工具，已登记的建议保持静默。仅有应告知的进展时直接回复。\n' +
+                '。如有需要用户决定的职责外新建议，输出 JSON {"report":"本次进展或[静默]","suggestion":{"topic":"稳定的主题","body":"建议和依据"}}。已登记的建议保持静默；仅有职责内进展时直接回复。\n' +
                 text,
             },
           ]
         : transcript(id, actor);
       let responders = [b], discussion = false, noTools = !!synthesis, dependencies = [], debateRounds = 1;
-      if (groupInput) {
+      if(groupReply) {
+        responders=groupReply.targets.map(bot);
+        discussion=true;
+        routeInfo={entry:'同事邀请',scope:'查阅共享交付'};
+      } else if (groupInput) {
         const roster = members.map(id => publicBot(bot(id)));
         const fixed = route ? [...new Set([...(prepared?.mentions || []), ...mentionedMembers(address, roster)])] : [actor];
         routeInfo = { entry: !route ? '指定成员' : fixed.length ? '群内点名' : '自动选人', scope:'判定中' };
@@ -381,7 +403,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
           {
             chat: id,
             workId: currentWork,
-            assignment,synthesis,policyChain:assignment?.chain,policyGoal:assignment?.policyGoal,
+            assignment,synthesis,groupReply:!!groupReply,userInitiated:!(scheduled||assignment||synthesis||fromSuggestion||groupReply),
+            policyChain:assignment?.chain,policyGoal:assignment?.policyGoal,
             group: c.kind === 'group',
             selectedFiles:prepared?.layout.filter(part=>part?.kind==='file').map(part=>part.value),
             goal: text,
@@ -396,10 +419,11 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
           member,
           synthesis ? [{role:'user',content:text}] : assignment ? [{role:'user',content:assignedImages.length?[{type:'text',text},...assignedImages]:text}] : scheduled
             ? messages
-            : transcript(id, member.id, publicBot(member).capabilities.imageInput, debate && userSeq, debate?.closing)
+            : [...transcript(id, member.id, publicBot(member).capabilities.imageInput, debate && userSeq, debate?.closing),
+              ...(groupReply?[{role:'user',content:'请以本人身份在本群回应同事的第 '+groupReply.seq+' 条消息：\n'+text}]:[])]
         );
         } catch (error) {
-          if (!groupInput || controller.signal.aborted || responders.length === 1) throw error;
+          if ((!groupInput && !groupReply) || controller.signal.aborted || responders.length === 1) throw error;
           failed.add(member.id);
           const issue = member.name+' 未完成 · '+auth.redact(error.message).slice(0,600);
           reply = debate?.closing ? issue+'\n收束未完成，请以已公开发言为准，尚未确认共同结论。' : issue;
@@ -567,6 +591,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
       integrations: integrations.visible(),
       judgeConnection: judge(),
       readingSize: s.one("SELECT v FROM settings WHERE k='readingSize'")?.v || '15',
+      settings: {defaultNewBotMode:defaultNewBotMode()},
     };
   }
   function prepareInput(v) {
@@ -595,6 +620,30 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     const pause = e => { queue.pause(chat,auth.redact(e.message).slice(0,160)); changed(); };
     try {
       const payload=queue.input(first.id);
+      if(payload.dutyRun) {
+        const id=payload.dutyRun;
+        const duty=s.one('SELECT d.* FROM duties d JOIN chats c ON c.id=d.chat,json_each(c.members) m WHERE d.id=? AND d.chat=? AND m.value=d.bot',id,chat);
+        if(!duty || !bot(duty.bot) || teamOperations.dutyVersion(duty)!==payload.expected) {
+          queue.remove(chat,first.id);
+          if(duty) s.append(chat,'system','职责已变更，原试跑已取消。如需运行，请按新设置重新发起。');
+          setImmediate(()=>drain(chat));changed();return;
+        }
+        void scheduler.runNow(id,()=>queue.remove(chat,first.id)).catch(error=>{
+          if(!closed && queue.head(chat)?.id===first.id) pause(error);
+        });
+        return;
+      }
+      if(payload.groupReply) {
+        const {sender,seq,targets}=payload.groupReply;
+        const row=s.one("SELECT m.body,c.members FROM messages m JOIN chats c ON c.id=m.chat WHERE m.chat=? AND m.author=? AND m.seq=? AND c.kind='group'",chat,sender,seq);
+        const members=JSON.parse(row?.members || '[]');
+        const recipients=targets.filter(id=>id!==sender && members.includes(id) && bot(id));
+        if(!members.includes(sender) || !recipients.length) {queue.remove(chat,first.id);setImmediate(()=>drain(chat));changed();return;}
+        void run({chat,actor:recipients[0],text:row.body,queuedId:first.id,groupReply:{sender,seq,targets:recipients}}).catch(error=>{
+          if(!closed && queue.head(chat)?.id===first.id) pause(error);
+        });
+        return;
+      }
       if(payload.assignment){
         if(s.one("SELECT 1 FROM bot_work WHERE bot=? AND state='进行中'",chat)) return;
         try { assignments.validate(payload.assignment); }
@@ -605,14 +654,16 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
         if(!payload.text){queue.remove(chat,first.id);setImmediate(()=>drain(chat));return;}
       }
       const input = prepareInput({...payload,chat});
-      void run({...input,queuedId:first.id,assignment:payload.assignment,synthesis:payload.synthesis}).catch(e => {
+      // Queues written before source tracking used this fixed prefix for accepted suggestions.
+      const fromSuggestion=payload.fromSuggestion ?? (typeof payload.text==='string' && payload.text.startsWith('同意继续办理这项建议：'));
+      void run({...input,queuedId:first.id,assignment:payload.assignment,synthesis:payload.synthesis,fromSuggestion}).catch(e => {
         // Errors before claiming the head need an explicit retry. Later errors
         // already paused the remaining messages in the turn's catch block.
         if (queue.head(chat)?.id === first.id) pause(e);
       });
     } catch (e) { pause(e); }
   }
-  function submit(v) {
+  function submit(v,fromSuggestion=false) {
     const input = prepareInput(v);
     const first = queue.head(input.chat);
     const task = active.get(input.chat);
@@ -620,9 +671,9 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     if (task || staleTurn || (first && (!first.paused || v.afterTurn))) {
       const payload = v.parts ? {parts:v.parts} : {text:input.text};
       const reason = first?.paused || (staleTurn ? '原轮次已结束，待继续' : task?.controller.signal.aborted ? '本轮已停止' : '');
-      queue.add(input.chat,{...payload,actor:input.actor},auth.redact(input.text).replace(/\s+/g,' '),reason);
+      queue.add(input.chat,{...payload,actor:input.actor,fromSuggestion},auth.redact(input.text).replace(/\s+/g,' '),reason);
       changed();
-    } else void run(input).catch(() => {});
+    } else void run({...input,fromSuggestion}).catch(() => {});
     return true;
   }
   function imageInputIssue({ chat: id, actor, address, mentions = [] }) {
@@ -639,6 +690,25 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
           ' 使用文本模型，可以照常发送，由同事协助看图或给出建议。'
         );
     return '';
+  }
+  function stop(request) {
+    const id = typeof request === 'string' ? request : request.chat;
+    const task = active.get(id);
+    if (!task || (typeof request !== 'string' && request.turnId !== task.turnId)) return false;
+    queue.pause(id,'本轮已停止');
+    task.controller.abort();
+    if (live.has(id)) live.get(id).stopping = true;
+    changed();
+    return true;
+  }
+  function suggestion({ duty, topic, choice }) {
+    if (!['接受', '忽略', '拒绝'].includes(choice)) throw Error('无效决定');
+    const a = s.one("SELECT * FROM suggestions WHERE duty=? AND topic=? AND state='待决定'", duty, topic);
+    if (!a) throw Error('已处理');
+    if (choice === '接受')
+      submit({ chat: a.chat, actor: a.bot, text: '同意继续办理这项建议：' + a.body },true);
+    s.run('UPDATE suggestions SET state=? WHERE duty=? AND topic=?', choice, duty, topic);
+    changed();
   }
   function saveIntegrations(v) {
     integrations.save(v);
@@ -676,7 +746,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
       return { text: auth.redact(data.text), more: data.next !== null };
     },
     ...modelSettings.api,
-    saveBot,
+    saveBot, setDefaultNewBotMode,
     submit,
     run: ({chat,actor,text,prepared})=>run({chat,actor,text,prepared}),
     tick: scheduler.tick,
@@ -690,16 +760,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
       if (!p || p.chat !== chat) throw Error('请回到原会话处理有效的决定');
       p.settle(allow === true);
     },
-    stop(request) {
-      const id = typeof request === 'string' ? request : request.chat;
-      const task = active.get(id);
-      if (!task || (typeof request !== 'string' && request.turnId !== task.turnId)) return false;
-      queue.pause(id,'本轮已停止');
-      task.controller.abort();
-      if (live.has(id)) live.get(id).stopping = true;
-      changed();
-      return true;
-    },
+    stop,
     removeQueued({chat,id}) { assignments.remove(chat,id); changed(); },
     resumeQueue(chat) {
       if (active.has(chat)) throw Error('请等当前工作结束');
@@ -718,19 +779,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
       return scheduler.runNow(id);
     },
     updateDuty: scheduler.update, deleteDuty, toggleDuty,
-    suggestion({ duty, topic, choice }) {
-      if (!['接受', '忽略', '拒绝'].includes(choice)) throw Error('无效决定');
-      const a = s.one(
-        "SELECT * FROM suggestions WHERE duty=? AND topic=? AND state='待决定'",
-        duty,
-        topic
-      );
-      if (!a) throw Error('已处理');
-      if (choice === '接受')
-        submit({ chat: a.chat, actor: a.bot, text: '同意继续办理这项建议：' + a.body });
-      s.run('UPDATE suggestions SET state=? WHERE duty=? AND topic=?', choice, duty, topic);
-      changed();
-    },
+    suggestion,
     saveIntegrations,
     installSkill(source) {
       return packages.install(source,(name,path) => {

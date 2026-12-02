@@ -39,7 +39,7 @@ test('原私聊补件续接同一专员，冷重开保留归属，汇总读到�
     }
     if(!id){
       supplement=await call(turn,'write_file',{path:'待核批次.txt',content:'批次 C19'});
-      id=JSON.parse(await call(turn,'assign_task',{botId:worker,goal:'检查原始编号 AB',summarize:true})).id;
+      id=JSON.parse(await call(turn,'manage_task',{action:'assign',botId:worker,goal:'检查原始编号 AB',summarize:true})).id;
       return '已交原专员处理。';
     }
     if(input.includes('随便聊聊')) return '普通聊天。';
@@ -93,7 +93,7 @@ test('短回报的汇总只读本派单附件，可翻到末页核对异议',asy
       checked++;return objection;
     }
     unrelated=await tools.write_file({path:'同一私聊的无关文件.txt',content:'与本单无关'});
-    await tools.assign_task({botId:worker,goal:'撰写复核报告',summarize:true});return '已派单';
+    await tools.manage_task({action:'assign',botId:worker,goal:'撰写复核报告',summarize:true});return '已派单';
   }}});
   t.after(async()=>{app.close();await rm(root,{recursive:true,force:true,maxRetries:3});});
   app.saveConnection({name:'fixture',model:'text',protocol:'openai',baseUrl:'http://localhost:19000',apiKey:'local-key'});

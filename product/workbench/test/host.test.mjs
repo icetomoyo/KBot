@@ -35,7 +35,7 @@ test('只读零次策略推理，重开后只有原同事取回拒写的目标�
         return '{"decision":"deny"}';
       }
       if (phase) return JSON.stringify(t.messages);
-      await tool(t, 'list_memories', {});
+      await tool(t, 'memory',{action:'list',});
       assert.equal(judges, 0);
       return tool(t, 'write_file', { path: file, content: 'draft-unique-40' });
     },
@@ -265,6 +265,7 @@ test('同事求助、返回补件问题、下一条消息继续、写入权限�
     async runTurn(t) {
       if (t.bot.id === helper) {
         assert.equal(t.connection.model, 'helper');
+        assert.equal(t.bot.mode,'ask-on-write');
         if (step === 0) return '需要发布明细的版本号';
         assert.equal(await tool(t, 'read_file', { path: dest }).catch(() => null), null);
         return '已核对 v7';
@@ -337,12 +338,11 @@ test('长期职责合并、静默、文件变化、建议去重、撤销与重�
     listProviders: () => [],
     async runTurn(t) {
       visits++;
-      if (t.tools.some((x) => x.name === 'suggest') && suggest) {
-        await tool(t, 'suggest', { topic: 'owner-missing', body: '负责人缺失，是否补查？' });
+      if (suggest) {
         if (visits === 2) {
           await tool(t, 'write_file', { path: join(root, 'progress.md'), content: '已核对' });
-          return '已核对本周数据';
         }
+        return JSON.stringify({report:visits===2?'已核对本周数据':'[静默]',suggestion:{topic:'owner-missing',body:'负责人缺失，是否补查？'}});
       }
       return '[静默]';
     },
@@ -445,14 +445,14 @@ test('同档案组合技能、MCP、文件、命令、记忆与定时，并拦�
       assert.match(reply, /note-41/);
       assert.match(reply, /\[已隐藏\]/);
       assert.doesNotMatch(reply, /fixture-stdio-secret/);
-      await tool(t, 'save_memory', { topic:'核对',content: '下次核对 note-41' });
-      assert.match(await tool(t, 'list_memories', {}), /note-41/);
+      await tool(t, 'memory',{action:'save', topic:'核对',content: '下次核对 note-41' });
+      assert.match(await tool(t, 'memory',{action:'list',}), /note-41/);
       assert.match(
         await tool(t, 'run_command', { command: 'echo workbench-ready' }),
         /workbench-ready/
       );
       assert.match(await tool(t, 'read_file', { path: skill }), /发件人/);
-      await tool(t, 'schedule_task', { goal: '跟进', kind: 'timer', seconds: 120 });
+      await tool(t, 'manage_duty',{action:'create', goal: '跟进', kind: 'timer', seconds: 120 });
       return 'done';
     },
   };

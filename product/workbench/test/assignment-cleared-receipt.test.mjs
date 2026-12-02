@@ -27,8 +27,8 @@ test('清空已交付专员私聊后，原委托仍收齐兄弟派单并按回�
       await tools.resume_assignment({id:waitingId,material:'批次七'});
       return '已补件';
     }
-    await tools.assign_task({botId:first,goal:'核对采购单',summarize:true});
-    waitingId=JSON.parse(await tools.assign_task({botId:second,goal:'检查批次'})).id;
+    await tools.manage_task({action:'assign',botId:first,goal:'核对采购单',summarize:true});
+    waitingId=JSON.parse(await tools.manage_task({action:'assign',botId:second,goal:'检查批次'})).id;
     return '已委托';
   }};
   const open=()=>workbench({root,engine});

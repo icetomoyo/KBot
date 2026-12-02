@@ -86,7 +86,7 @@ export function teamForms({refresh,switchChat,hideComposer}) {
           '工具权限',
           'mode',
           Object.keys(modeLabels)
-            .map((m) => option(m, modeLabels[m], b.mode))
+            .map((m) => option(m, modeLabels[m], b.mode || state.settings.defaultNewBotMode))
             .join('')
         ),
       async (v) => {

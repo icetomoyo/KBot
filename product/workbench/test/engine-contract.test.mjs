@@ -66,7 +66,7 @@ test('切换引擎会撤销旧写入审批，并等待原引擎清除绑定', as
   const root = await profile(t);
   const card = Promise.withResolvers(), reset = Promise.withResolvers(), resets = [];
   const cli = {id:'cli',name:'CLI',capabilities:{providerManaged:false},
-    runTurn: turn => turn.tools.find(tool=>tool.name==='save_memory').execute({topic:'临时',content:'未批准'}),
+    runTurn: turn => turn.tools.find(tool=>tool.name==='memory').execute({action:'save',topic:'临时',content:'未批准'}),
     resetSession(key) { resets.push(key); return reset.promise; }};
   const app = workbench({root,engines:engineRegistry([kodax,cli]),emit(e) {
     if (e.type==='approval_needed') card.resolve(e);

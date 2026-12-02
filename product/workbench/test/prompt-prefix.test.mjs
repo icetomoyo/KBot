@@ -18,15 +18,15 @@ function respond(response, protocol, call) {
   response.writeHead(200, { 'content-type': 'text/event-stream' });
   if (protocol === 'openai') {
     const delta = call ? { tool_calls: [{ index: 0, id: 'remember', type: 'function',
-      function: { name: 'save_memory', arguments: JSON.stringify(memory) } }] } : { content: answer };
+      function: { name: 'memory', arguments: JSON.stringify({action:'save',...memory}) } }] } : { content: answer };
     const frame = (delta, finish_reason) => 'data: ' + JSON.stringify({choices:[{index:0, delta, finish_reason}]}) + '\n\n';
     response.end(frame(delta, null) + frame({}, call ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n');
     return;
   }
   const send = (type, data = {}) => response.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...data }) + '\n\n');
   send('message_start', {message:{id:'msg', role:'assistant', type:'message', model:'fixture', content:[], usage:{input_tokens:1,output_tokens:0}}});
-  send('content_block_start', {index:0, content_block:call ? {type:'tool_use',id:'remember',name:'save_memory',input:{}} : {type:'text',text:''}});
-  send('content_block_delta', {index:0, delta:call ? {type:'input_json_delta',partial_json:JSON.stringify(memory)} : {type:'text_delta',text:answer}});
+  send('content_block_start', {index:0, content_block:call ? {type:'tool_use',id:'remember',name:'memory',input:{}} : {type:'text',text:''}});
+  send('content_block_delta', {index:0, delta:call ? {type:'input_json_delta',partial_json:JSON.stringify({action:'save',...memory})} : {type:'text_delta',text:answer}});
   send('content_block_stop', {index:0});
   send('message_delta', {delta:{stop_reason:call ? 'tool_use' : 'end_turn'},usage:{output_tokens:1}});
   send('message_stop');
@@ -82,7 +82,7 @@ for (const protocol of ['openai','anthropic']) {
     assert.equal(bodyText(after[2]),'记下我的精度偏好');
     const tail = bodyText(after.at(-1));
     assert.ok(tail.startsWith('继续处理\n\n'));
-    for (const part of [new Date(now).toString(), '格式：保留小数两位', '历史工具摘要', 'save_memory']) assert.ok(tail.includes(part),part);
+    for (const part of [new Date(now).toString(), '格式：保留小数两位', '历史工具摘要', 'memory']) assert.ok(tail.includes(part),part);
     if (protocol==='openai') assert.equal(next.reasoning_effort,'high');
     assert.deepEqual(app.snapshot().messages.map(m=>m.body),['已有的会话记录',answer,'记下我的精度偏好',answer,'继续处理',answer]);
   });

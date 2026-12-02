@@ -38,7 +38,7 @@ export function handoffFixture(root) {
       return tool('read',{path:attached?JSON.parse(attached[1])[0]:path('-材料.txt')});
     }
     if (last.role==='tool') {
-      if (lastTool==='list_team_deliverables') {
+      if (lastTool==='inspect_work') {
         const entries=JSON.parse(result);
         return entries.length ? tool('read',{path:entries[0].path}) : {content:'本群当前没有这份交付'};
       }
@@ -46,10 +46,10 @@ export function handoffFixture(root) {
       if (lastTool==='group_post') return {content:'已转交群聊'};
       return {content:'已办理'};
     }
-    if (user.includes('查看本群交付')) return tool('list_team_deliverables',{query:item.name});
+    if (user.includes('查看本群交付')) return tool('inspect_work',{scope:'deliverables',query:item.name});
     if (user.includes('转给项目群')) return tool('group_post',{group,text:item.name+'定稿',file:path('.md')});
     if (user.includes('这份是补件')) return tool('resume_assignment',{material:'核对这份新增明细',files:[path('-补件.txt')]});
-    if (user.includes('请专员核实')) return tool('assign_task',{botId:worker,goal:item.name+'核对后给我结论，保留异议',material:user,summarize:true});
+    if (user.includes('请专员核实')) return tool('manage_task',{action:'assign',botId:worker,goal:item.name+'核对后给我结论，保留异议',material:user,summarize:true});
     throw Error('未识别的桌面验证输入 '+user.slice(0,120));
   }
   async function verify(ev,until,baseUrl) {

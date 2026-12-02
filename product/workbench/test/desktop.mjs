@@ -33,6 +33,21 @@ if(liveTeam) {
   const guard=new URL('./live-team-meter.mjs',import.meta.url).href;
   desktopEnv.NODE_OPTIONS=[desktopEnv.NODE_OPTIONS,'--import='+guard].filter(Boolean).join(' ');
   desktopEnv.KBOT_TEAM_METER=join(root,'provider.jsonl');
+  if (!packagedExe && desktopEnv.KBOT_LIVE_CASE==='team-operations') {
+    // Electron can discard NODE_OPTIONS on entry. Set the Host's test-only
+    // preload and filesystem permissions inside the isolated Electron process.
+    const repo=fileURLToPath(new URL('../../../',import.meta.url));
+    const read=[root,join(repo,'package.json'),join(repo,'node_modules'),join(repo,'product','workbench')];
+    const hostArgs=['--permission','--import='+guard,...read.map(p=>'--allow-fs-read='+p),'--allow-fs-write='+root];
+    const entry=join(root,'start-live.cjs');
+    const main=new URL('../desktop/main.mjs',import.meta.url).href;
+    await writeFile(entry,'process.env.NODE_OPTIONS='+JSON.stringify(hostArgs.map(a=>JSON.stringify(a.replaceAll('\\','/'))).join(' '))+';import('+JSON.stringify(main)+');');
+    desktopEnv.KBOT_TEAM_BLOCKED_DIR=join(tmpdir(),'outside-kbot-test-profile');
+    desktopEnv.USERPROFILE=root;
+    desktopEnv.CLAUDE_CONFIG_DIR=join(root,'test-cli-profile');
+    appArgs[0]=entry;
+    delete desktopEnv.NODE_OPTIONS;
+  }
 }
 if (packagedExe) {
   delete desktopEnv.KBOT_WORKBENCH_NODE;
@@ -126,29 +141,29 @@ const server = createServer(async (req, res) => {
   } else if(groupRequest==='把路径验收报告转给入口一致性群') {
     out=latest.role==='tool'?{content:'已转交入口一致性群'}:tool('group_post',{group:ids.entryGroup,text:'请查收路径验收报告',file:join(root,'entry-report.md')});
   } else if (typeof groupRequest==='string' && groupRequest.includes('介绍路径验收报告')) {
-    assert.ok(!body.tools.some(t=>['write','bash','assign_task'].includes(t.function.name)));
-    if(latest.role!=='tool') out=tool('list_team_deliverables',{query:'entry-report'});
-    else if(history.at(-2)?.tool_calls?.[0]?.function.name==='list_team_deliverables' && JSON.parse(latest.content)[0])
+    assert.ok(!body.tools.some(t=>['write','bash','manage_task'].includes(t.function.name)));
+    if(latest.role!=='tool') out=tool('inspect_work',{scope:'deliverables',query:'entry-report'});
+    else if(history.at(-2)?.tool_calls?.[0]?.function.name==='inspect_work' && JSON.parse(latest.content)[0])
       out=tool('read',{path:JSON.parse(latest.content)[0].path});
     else out={content:latest.content.includes('已核实 23')?'报告登记 37，核实 23。':'缺少报告依据'};
   } else if (groupRequest === '加入桌面验收原群' || groupRequest === '删除桌面验收重复群') {
     const joining = groupRequest === '加入桌面验收原群';
-    if (latest.role === 'user') out = tool('list_groups',{scope:'workspace',query:'重复群验收'});
-    else if (history.at(-2)?.tool_calls?.[0]?.function.name === 'list_groups') {
+    if (latest.role === 'user') out = tool('manage_group',{action:'list',scope:'workspace',query:'重复群验收'});
+    else if (JSON.parse(history.at(-2)?.tool_calls?.[0]?.function.arguments || '{}').action === 'list') {
       const target = JSON.parse(latest.content).find(g => joining ? !g.joined : g.members.length === 1);
-      out = joining ? tool('update_group',{group:target.id,addMembers:['kbot']}) : tool('delete_group',{group:target.id});
+      out = joining ? tool('manage_group',{action:'update',group:target.id,addMembers:['kbot']}) : tool('manage_group',{action:'delete',group:target.id});
     } else out = {content:'群操作回执 ' + latest.content};
   } else if (latest.content === '把独立汇总派到图文专员后台') {
-    out=tool('assign_task',{botId:ids.writer,goal:'准备后台交付样例'});
-  } else if (latest.role==='tool' && history.at(-2)?.tool_calls?.[0]?.function?.name==='assign_task') {
+    out=tool('manage_task',{action:'assign',botId:ids.writer,goal:'准备后台交付样例'});
+  } else if (latest.role==='tool' && history.at(-2)?.tool_calls?.[0]?.function?.name==='manage_task') {
     out={content:latest.content.includes('已派单')?'图文专员已接到后台派单。':'派单没有受理。'};
   } else if(latest.role==='user' && String(latest.content).includes('的后台派单：准备后台交付样例')) {
     out=tool('write',{path:join(root,'background-note.md'),content:'本次后台核对为 17 台'});
   } else if(latest.role==='tool' && String(history.at(-2)?.tool_calls?.[0]?.function.arguments).includes('background-note.md')){
     out={content:'已核对，本次为 17 台。'};
   } else if (latest.content === '图文专员最近交付了什么？') {
-    out = tool('get_bot_work',{botId:ids.writer});
-  } else if (latest.role==='tool' && history.at(-2)?.tool_calls?.[0]?.function?.name==='get_bot_work') {
+    out = tool('inspect_work',{scope:'bot',botId:ids.writer});
+  } else if (latest.role==='tool' && history.at(-2)?.tool_calls?.[0]?.function?.name==='inspect_work') {
     const work=JSON.parse(latest.content);
     out={content:'可见工作状态：'+work.recent.map(r=>r.state).join('、')+'。可见文件：'+work.recent.flatMap(r=>r.deliveries || []).join('、')};
   } else if (latest.content === '打开本地验收网页') {
@@ -188,8 +203,8 @@ const server = createServer(async (req, res) => {
       ? '引用工具返回 note-41，已读取选中的文件。' : '未取得引用材料' };
   }
   else if (latest.role === 'user' && String(latest.content).startsWith('请创建同事：')) {
-    out = tool('create_bot', { name: latest.content.split('：')[1], role: '核对图片中的数字，向接单同事反馈结果。', connection: ids.visualService, model: 'vision-review' });
-  } else if (latest.role === 'tool' && history.at(-2)?.tool_calls?.[0]?.function?.name === 'create_bot')
+    out = tool('manage_bot',{action:'create', name: latest.content.split('：')[1], role: '核对图片中的数字，向接单同事反馈结果。', connection: ids.visualService, model: 'vision-review' });
+  } else if (latest.role === 'tool' && history.at(-2)?.tool_calls?.[0]?.function?.name === 'manage_bot')
     out = { content: '已处理本次创建申请。' };
   else if (history.some((m) => JSON.stringify(m.content).includes('交换样图核验'))) {
     const image = history.flatMap((m) => Array.isArray(m.content) ? m.content : []).find((x) => x.type === 'image_url');
@@ -199,9 +214,9 @@ const server = createServer(async (req, res) => {
     textModelImageCounts.push(history.flatMap((m) => Array.isArray(m.content) ? m.content : [])
       .filter((block) => block.type === 'image_url').length);
     const lastTool = history.at(-2)?.tool_calls?.[0]?.function?.name;
-    if (latest.role !== 'tool') out = tool('list_bots', {});
-    else if (lastTool === 'list_bots') {
-      const target = JSON.parse(latest.content).find((b) => b.configured && b.capabilities.imageInput);
+    if (latest.role !== 'tool') out = tool('team_roster', {});
+    else if (lastTool === 'team_roster') {
+      const target = JSON.parse(latest.content).bots.find((b) => b.configured && b.capabilities.imageInput);
       const reference = history.findLast((m) => m.role === 'user' && String(m.content).includes(swapQuestion)).content.match(/img:[a-f0-9]{32}/)[0];
       out = tool('delegate_to_bot', { botId: target.id, goal: '交换样图核验', imageRefs: [reference] });
     } else out = { content: latest.content };
@@ -219,7 +234,7 @@ const server = createServer(async (req, res) => {
       history.at(-2)?.tool_calls?.[0]?.function?.name === 'read' &&
       String(latest.content).includes('缺负责人')
     ) {
-      out = tool('suggest', { topic: 'missing-owner', body: '记录缺负责人，需要补查负责人吗？' });
+      out = {content:JSON.stringify({report:'[静默]',suggestion:{topic:'missing-owner',body:'记录缺负责人，需要补查负责人吗？'}})};
     } else out = { content: '[静默]' };
   } else if (
     body.model === 'writer' &&
@@ -610,6 +625,18 @@ async function verifyOffline(ev) {
   await ev.capture('software-settings');
   await click('judgeTab');
   assert.ok(await ev('document.querySelector("[name=judge]").options.length===3'));
+  async function setDefaultPermission(mode) {
+    await ev(`(()=>{const select=document.querySelector('[name=defaultNewBotMode]');select.value=${JSON.stringify(mode)};select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await until(async () => (await snapshot()).settings.defaultNewBotMode === mode, '默认权限未保存');
+  }
+  await setDefaultPermission('full-access');
+  await click('returnChat');
+  await click('add');
+  assert.equal(await ev('document.querySelector("#form [name=mode]").value'),'full-access');
+  await click('closeDialog');
+  await click('services');
+  await click('judgeTab');
+  await setDefaultPermission('ask-on-write');
   await click('extensions');
   const skillFolder=join(root,'速记来源');
   await mkdir(skillFolder);
@@ -1285,7 +1312,7 @@ async function verifyOffline(ev) {
     name: '本机视觉服务', protocol: 'openai', baseUrl, model: 'vision-review', imageInput: true, apiKey: 'fixture-visual-service',
   });
   const fields = ['职责', '核对图片中的数字，向接单同事反馈结果。', '供应商', '本机视觉服务', '模型', 'vision-review', '权限', '写入时询问'];
-  for (const [requester, name, allow] of [['kbot', '视觉助理', true], [ids.publisher, '文档核对员', false]]) {
+  for (const [requester, name, allow] of [['kbot', '视觉助理', true], ['kbot', '文档核对员', false]]) {
     const proposer = (await snapshot()).bots.find((b) => b.id === requester);
     await invoke('saveBot', { ...proposer, mode: 'ask-on-write' });
     if (requester === 'kbot') await click('primaryBot');

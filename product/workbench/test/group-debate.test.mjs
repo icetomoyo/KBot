@@ -46,7 +46,7 @@ test('群辩论在原群交替发言，收到前轮反证，最后归纳共识�
   }
   assert.match(closing,/建议，待回应/);assert.match(closing,/原始条款/);
   assert.doesNotMatch(JSON.stringify(turns[0].messages),/按本议题具名发言逐项核对/);
-  assert.equal(turns.some(turn=>turn.tools.some(t=>['write_file','assign_task','group_post'].includes(t.name))),false);
+  assert.equal(turns.some(turn=>turn.tools.some(t=>['write_file','manage_task','group_post'].includes(t.name))),false);
   const logs = replyLinks.filter(l=>l.kind==='progress').map(l=>JSON.parse(l.ref));
   assert.equal(new Set(logs.map(l=>l.id)).size,4);
   assert.deepEqual(logs.map(l=>l.route.round),[1,1,2,2]);

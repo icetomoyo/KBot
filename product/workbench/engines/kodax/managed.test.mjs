@@ -30,7 +30,7 @@ test('群聊回忆调研：正文里的 DSML 不能执行或发布，正规工�
     else if(scenario==='seed') res.write(frame({content:'调研确认支持离线交付。'}));
     else if(scenario==='example') res.write(frame({content:'协议示例：\n```xml\n'+raw+'\n```'}));
     else if(scenario==='recover' && requests.length===2 || scenario==='after-tool' && requests.length===1) {
-      res.end(frame({tool_calls:[{index:0,id:'w1',type:'function',function:{name:'read_my_work',arguments:'{}'}}]})+
+      res.end(frame({tool_calls:[{index:0,id:'w1',type:'function',function:{name:'inspect_work',arguments:'{"scope":"self"}'}}]})+
         frame({},'tool_calls')+'data: [DONE]\n\n');return;
     } else if(scenario==='recover' && requests.length===3) res.write(frame({content:'调研覆盖离线交付。'}));
     else for(const content of ['<','｜｜DS','ML｜｜ ',raw.slice('<｜｜DSML｜｜ '.length)]) res.write(frame({content}));
@@ -138,15 +138,15 @@ test('rc.7 托管 Agent 并发连接、联网工具、思考及拒写', { timeou
               agentProfile: { id: name, name, instructions: '根据授权完成任务。' },
               prompt: { kodaxGuidance: 'omit' },
               toolVisibilityPolicy: ({ name }) =>
-                ['web_search', 'web_fetch', 'write', 'list_bots'].includes(name),
+                ['web_search', 'web_fetch', 'write', 'team_roster'].includes(name),
             },
             extensionRuntime: {
               listRunTools: () => [
                 {
-                  name: 'list_bots',
+                  name: 'team_roster',
                   description: 'list colleagues',
                   inputSchema: { type: 'object', properties: {} },
-                  capabilityId: 'list_bots',
+                  capabilityId: 'team_roster',
                   sideEffect: 'readonly',
                   planModeAllowed: true,
                 },
@@ -171,7 +171,7 @@ test('rc.7 托管 Agent 并发连接、联网工具、思考及拒写', { timeou
           assert.equal(thought, true);
           for (const r of seen.get(name)) {
             assert.equal(r.credential, 'Bearer fake-' + name);
-            assert.ok(r.tools.includes('list_bots'), r.tools.join(','));
+            assert.ok(r.tools.includes('team_roster'), r.tools.join(','));
             assert.ok(!r.tools.includes('spawn_agent') && !r.tools.includes('run_workflow'));
             assert.ok(r.tools.includes('web_search') && r.tools.includes('web_fetch'), r.tools.join(','));
           }

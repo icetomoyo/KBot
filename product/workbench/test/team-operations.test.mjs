@@ -1,0 +1,177 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {setTimeout as delay} from 'node:timers/promises';
+import {workbench} from '../core/workbench.mjs';
+import {fixtureTools} from './fixture-tools.mjs';
+
+async function setup(t,runTurn) {
+  const root=await mkdtemp(join(tmpdir(),'kbot-team-operations-'));
+  const app=workbench({root,engine:{listProviders:()=>[],nativeTools:fixtureTools,runTurn}});
+  t.after(()=>app.close());
+  app.saveConnection({name:'本地测试',model:'text',protocol:'openai',baseUrl:'http://localhost:19000',apiKey:'fixture-key'});
+  app.saveBot({id:'kbot',name:'KBot',mode:'full-access'});
+  return {app,root};
+}
+const call=(turn,name,args)=>turn.tools.find(t=>t.name===name).execute(args);
+async function until(check) {
+  for(let i=0;i<200;i++) {if(check()) return;await delay(10);}
+  assert.fail('超时未达到预期状态');
+}
+
+test('私聊查群、转发交付、群内点名回应，回看附件并限制非成员和递归通知',async t=>{
+  let reviewer, outsider, group, other, file, phase='write', shared='';
+  const {app,root}=await setup(t,async turn=>{
+    if(turn.bot.id===reviewer){
+      assert.equal(turn.tools.some(tool=>tool.name==='group_post'),false);
+      const copies=JSON.parse(await call(turn,'inspect_work',{scope:'deliverables'}));
+      assert.equal(copies.length,1);
+      shared=copies[0].path;
+      const read=JSON.parse(await call(turn,'read_file',{path:shared}));
+      return '已核实 '+read.text;
+    }
+    if(phase==='write') {await call(turn,'write_file',{path:file,content:'合成货号 731'});return '报告已准备好';}
+    if(phase==='notify') {
+      await assert.rejects(call(turn,'group_post',{group,text:'无效收件人',notifyMembers:[outsider]}));
+      return call(turn,'group_post',{group,text:'请核实报告中的货号',file,notifyMembers:[reviewer,reviewer]});
+    }
+    if(phase==='read') return call(turn,'manage_group',{action:'read_recent',group,limit:2});
+    return call(turn,'manage_group',{action:'read_recent',group:other});
+  });
+  reviewer=app.saveBot({name:'复核员',mode:'full-access'});outsider=app.saveBot({name:'外部同事'});
+  group=app.createGroup({title:'核验组',members:['kbot',reviewer]});
+  other=app.createGroup({title:'其他组',members:[outsider,reviewer]});
+  file=join(root,'核验报告.md');
+  await app.run({chat:'kbot',text:'准备核验报告'});
+  phase='notify';await app.run({chat:'kbot',text:'转给核验组，请复核员核实货号'});
+  await until(()=>app.snapshot(group).messages.some(m=>m.author===reviewer));
+  assert.notEqual(shared,file);
+  assert.deepEqual(app.snapshot(group).messages.map(m=>m.author),['kbot',reviewer]);
+  app.saveBot({id:'kbot',name:'KBot',mode:'ask-on-write'});
+  phase='read';
+  const rows=JSON.parse(await app.run({chat:'kbot',text:'核验组最新讨论'}));
+  assert.deepEqual(rows.map(m=>m.body),['请核实报告中的货号','已核实 合成货号 731']);
+  assert.deepEqual(rows[0].attachments,['核验报告.md']);
+  phase='outside';
+  await assert.rejects(app.run({chat:'kbot',text:'查另一个组'}),/未加入/);
+});
+
+test('职责立即试跑在负责人会话串行执行，包括本轮自己试跑；直接私聊可处理建议',async t=>{
+  let owner, ownDuty, otherDuty, phase='run-other';
+  const runs=[];
+  const {app}=await setup(t,async turn=>{
+    if(turn.messages.some(m=>typeof m.content==='string' && m.content.startsWith('执行长期职责。'))){
+      runs.push(turn.bot.id);
+      assert.ok(!turn.tools.some(t=>t.name==='manage_duty'));
+      return JSON.stringify({report:'巡查已核实',suggestion:{topic:'状态复查',body:'请检查合成异常'}});
+    }
+    if(phase==='list') return call(turn,'manage_duty',{action:'list'});
+    if(phase==='decide') return call(turn,'manage_duty',{action:'decide_suggestion',id:otherDuty,topic:'状态复查',choice:'忽略'});
+    const id=phase==='run-other'?otherDuty:ownDuty;
+    await call(turn,'manage_duty',{action:'run_now',id});
+    await call(turn,'manage_duty',{action:'run_now',id});
+    return '已排队试跑';
+  });
+  owner=app.saveBot({name:'巡查员',mode:'full-access'});
+  otherDuty=await app.createDuty({bot:owner,chat:owner,kind:'timer',seconds:3600,goal:'巡查专员资料'});
+  ownDuty=await app.createDuty({bot:'kbot',chat:'kbot',kind:'timer',seconds:3600,goal:'巡查本人资料'});
+  await app.run({chat:'kbot',text:'让巡查员先跑一次'});
+  await until(()=>app.snapshot(owner).suggestions.length);
+  phase='list';const duties=JSON.parse(await app.run({chat:'kbot',text:'核对待决定建议'}));
+  assert.equal(duties.find(d=>d.id===otherDuty).suggestions[0].topic,'状态复查');
+  phase='decide';await app.run({chat:'kbot',text:'忽略该建议'});
+  assert.equal(app.snapshot(owner).suggestions.length,0);
+  phase='run-own';await app.run({chat:'kbot',text:'现在试跑本人职责'});
+  await until(()=>app.snapshot().suggestions.length);
+  assert.deepEqual(runs,[owner,'kbot']);
+});
+
+test('任务状态和取消绑定到具体排队派单或在途回合，阻止自停',async t=>{
+  let owner, phase='assign', assigned, started=false;
+  const {app}=await setup(t,async turn=>{
+    if(turn.bot.id===owner){
+      started=true;
+      await new Promise((_,reject)=>turn.signal.addEventListener('abort',()=>reject(Error('已停止')),{once:true}));
+    }
+    if(phase==='assign'){
+      assigned=JSON.parse(await call(turn,'manage_task',{action:'assign',botId:owner,goal:'独立复核'})).id;
+      const state=JSON.parse(await call(turn,'manage_task',{action:'status'}));
+      assert.equal(state.tasks.find(t=>t.taskId===assigned).status,'排队中');
+      return call(turn,'manage_task',{action:'cancel',taskId:assigned});
+    }
+    if(phase==='run') return call(turn,'manage_task',{action:'assign',botId:owner,goal:'第二件独立任务'});
+    const state=JSON.parse(await call(turn,'manage_task',{action:'status'}));
+    assert.equal(state.tasks.find(t=>t.taskId===assigned).status,'进行中');
+    await assert.rejects(call(turn,'manage_task',{action:'cancel',chatId:'kbot'}),/不能停止/);
+    return call(turn,'manage_task',{action:'cancel',taskId:assigned});
+  });
+  owner=app.saveBot({name:'复核员',mode:'full-access'});
+  const removed=JSON.parse(await app.run({chat:'kbot',text:'先派出再撤回'}));
+  assert.equal(removed.status,'已取消');assert.equal(started,false);
+  phase='run';assigned=JSON.parse(await app.run({chat:'kbot',text:'派发第二件任务'})).id;
+  await until(()=>started);
+  phase='stop';const stopped=JSON.parse(await app.run({chat:'kbot',text:'停掉第二件任务'}));
+  assert.equal(stopped.status,'已请求停止');
+  await until(()=>!app.snapshot().busyChats.includes(owner));
+});
+
+test('等待补件的派单可以撤回，之后不会继续列为待处理',async t=>{
+  let owner, assigned, phase='assign';
+  const {app}=await setup(t,async turn=>{
+    if(turn.bot.id===owner) {
+      await call(turn,'request_assignment_input',{question:'请提供收货单'});
+      return '待核对';
+    }
+    if(phase==='assign') return call(turn,'manage_task',{action:'assign',botId:owner,goal:'检查收货单'});
+    const {tasks}=JSON.parse(await call(turn,'manage_task',{action:'status'}));
+    if(phase==='cancel'){
+      assert.equal(tasks.find(t=>t.taskId===assigned).status,'待补件');
+      return call(turn,'manage_task',{action:'cancel',taskId:assigned});
+    }
+    assert.deepEqual(tasks,[]);
+    assert.ok(!turn.tools.some(t=>t.name==='resume_assignment'));
+    return '核对完毕';
+  });
+  owner=app.saveBot({name:'收货员',mode:'full-access'});
+  assigned=JSON.parse(await app.run({chat:'kbot',text:'交给收货员'})).id;
+  await until(()=>app.snapshot().messages.some(m=>m.body.includes('请提供收货单')));
+  phase='cancel';await app.run({chat:'kbot',text:'不必补件，撤回'});
+  phase='list';await app.run({chat:'kbot',text:'核对待处理清单'});
+});
+
+test('职责忙时试跑只执行获准的版本，改完再试跑可以重新入队',async t=>{
+  let id;
+  const runs=[];
+  const {app}=await setup(t,async turn=>{
+    const last=String(turn.messages.at(-1).content);
+    if(last.startsWith('执行长期职责。')) {runs.push(last);return '本次核对完成';}
+    await call(turn,'manage_duty',{action:'run_now',id});
+    await call(turn,'manage_duty',{action:'update',id,goal:'检查新版装箱单'});
+    await call(turn,'manage_duty',{action:'run_now',id});
+    return '新版已排队';
+  });
+  id=await app.createDuty({bot:'kbot',chat:'kbot',kind:'timer',seconds:3600,goal:'检查旧版装箱单'});
+  await app.run({chat:'kbot',text:'改为新版并重新试跑'});
+  await until(()=>app.snapshot().messages.some(m=>m.body==='本次核对完成'));
+  assert.equal(runs.length,1);
+  assert.match(runs[0],/检查新版装箱单/);
+  assert.ok(app.snapshot().messages.some(m=>m.body.includes('原试跑已取消')));
+});
+
+test('私聊查看群引用只带文件名，保留消息文字',async t=>{
+  let group;
+  const {app,root}=await setup(t,async turn=>{
+    if(turn.group) return '已收到';
+    return call(turn,'manage_group',{action:'read_recent',group});
+  });
+  group=app.createGroup({title:'收件组',members:['kbot']});
+  app.submit({chat:group,actor:'kbot',parts:['请核对 ',{kind:'file',value:join(root,'仅本机','材料.md')}]});
+  await until(()=>!app.snapshot(group).busyChats.length);
+  const result=JSON.parse(await app.run({chat:'kbot',text:'看看群里的文件引用'}));
+  const user=result.find(r=>r.author==='user');
+  assert.deepEqual(user.attachments,['材料.md']);
+  assert.match(user.body,/请核对.*材料.md/);
+  assert.ok(!JSON.stringify(result).includes('仅本机'));
+});

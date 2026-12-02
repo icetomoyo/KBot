@@ -1,5 +1,16 @@
 import { randomUUID } from 'node:crypto';
 
+export const MODE_RANK = Object.freeze({ 'ask-on-write': 0, 'auto[llm]': 1, 'full-access': 2 });
+export function leastPermission(modes) {
+  if (!modes.length || modes.some(mode=>mode!=='auto[llm]' && mode!=='full-access')) return 'ask-on-write';
+  if (modes.includes('auto[llm]')) return 'auto[llm]';
+  return 'full-access';
+}
+export function isDirectUserTurn(ctx, bot) {
+  return ctx.chat === bot.id && !ctx.group && !ctx.nested && !ctx.assignment && !ctx.duty &&
+    !ctx.synthesis && ctx.userInitiated !== false;
+}
+
 function decision(raw) {
   const text = String(raw).trim().replace(/^```(?:json)?\s*|\s*```$/gi, '');
   try {
@@ -54,12 +65,7 @@ export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, p
     if (!requireConfirmation && effect === 'read') return 'read';
     const chain=[...(ctx.policyChain || []),...ctx.chain];
     const participants = chain.map((id) => bot(id).mode);
-    const mode =
-      participants.includes('ask-on-write')
-        ? 'ask-on-write'
-        : participants.includes('auto[llm]')
-          ? 'auto[llm]'
-          : bot(b.id).mode;
+    const mode = leastPermission(participants);
     if (!requireConfirmation && (effect === 'internal' || mode === 'full-access')) return true;
     if (!requireConfirmation && mode === 'auto[llm]' && ctx.review.denials < 3) {
       try {

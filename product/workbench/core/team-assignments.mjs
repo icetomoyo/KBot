@@ -219,8 +219,26 @@ export function teamAssignments({s,work,queue,bot,publicBot,parts,drain,changed,
     s.run('UPDATE bot_work SET parent=NULL WHERE parent IN (SELECT id FROM bot_work WHERE chat=?)',chat);
     s.run('DELETE FROM work_assignments WHERE origin=?',chat);
   }
+  function cancel({taskId,chatId,status}) {
+    if(status==='排队中'){
+      const row=s.one("SELECT id FROM queued_inputs WHERE chat=? AND json_extract(payload,'$.assignment.id')=?",chatId,taskId);
+      if(!row) throw Error('派单已经离开队列');
+      remove(chatId,row.id,'发起人撤回');
+      setImmediate(()=>drain(chatId));
+      return;
+    }
+    const row=s.one('SELECT waiting FROM work_assignments WHERE id=?',taskId);
+    if(status!=='待补件' || !row?.waiting) throw Error('派单状态已变化');
+    const {job}=JSON.parse(row.waiting);
+    s.atomic(()=>{
+      if(!s.run("UPDATE bot_work SET state='已取消' WHERE id=? AND state='待补件'",taskId).changes)
+        throw Error('派单状态已变化');
+      s.run('UPDATE work_assignments SET waiting=NULL WHERE id=?',taskId);
+      report(job,'已取消','发起人撤回');
+    });
+  }
   for(const job of s.all(`SELECT a.*,w.bot AS botId,w.parent FROM work_assignments a JOIN bot_work w ON w.id=a.id
     WHERE w.state='中断待核对' AND NOT EXISTS(SELECT 1 FROM reply_links l WHERE l.kind='assignment' AND l.ref=w.id)`))
     s.atomic(()=>report(job,'中断待核对','重开后请先核对原结果'));
-  return {assign,claim,validate,pause,waiting,resume,report,remove,target,beforeClear,queueSummary,summaryInput,summaryFiles};
+  return {assign,claim,validate,pause,waiting,resume,report,remove,cancel,target,beforeClear,queueSummary,summaryInput,summaryFiles};
 }

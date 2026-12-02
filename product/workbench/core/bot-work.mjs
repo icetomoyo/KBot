@@ -180,7 +180,7 @@ export function botWork(store, clock, redact, guard) {
       throw Error('该文件不属于本会话的共享交付。请在原会话选择交付并转发。');
   }
   // A forwarded attachment keeps the version the user shared.
-  async function postFile(ctx,author,group,body,input,recheck) {
+  async function postFile(ctx,author,group,body,input,recheck,onPosted) {
     ctx=audience(ctx);
     const source=guard(input), record=output(source,ctx);
     if (!record || !available(source)) throw Error('只能转发当前会话已登记且可读的交付文件。');
@@ -196,6 +196,7 @@ export function botWork(store, clock, redact, guard) {
         store.run("INSERT INTO reply_links VALUES(?,'shared_author',?)",seq,record.bot);
         store.run("INSERT INTO reply_links VALUES(?,'files',?)",seq,path);
         store.run('INSERT INTO files VALUES(?,?)',group,path);
+        onPosted?.(seq);
       });
     } catch (error) {
       await unlink(path).catch(()=>{});

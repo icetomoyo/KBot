@@ -1,6 +1,8 @@
+import {selectTeamTools,teamToolName} from './team-tools.mjs';
+import {isDirectUserTurn,leastPermission} from './tool-policy.mjs';
 import {closeDebate,closingFormat} from './close-debate.mjs';
 import {groupTools} from './group-tools.mjs';
-import {teamWorkTools} from './team-work-tools.mjs';
+import {dutyListProgress,teamWorkTools} from './team-work-tools.mjs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
@@ -17,7 +19,7 @@ function webTarget(name, args) {
   return '';
 }
 
-function toolTarget(name, args, bot) {
+function toolTarget(name, args, bot, plan, native) {
   if (name === 'web_search' || name === 'web_fetch') return webTarget(name,args);
   if (name === 'run_command') {
     // Identify the program; arguments may contain credentials, paths or document text.
@@ -28,11 +30,34 @@ function toolTarget(name, args, bot) {
     return /^(git|npm)(\.exe|\.cmd)?$/i.test(program) && /^(status|diff|log|show|test|run|install)$/.test(match[4])
       ? program+' '+match[4] : program;
   }
-  if (['read_file','write_file','edit_file','multi_edit','insert_after_anchor','undo','list_files','search_files'].includes(name))
-    return String(args.path || '').split(/[\\/]/).filter(Boolean).at(-1) || (['list_files','search_files'].includes(name) ? '工作目录' : '');
-  if (['delegate_to_bot','assign_task','get_bot_work','schedule_task','list_team_deliverables'].includes(name) && args.botId) return bot(args.botId)?.name;
+  if (['read_file','write_file','edit_file','multi_edit','insert_after_anchor','undo','list_files','search_files'].includes(name)) {
+    const search = name==='list_files' || name==='search_files';
+    const file = String(args.path || '').split(/[\\/]/).filter(Boolean).at(-1) || (search ? '工作目录' : '');
+    const page = Number.isInteger(args.offset) && (native && name==='read_file' ? '起始行 ' : '偏移 ')+args.offset;
+    const character = Number.isInteger(args.line_offset) && '行内字符偏移 '+args.line_offset;
+    const lines = native && name==='read_file' && Number.isInteger(args.limit) && '最多 '+args.limit+' 行';
+    return [file,search && (args.pattern || args.query),name==='search_files' && args.glob,page,character,lines].filter(Boolean).join(' · ');
+  }
+  if (name==='update_group') {
+    const before=plan.expected, parts=[before.title===plan.title ? plan.title : before.title+' → '+plan.title];
+    for (const [label,ids] of [['加入',plan.members.filter(id=>!before.members.includes(id))],
+      ['移出',before.members.filter(id=>!plan.members.includes(id))]]) {
+      if (ids.length) parts.push(label+' '+ids.map(id=>bot(id)?.name || id).join('、'));
+    }
+    return parts.join(' · ');
+  }
+  if (name==='create_group' || name==='group_post') return plan.label;
+  if (name==='delete_group') return plan.expected.title;
+  if (name==='list_groups') return [args.scope==='workspace'?'工作台全部群':'本人已加入的群',args.query].filter(Boolean).join(' · ');
+  if (name==='save_memory' || name==='delete_memory') return args.topic;
+  if (name==='list_team_deliverables' || name==='read_my_work')
+    return [args.botId && bot(args.botId)?.name,args.query].filter(Boolean).join(' · ');
+  if (name.startsWith('todo_')) return [args.subject,args.id,args.status].filter(Boolean).join(' · ');
+  if (['delegate_to_bot','assign_task','get_bot_work','schedule_task'].includes(name) && args.botId) return bot(args.botId)?.name;
   if (name === 'call_mcp' || name === 'list_mcp_tools') return [args.server,args.tool].filter(Boolean).join(' / ');
-  if (['read_skill','create_bot','rename_bot'].includes(name)) return args.name;
+  if (name==='manage_bot' || ['cancel_task','run_duty_now','decide_duty_suggestion'].includes(name)) return plan?.label;
+  if (name==='read_group_recent') return args.group;
+  if (name==='read_skill') return args.name;
   return '';
 }
 
@@ -60,7 +85,7 @@ function withTurnContext(messages, time, memory, notes, recent, deliveries, scop
 }
 
 export function turnRunner({ root, s, auth, active, live, parts, integrations, extras, privatePaths,
-  engineFor, memories, work, pending, assignments, management, modelSettings: { connection, publicBot, availableModels }, bot, chat, botCreation, saveBot,
+  engineFor, memories, work, pending, assignments, management, botAdmin, teamOperations, modelSettings: { connection, publicBot }, bot, chat,
   permit, activity, event, changed, clock, dutyActions, toolsVersion }) {
   const mk = (name, effect, description, fields, execute, required) => ({
     name,
@@ -73,6 +98,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
     if (bot(b.id)?.engine !== b.engine) throw Error('同事的执行引擎已更改，请重新发起本轮工作');
     const engine = engineFor(b);
     const protectedOutput = auth.scope();
+    let lastDutyList;
     active.get(ctx.chat)?.participants.add(b.id);
     const workspace = join(root, 'bots', b.id, 'workspace');
     mkdirSync(workspace, { recursive: true });
@@ -98,37 +124,16 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
       assertPath,sharedPath:path=>work.sharedPath(path,ctx) || assignedRead(path),
       workspace, skills: settings.skills, privatePaths, signal:ctx.signal, redact:protectedOutput.redact,
     };
-    const built = [...(engine.nativeTools?.(toolContext) || []),
-      ...skillTools(toolContext)];
+    const engineTools = [...(engine.nativeTools?.(toolContext) || []), ...skillTools(toolContext)];
+    if (extras) engineTools.push(...await extras.tools({
+      bot:b,settings,cacheDir:join(root,'mcp-cache'),workspace,signal:ctx.signal,redact:protectedOutput.redact,
+    }));
+    const built = [...engineTools];
     const waiting=assignments.waiting(ctx,b.id);
     built.push(
-      ...teamWorkTools({mk,s,work,pending,publicBot,ctx,b,bot,assignments,waiting,dutyActions}),
-      mk('list_model_connections', 'internal', '查询工作台已配置凭据的连接、可选模型及能力，供创建同事时选用', {}, async () => JSON.stringify(availableModels())),
-      mk(
-        'create_bot',
-        'write',
-        '按用户需要创建一位有职责的同事',
-        { name: '姓名', role: '职责', connection: '可用连接 ID', model: '该连接下的模型 ID' },
-        async (args, proposal) => {
-          // A default model or its endpoint can change while a user is reading the card.
-          if (JSON.stringify(botCreation(args)) !== JSON.stringify(proposal))
-            throw Object.assign(Error('创建同事的模型配置已变更'), { code: 'E_BOT_CONNECTION' });
-          return saveBot(proposal.profile);
-        },
-        ['name', 'role']
-      ),
-      mk(
-        'rename_bot',
-        'write',
-        '按用户的要求修改具名同事的名字，保留原有职责和会话',
-        { botId: '同事 ID', name: '新名字' },
-        async (a) => {
-          const old = bot(a.botId);
-          if (!old) throw Error('找不到同事');
-          return saveBot({ ...old, name: a.name });
-        }
-      ),
-      ...groupTools({mk,s,b,ctx,management,bot,work,changed}),
+      ...teamWorkTools({mk,s,work,pending,publicBot,ctx,b,bot,assignments,waiting,dutyActions,active,teamOperations}),
+      ...botAdmin.tools(mk,b,ctx),
+      ...groupTools({mk,s,b,ctx,management,bot,work,changed,teamOperations}),
       mk(
         'delegate_to_bot',
         'internal',
@@ -191,37 +196,6 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
       mk('delete_memory', 'write', '忘记指定主题', {topic:'主题'}, a => memories.deleteMemory({bot:b.id,topic:a.topic})),
 
     );
-    if (ctx.duty)
-      built.push(
-        mk(
-          'suggest',
-          'internal',
-          '职责外的问题带依据请用户决定。同一问题使用稳定的 topic，已处理的问题保持安静。',
-          { topic: '稳定事项标识', body: '依据、建议和需要的决定' },
-          async (a) => {
-            const r = s.run(
-              "INSERT OR IGNORE INTO suggestions VALUES(?,?,?,?,?,'待决定')",
-              ctx.duty,
-              a.topic,
-              ctx.chat,
-              ctx.chain[0],
-              a.body
-            );
-            changed();
-            return r.changes ? '建议已登记' : '此事项已经登记或处理，不再提醒';
-          }
-        )
-      );
-    if (extras)
-      built.push(
-        ...(await extras.tools({
-          bot: b,
-          settings,
-          cacheDir: join(root, 'mcp-cache'),
-          workspace,
-          signal: ctx.signal,
-        }))
-      );
     const owner = ctx.assignment?.id || ctx.chain.at(-2) || b.id;
     const notes = s.all(
       'SELECT note FROM (SELECT seq,note FROM tool_notes WHERE chat=? AND bot=? AND owner=? ORDER BY seq DESC LIMIT 12) ORDER BY seq',
@@ -249,8 +223,8 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
     }
     const summaryFiles=ctx.synthesis && assignments.summaryFiles(ctx.synthesis,ctx.chat,b.id);
     const offered = summaryFiles ? built.filter(t=>summaryFiles.length && (t.kind || t.name)==='read_file') : ctx.noTools ? [] : ctx.discussion ? built.filter(t =>
-      ['list_bots','get_bot_work','list_team_deliverables','read_my_work','read_file','resume_assignment'].includes(t.kind || t.name)) : built;
-    const tools = offered.map((entry) => {
+      ['team_roster','get_bot_work','list_team_deliverables','read_my_work','read_file','resume_assignment'].includes(t.kind || t.name)) : built;
+    const admittedTools = offered.map((entry) => {
       async function admit(args, targetHint, engineTextPage = false) {
         // rc.7 advertises native batch edit and todo lookup through their canonical schemas.
         const kind = entry.native && entry.name === 'edit' && Array.isArray(args.edits) ? 'multi_edit'
@@ -271,7 +245,9 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
             ? [args.server, args.tool, JSON.stringify(args.args ?? {})].filter(Boolean).join(' ')
             : '');
         const titles = {
-          create_bot: '创建同事', create_group:'建群', list_groups:'查找群聊', update_group:'修改群聊', delete_group:'删除群聊', group_post:'发布群消息',
+          team_roster:'查看同事名册',manage_bot:'管理同事', read_group_recent:'查阅群讨论', task_status:'查看任务',
+          cancel_task:'停止任务',run_duty_now:'立即运行职责',decide_duty_suggestion:'处理职责建议',
+          create_group:'建群', list_groups:'查找群聊', update_group:'修改群聊', delete_group:'删除群聊', group_post:'发布群消息',
           read_file: '读取文件',
           edit_file: '局部编辑文件', multi_edit: '批量编辑文件', insert_after_anchor: '按锚点插入',
           undo: '撤销本轮文件修改', todo_create: '新增待办', todo_update: '更新待办',
@@ -283,7 +259,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
           delegate_to_bot: '请教同事',
           read_skill: '读取技能',
           list_mcp_tools: '查询 MCP 工具',
-          list_bots: '查看同事名册',
+          list_memories:'查看记忆',save_memory:'保存记忆',delete_memory:'删除记忆',
           get_bot_work: '查看同事工作记录',
           read_my_work:'回顾本人工作',assign_task:'派发后台工作',list_team_deliverables:'查找团队交付',
           request_assignment_input:'请用户补件',resume_assignment:'原派单补件续办',
@@ -321,11 +297,16 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
           preview: safePreview.slice(0, 1200),
           truncated: safePreview.length > 1200,
         };
-        const proposal = t.name === 'create_bot' ? botCreation(args) : null;
-        const step = { actorId: b.id, actor: protectedOutput.redact(b.name), tool:t.name,
-          label:protectedOutput.redact(titles[t.name] || t.name), status:'准备' };
+        const proposal = groupPlan?.creation;
+        const step = { actorId: b.id, actor: protectedOutput.redact(b.name), tool:teamToolName(t.name),
+          label:protectedOutput.redact(groupPlan?.progressLabel || titles[t.name] || t.name), status:'准备' };
         if (!(ctx.nested && ctx.group)) {
-          const subject = protectedOutput.redact(toolTarget(t.name,args,bot)).replace(/\s+/g,' ').trim().slice(0,240);
+          let subject = protectedOutput.redact(toolTarget(t.name,args,bot,groupPlan,entry.native) || '').replace(/\s+/g,' ').trim().slice(0,240);
+          if(t.name==='manage_duty'){
+            step.label=groupPlan.progressLabel;
+            const title=protectedOutput.redact(groupPlan.goal).replace(/\s+/g,' ').trim();
+            subject=protectedOutput.redact(groupPlan.owner)+' · '+(title.length>45?title.slice(0,44)+'…':title)+' · #'+args.id.slice(0,8);
+          }
           if (subject) step.target = subject;
           if (subject && t.name === 'delegate_to_bot') step.peerId = args.botId;
         }
@@ -367,15 +348,29 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
         }
         step.status = '执行中';
         activity(ctx, b, [step.label,step.target].filter(Boolean).join(' · '));
-        function failed(error) {
+        function failed(error, outcome) {
           step.status = '失败';
+          if (outcome) step.change = protectedOutput.redact(outcome);
           activity(ctx, b, '正在等待模型响应', 'connecting');
-          const detail = auth.redact(error.code ?? error.name ?? '失败');
+          const detail = step.change || auth.redact(error.code ?? error.name ?? '失败');
           remember('失败 ' + label + ' · ' + detail);
           // Only the adapter exposes bounded diagnostics to a model.
         }
-        function completed(result, restoredPath, source) {
+        function completed(result, restoredPath, source, outcome) {
           step.status = '已完成';
+          if (outcome) step.change = protectedOutput.redact(outcome);
+          if (!(ctx.nested && ctx.group)) {
+            if (t.name==='list_groups') step.change=result.length+' 个群';
+            if (t.name==='list_memories') step.change=JSON.parse(result).length+' 条记忆';
+          }
+          if(t.name==='list_duties' && steps && !(ctx.nested && ctx.group)){
+            const {snapshot,target,change}=dutyListProgress(result,lastDutyList?.snapshot);
+            step.target=target;
+            if(change) step.change=change;
+            if(change==='' && steps[steps.indexOf(step)-1]===lastDutyList.step)
+              step.sameResult=true;
+            lastDutyList={step,snapshot};
+          }
           if (source && step.target && t.name === 'web_fetch') {
             const url = URL.parse(source);
             if (url && ['http:','https:'].includes(url.protocol) && !url.username && !url.password &&
@@ -398,7 +393,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
                 ? (entry.native ? '，读取摘录：' : '，从字符 ' + (args.offset ?? 0) + ' 起读取，摘录：') +
                   (entry.native ? String(result) : JSON.parse(result).text).slice(0, 400)
                 : '';
-          remember((groupPlan?.noChange ? '已核对，群状态已满足 ' : '已执行 ') + label + summary);
+          remember((groupPlan?.noChange ? '已核对，状态已满足 ' : '已执行 ') + teamToolName(t.name) + ' · ' + label + summary);
           ctx.signal.throwIfAborted();
           return protectedOutput.redact(typeof result === 'string' ? result : JSON.stringify(result));
         }
@@ -414,15 +409,17 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
         return admitted ? admitted.perform() : '用户或授权策略拒绝了此动作，未执行。';
       } };
     });
+    const tools = selectTeamTools({b,ctx,tools:admittedTools,engineNames:new Set(engineTools.map(t=>t.name)),direct:isDirectUserTurn(ctx,b)});
     const prompt = [
       b.role,
       '核算交付应按原始条款的单位、数量和适用范围计算；额外安全余量等假设另列为建议。汇总时核对不等式边界和各项实际出处。',
-      '加入、邀请、退出或改名都用 update_group 修改原 ID。私聊中找不到原群时用 list_groups(scope=workspace) 查目录，不能把看不到当成群已删除。遇到同名群按成员与消息数核对，无法判断保留哪个就问用户。私聊文件属于当前会话。用户明确要求转给某群时，用 group_post 的 file 参数将指定交付的当前版本发到该群。',
-      '汇报同事近况用 get_bot_work，查交付用 list_team_deliverables。优先根据 topic、summary 和 outline 简报；目录只说明覆盖范围，不据此推断结论。用户未要求细读时不通读全文；追问细节时用 delegate_to_bot 请本人核实或检索相关章节。空记录仅代表当前可见范围。独立后台工作用 assign_task，新增长期职责用 schedule_task；调整、暂停、恢复或删除时先 list_duties 定位原 ID，再用 manage_duty，多项均可能时先询问用户。',
-      '介绍本人既有工作时优先查已共享交付，按需读对应原文。只有当前提供的工具可用，要求只交流时根据已有材料作答。用户要你收齐后台结果再汇总时，派单设置 summarize=true。后台派单缺资料请调用 request_assignment_input 等待补件，用户在原对话补充后用 resume_assignment 继续原单。',
+      '只用本轮可见的工具和动作。manage_group 修改原群 ID，遇到同名群先查成员。私聊交付仅在用户明确指定时用 group_post 共享。群内发言自动回群。',
+      'inspect_work 用 topic、summary 和 outline 概述近期工作。空记录只代表可见范围。有细节再查原文或请同事核实。',
+      '同步咨询用 delegate_to_bot；后台派单用 manage_task，需收齐再汇总时设 summarize=true。专员缺资料用 request_assignment_input，接单人收到补件用 resume_assignment。',
+      'manage_duty 在原职责 ID 上调整或试跑。指派职责或需写文件、执行命令的后台任务前，查 team_roster；负责人为 ask-on-write 时提醒用户哪些动作可能等待批准，按用户已表达的偏好改权限。',
       '联网调研时，在关键结论旁用 Markdown 链接标出实际依据的具体网页，优先一手来源。区分已读取的原文与仅见的检索摘要；未能核实的结论标为待核实，不要猜测或补造链接。',
       '当前模型：' + (connection(b)?.model || b.model || engine.name) + '；图片输入：' + (publicBot(b).capabilities.imageInput ? '支持' : '仅接收附件引用，图片理解需有视觉能力的同事协助') + '。',
-      '你可以自己工作，也可以按需要用 list_bots 查询同事当前职责、模型、可用状态和能力，再决定是否委托。只有收到原图才可自行判断图中内容；只有引用时可通过 delegate_to_bot 的 imageRefs 交给合适的同事。按用户指定的分享范围办。没有合适同事时，可用 list_model_connections 查模型，再提议或创建合适的同事；无可用模型时请用户配置。',
+      '你可以自己工作，也可以按需要用 team_roster 查询同事当前职责、模型、可用状态和能力，再决定是否委托。只有收到原图才可自行判断图中内容；只有引用时可通过 delegate_to_bot 的 imageRefs 交给合适的同事。按用户指定的分享范围办。没有合适同事时，可用 team_roster(includeConnections=true) 查模型，再提议或创建合适的同事；无可用模型时请用户配置。',
       '你是 ' +
         b.name +
         '，工作目录 ' +
@@ -454,7 +451,8 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
       workspace, engineHome: join(root, 'engine-state', b.id),
       assertPath,
       redact: protectedOutput.redact,
-      bot: { ...b, role: prompt },
+      redactStream: protectedOutput.stream,
+      bot: { ...b, mode:leastPermission([...(ctx.policyChain || []),...ctx.chain].map(id=>bot(id).mode)),role:prompt },
       sessionKey: { chatId: ctx.chat, botId: b.id },
       delegated: !!ctx.nested || !!ctx.assignment || !!ctx.synthesis, group: !ctx.nested && chat(ctx.chat)?.kind === 'group',
       connection: connection(b),
@@ -486,6 +484,18 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
     ctx.signal.throwIfAborted();
     if (!answer?.trim()) throw Error('模型没有返回正文');
     if(ctx.debate?.closing) return protectedOutput.redact(closeDebate(answer,ctx.debate.statements,ctx.debate.members));
+    if (ctx.duty && !ctx.nested) {
+      let response;
+      try { response=JSON.parse(answer.trim().replace(/^```(?:json)?\s*|\s*```$/gi,'')); } catch {}
+      const item=response?.suggestion;
+      if (typeof response?.report==='string' && typeof item?.topic==='string' && item.topic.trim() && item.topic.length<=200 &&
+          typeof item.body==='string' && item.body.trim() && item.body.length<=4000) {
+        s.run("INSERT OR IGNORE INTO suggestions VALUES(?,?,?,?,?,'待决定')",ctx.duty,protectedOutput.redact(item.topic.trim()),
+          ctx.chat,b.id,protectedOutput.redact(item.body));
+        changed();
+        return protectedOutput.redact(response.report.trim() || '[静默]');
+      }
+    }
     return protectedOutput.redact(answer);
   };
 }

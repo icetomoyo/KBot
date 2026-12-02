@@ -79,8 +79,8 @@ test('后台两份回报由原接单人只汇总一次，包含缺项，无额�
       assert.match(prompt,/保留未核实项/);assert.match(prompt,/甲项已核实 17 台/);assert.match(prompt,/审阅员.*未完成/);
       summaries++;return '汇总：甲项 17 台，乙项待核。';
     }
-    const assign=turn.tools.find(t=>t.name==='assign_task');
-    for(const id of [author,reviewer]) await assign.execute({botId:id,goal:'分别核对',summarize:true});
+    const assign=turn.tools.find(t=>t.name==='manage_task');
+    for(const id of [author,reviewer]) await assign.execute({action:'assign',botId:id,goal:'分别核对',summarize:true});
     return '已分工';
   });
   await app.run({chat:'kbot',text:'两人分别核对，回来由你汇总\n保留未核实项'});

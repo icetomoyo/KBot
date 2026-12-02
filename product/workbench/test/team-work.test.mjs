@@ -37,9 +37,9 @@ test('自动选人群聊能介绍历史交付，连续失败后仍有原报告�
     if(turn.lightweight) {routes++; return JSON.stringify({members:[pm],discussion:true});}
     assert.equal(turn.bot.id,pm);
     if (!turn.group) return call(turn,'group_post',{group,text:'经用户要求分享此版本',file:path});
-    assert.deepEqual(turn.tools.map(t=>t.name).sort(),['get_bot_work','list_bots','list_team_deliverables','read_file','read_my_work']);
+    assert.deepEqual(turn.tools.map(t=>t.name).sort(),['inspect_work','read_file','team_roster']);
     assert.ok(turn.messages.at(-1).content.includes('调研样例.md'));
-    const files=JSON.parse(await call(turn,'list_team_deliverables',{botId:pm}));
+    const files=JSON.parse(await call(turn,'inspect_work',{scope:'deliverables',botId:pm}));
     assert.deepEqual(files.map(f=>f.path),[shared]);
     await assert.rejects(call(turn,'read_file',{path}),/共享交付/);
     await assert.rejects(call(turn,'read_file',{path:join(root,'未共享.txt')}),/共享交付/);
@@ -71,10 +71,10 @@ test('按需查询新旧交付的有界大纲，名册不读文件，跨会话�
       await call(turn,'write_file',{path:report,content:'# 年度估算\n```md\n## 示例伪标题\n```\n## 已核实范围\n待复核事项'});
       return '核心答复：两项已核实\n私聊答复正文';
     }
-    if(stage==='roster') return call(turn,'list_bots');
+    if(stage==='roster') return call(turn,'team_roster');
     return JSON.stringify({
-      work:JSON.parse(await call(turn,'get_bot_work',{botId:pm})).recent,
-      files:JSON.parse(await call(turn,'list_team_deliverables',{botId:pm})),
+      work:JSON.parse(await call(turn,'inspect_work',{scope:'bot',botId:pm})).recent,
+      files:JSON.parse(await call(turn,'inspect_work',{scope:'deliverables',botId:pm})),
     });
   });
   pm=app.saveBot({name:'产品经理',mode:'full-access'});
@@ -107,7 +107,7 @@ test('按需查询新旧交付的有界大纲，名册不读文件，跨会话�
   stage='roster';
   const roster=JSON.parse(await app.run({chat:'kbot',text:'查看名册'}));
   assert.equal(reads.length,0);
-  assert.doesNotMatch(JSON.stringify(roster.find(b=>b.id===pm)),/outline|早期估算|私聊任务目标/);
+  assert.doesNotMatch(JSON.stringify(roster.bots.find(b=>b.id===pm)),/outline|早期估算|私聊任务目标/);
   stage='inspect';
   const external=JSON.parse(await app.run({chat:'kbot',text:'最近做了什么'}));
   assert.deepEqual(external.files,[]);assert.doesNotMatch(JSON.stringify(external),/年度估算|report\.md|私聊任务目标/);
@@ -138,9 +138,9 @@ test('按需查询新旧交付的有界大纲，名册不读文件，跨会话�
 test('在群内查名册、工作和交付时隐藏私下委托的标题、答复、文件名与大纲',async t=>{
   let pm,group;
   const {root,app}=await fixture(t,async turn=>{
-    const roster=JSON.parse(await call(turn,'list_bots')).find(b=>b.id===pm);
-    const work=JSON.parse(await call(turn,'get_bot_work',{botId:pm}));
-    const files=JSON.parse(await call(turn,'list_team_deliverables',{botId:pm}));
+    const roster=JSON.parse(await call(turn,'team_roster')).bots.find(b=>b.id===pm);
+    const work=JSON.parse(await call(turn,'inspect_work',{scope:'bot',botId:pm}));
+    const files=JSON.parse(await call(turn,'inspect_work',{scope:'deliverables',botId:pm}));
     return JSON.stringify({roster,work,files});
   });
   pm=app.saveBot({name:'审阅员',mode:'full-access'});
@@ -165,9 +165,17 @@ test('私聊草稿只留在原会话，点名转发只共享给指定群且保�
   const other=app.createGroup({title:'无关群',members:['kbot']});
   action=t=>call(t,'write_file',{path:file,content:'# 内部材料 · 第一版'});
   await app.run({chat:pm,text:'先起草，只给我看'});
-  async function verifyHidden(t) {
-    for (const [name,args] of [['list_bots',{}],['get_bot_work',{botId:pm}],['list_team_deliverables',{botId:pm}],['read_my_work',{chatId:pm}]]){
-      assert.doesNotMatch(await call(t,name,args),/未发表|内部材料/);
+  async function verifyHidden(t, background = false) {
+    const inspect = t.tools.find(tool=>tool.name==='inspect_work');
+    if(background){
+      assert.deepEqual(inspect.inputSchema.properties.scope.enum,['self']);
+      assert.ok(!t.tools.some(tool=>tool.name==='team_roster'));
+      assert.doesNotMatch(await call(t,'inspect_work',{scope:'self',chatId:pm}),/未发表|内部材料/);
+      await assert.rejects(async()=>call(t,'inspect_work',{scope:'bot',botId:pm}),{code:'E_TEAM_ACTION'});
+    }else{
+      for (const [name,args] of [['team_roster',{}],['inspect_work',{scope:'bot',botId:pm}],['inspect_work',{scope:'deliverables',botId:pm}],['inspect_work',{scope:'self',chatId:pm}]]){
+        assert.doesNotMatch(await call(t,name,args),/未发表|内部材料/);
+      }
     }
     await assert.rejects(call(t,'read_file',{path:file}),/共享交付/);
     assert.doesNotMatch(JSON.stringify(t.messages.at(-1)),/未发表|内部材料/);
@@ -176,7 +184,7 @@ test('私聊草稿只留在原会话，点名转发只共享给指定群且保�
   action=verifyHidden;
   await app.run({chat:'kbot',text:'同事最近有材料吗？'});
   await app.run({chat:group,actor:pm,text:'有资料吗'});
-  action=t=>t.bot.id===pm ? verifyHidden(t) : call(t,'delegate_to_bot',{botId:pm,goal:'有资料吗？'});
+  action=t=>t.bot.id===pm ? verifyHidden(t,true) : call(t,'delegate_to_bot',{botId:pm,goal:'有资料吗？'});
   await app.run({chat:'kbot',text:'询问本人'});
   action=t=>call(t,'group_post',{group,text:'请查收此版本',file});
   await app.run({chat:pm,text:'把草稿发给目标群'});
@@ -185,7 +193,7 @@ test('私聊草稿只留在原会话，点名转发只共享给指定群且保�
   action=t=>call(t,'write_file',{path:file,content:'# 私下第二版'});
   await app.run({chat:pm,text:'只改私稿'});
   action=async t=>{
-    const files=JSON.parse(await call(t,'list_team_deliverables',{botId:pm}));
+    const files=JSON.parse(await call(t,'inspect_work',{scope:'deliverables',botId:pm}));
     assert.deepEqual(files.map(f=>f.path),[shared]);assert.equal(files[0].outline,'内部材料 · 第一版');
     await assert.rejects(call(t,'read_file',{path:file}),/共享交付/);
     return JSON.parse(await call(t,'read_file',{path:shared})).text;
@@ -196,7 +204,7 @@ test('私聊草稿只留在原会话，点名转发只共享给指定群且保�
   action=async t=>{
     const {text}=JSON.parse(await call(t,'read_file',{path:file}));
     await assert.rejects(call(t,'write_file',{path:file,content:'覆盖私稿'}),/共享交付/);
-    assert.deepEqual(JSON.parse(await call(t,'list_team_deliverables',{botId:pm})),[]);
+    assert.deepEqual(JSON.parse(await call(t,'inspect_work',{scope:'deliverables',botId:pm})),[]);
     return '本轮只读核对：'+text;
   };
   app.submit({chat:other,actor:'kbot',parts:['我选中原稿供本轮核对',{kind:'file',value:file}]});
@@ -206,19 +214,16 @@ test('私聊草稿只留在原会话，点名转发只共享给指定群且保�
   app.saveBot({id:'kbot',name:'KBot',mode:'full-access'});
   await app.createDuty({bot:pm,chat:pm,goal:'核对未发表草稿',kind:'timer',seconds:3600});
   action=async t=>{
-    if(t.bot.id==='kbot') return call(t,'assign_task',{botId:pm,goal:'介绍本群的资料'});
-    const data=[t.messages];
-    for(const [name,args] of [['read_my_work',{}],['get_bot_work',{botId:pm}],['list_team_deliverables',{}],['list_bots',{}],['list_duties',{}]])
-      data.push(await call(t,name,args));
-    assert.doesNotMatch(JSON.stringify(data),/未发表|内部材料|私下第二版/);
-    await assert.rejects(call(t,'read_file',{path:file}),/共享交付/);
+    if(t.bot.id==='kbot') return call(t,'manage_task',{action:'assign',botId:pm,goal:'介绍本群的资料'});
+    await verifyHidden(t,true);
+    assert.ok(!t.tools.some(tool=>tool.name==='manage_duty'));
     return '本次委托没有附上私稿。';
   };
   await app.run({chat:other,actor:'kbot',text:'委托专员介绍本群资料'});
   await until(()=>app.snapshot(other).messages.at(-1)?.body.includes('本次委托没有附上私稿'));
   await app.archiveBot(pm);
   action=async t=>{
-    assert.deepEqual(JSON.parse(await call(t,'list_team_deliverables',{botId:pm})).map(x=>x.path),[shared]);
+    assert.deepEqual(JSON.parse(await call(t,'inspect_work',{scope:'deliverables',botId:pm})).map(x=>x.path),[shared]);
     return JSON.parse(await call(t,'read_file',{path:shared})).text;
   };
   assert.match(await app.run({chat:group,actor:'kbot',text:'查看已归档作者转来的版本'}),/第一版/);
@@ -230,7 +235,7 @@ test('后台派单排在目标同事的当前工作之后，原私聊继续接�
   const {root,app}=await fixture(t,async turn=>{
     const text=turn.messages.at(-1).content.split('\n\n[工作台本轮上下文')[0];
     if(turn.bot.id===architect){
-      const files=JSON.parse(await call(turn,'list_team_deliverables',{botId:pm,query:'handoff.md'}));
+      const files=JSON.parse(await call(turn,'inspect_work',{scope:'deliverables',botId:pm,query:'handoff.md'}));
       assert.deepEqual(files,[]);return '未收到转发';
     }
     if(turn.bot.id===pm){
@@ -238,8 +243,8 @@ test('后台派单排在目标同事的当前工作之后，原私聊继续接�
       await call(turn,'write_file',{path,content:'独立复核为 17 台'});
       return '核实为 17 台';
     }
-    if(text.includes('派个后台任务')) return call(turn,'assign_task',{botId:pm,goal:'核对交付数量'});
-    if(text.includes('查看派单交付')) return call(turn,'list_team_deliverables',{botId:pm});
+    if(text.includes('派个后台任务')) return call(turn,'manage_task',{action:'assign',botId:pm,goal:'核对交付数量'});
+    if(text.includes('查看派单交付')) return call(turn,'inspect_work',{scope:'deliverables',botId:pm});
     return '我还能接单';
   });
   pm=app.saveBot({name:'产品经理',mode:'full-access'});
@@ -265,7 +270,7 @@ test('跨同事定时职责在来源对话确认负责人和触发条件，到�
   let helper,ran=false,now=Date.now();
   const {app}=await fixture(t,async turn=>{
     if(turn.bot.id===helper){ran=true;return '[静默]';}
-    return call(turn,'schedule_task',{botId:helper,goal:'巡查指标',kind:'timer',seconds:60});
+    return call(turn,'manage_duty',{action:'create',botId:helper,goal:'巡查指标',kind:'timer',seconds:60});
   },()=>now);
   helper=app.saveBot({name:'巡查员',mode:'ask-on-write'});
   const run=app.run({chat:'kbot',text:'交给巡查员，每分钟看一次指标'});
@@ -282,7 +287,7 @@ test('跨同事定时职责在来源对话确认负责人和触发条件，到�
   assert.equal(ran,true);
 });
 
-test('静默职责的汇总排队后清空专员私聊，实际消费时只取仍保留的回执',async t=>{
+test('派单的汇总排队后清空专员私聊，实际消费时只取仍保留的回执',async t=>{
   let worker;
   const releaseWorker=Promise.withResolvers(), releaseOwner=Promise.withResolvers();
   const summaries=[];
@@ -295,13 +300,12 @@ test('静默职责的汇总排队后清空专员私聊，实际消费时只取�
     }
     if(input.includes('同事回报：')) {summaries.push(input);return '已汇总回执。';}
     if(input.startsWith('继续聊天')) {await releaseOwner.promise;return '已答复。';}
-    await call(turn,'assign_task',{botId:worker,goal:'核对批次',summarize:true});
+    await call(turn,'manage_task',{action:'assign',botId:worker,goal:'核对批次',summarize:true});
     return '[静默]';
   });
   app.saveBot({id:'kbot',name:'KBot',mode:'full-access'});
   worker=app.saveBot({name:'复核员',mode:'full-access'});
-  const duty=await app.createDuty({bot:'kbot',chat:'kbot',goal:'请专员核对批次并汇总',kind:'timer',seconds:60});
-  await app.runDuty(duty);
+  await app.run({chat:'kbot',text:'请专员核对批次并汇总'});
   const conversation=app.run({chat:'kbot',text:'继续聊天'});
   try {
     releaseWorker.resolve();
@@ -318,16 +322,19 @@ test('静默职责的汇总排队后清空专员私聊，实际消费时只取�
   assert.ok(!summaries[0].includes(tail));
 });
 
-test('同步被咨询的专员为自己建立职责，到期能在自己的私聊执行',async t=>{
+test('同步被咨询的专员无权新建职责，用户在本人私聊交办后到期执行',async t=>{
   let worker,now=Date.now(),ran=0;
   const {app}=await fixture(t,async turn=>{
     if(turn.bot.id==='kbot') return call(turn,'delegate_to_bot',{botId:worker,goal:'请安排你自己的定时巡查'});
-    if(turn.delegated) return call(turn,'schedule_task',{kind:'timer',seconds:60,goal:'核对到货记录'});
+    if(turn.delegated){assert.ok(!turn.tools.some(tool=>tool.name==='manage_duty'));return '请在我的私聊交办';}
+    if(turn.messages.at(-1).content.startsWith('新建巡查')) return call(turn,'manage_duty',{action:'create',kind:'timer',seconds:60,goal:'核对到货记录'});
     ran++;return '[静默]';
   },()=>now);
   app.saveBot({id:'kbot',name:'KBot',mode:'full-access'});
   worker=app.saveBot({name:'验收员',mode:'full-access'});
   await app.run({chat:'kbot',text:'请验收员自行安排巡查'});
+  assert.equal(app.snapshot(worker).duties.length,0);
+  await app.run({chat:worker,text:'新建巡查'});
   assert.equal(app.snapshot(worker).duties[0].chat,worker);
   assert.equal(app.snapshot('kbot').duties.length,0);
   now+=60000;await app.tick();
@@ -337,7 +344,7 @@ test('同步被咨询的专员为自己建立职责，到期能在自己的私�
 test('团队交付索引过滤已删除文件以及替换为工作台私有文件硬链接的交付',async t=>{
   let author,files;
   const {app,root}=await fixture(t,async turn=>{
-    if(turn.messages.at(-1).content.startsWith('查看交付') || turn.messages.at(-1).content.startsWith('再查看交付')) return call(turn,'list_team_deliverables',{botId:author});
+    if(turn.messages.at(-1).content.startsWith('查看交付') || turn.messages.at(-1).content.startsWith('再查看交付')) return call(turn,'inspect_work',{scope:'deliverables',botId:author});
     for(const path of files) await call(turn,'write_file',{path,content:'可以交付'});
     return '两份资料已交付';
   });
@@ -356,7 +363,7 @@ test('接单人在群内忙时后台派单排队，清空派单来源后不再�
   const {app}=await fixture(t,async turn=>{
     if(turn.group){occupied.resolve();await release.promise;return '群内已核实';}
     if(turn.bot.id===helper){unexpected++;return '收到后台派单';}
-    return call(turn,'assign_task',{botId:helper,goal:'独立核验'});
+    return call(turn,'manage_task',{action:'assign',botId:helper,goal:'独立核验'});
   });
   helper=app.saveBot({name:'审阅员',mode:'full-access'});
   const room=app.createGroup({title:'核对事项',members:[helper,'kbot']});
@@ -379,24 +386,47 @@ test('接单人在群内忙时后台派单排队，清空派单来源后不再�
 test('建群默认带上接单同事，重复请求复用原 ID；成员增减与改名保留原消息', async t => {
   let action;
   const {app} = await fixture(t, turn => action(turn));
-  const actor = app.saveBot({name:'产品经理',mode:'full-access'});
+  const actor = app.saveBot({id:'kbot',name:'KBot',mode:'full-access'});
+  const pm = app.saveBot({name:'产品经理',mode:'full-access'});
   const member = app.saveBot({name:'研发工程师',mode:'full-access'});
   const run = (name,args) => {
     action = turn => call(turn,name,args);
     return app.run({chat:actor,text:'处理群聊'});
   };
-  const group = await run('create_group',{title:'研发协作',members:[member]});
-  assert.equal(await run('create_group',{title:'研发协作',members:[actor,member]}),group);
+  const group = await run('manage_group',{action:'create',title:'研发协作',members:[member]});
+  assert.equal(await run('manage_group',{action:'create',title:'研发协作',members:[actor,member]}),group);
   await run('group_post',{group,text:'保留原始交接'});
   action = async turn => {
-    await assert.rejects(call(turn,'create_group',{title:'研发协作',members:['kbot']}),/已有同名群/);
-    return call(turn,'update_group',{group,title:'发布协作',addMembers:['kbot'],removeMembers:[member]});
+    await assert.rejects(call(turn,'manage_group',{action:'create',title:'研发协作',members:[pm]}),/已有同名群/);
+    return call(turn,'manage_group',{action:'update',group,title:'发布协作',addMembers:[pm],removeMembers:[member]});
   };
   const result=JSON.parse(await app.run({chat:actor,text:'修改原群'}));
-  assert.deepEqual(result,{id:group,title:'发布协作',members:[actor,'kbot']});
+  assert.deepEqual(result,{id:group,title:'发布协作',members:[actor,pm]});
+  const steps=app.snapshot(actor).replyLinks.filter(l=>l.kind==='activity').flatMap(l=>JSON.parse(l.ref));
+  assert.match(steps.find(s=>s.tool==='manage_group' && s.target.includes(' → ')).target,/研发协作 → 发布协作.*加入 产品经理.*移出 研发工程师/);
+  assert.equal(steps.find(s=>s.tool==='group_post').target,'研发协作');
   assert.equal(app.snapshot(group).messages[0].body,'保留原始交接');
-  const separate=await run('create_group',{title:'仅工程师',members:[member],includeSelf:false});
+  const separate=await run('manage_group',{action:'create',title:'仅工程师',members:[member],includeSelf:false});
   assert.deepEqual(app.snapshot().chats.find(c=>c.id===separate).members,[member]);
+});
+
+test('不同查询、文件分页和记忆主题在工作过程中可区分', async t=>{
+  const {app,root}=await fixture(t,async turn=>{
+    for(const query of ['日报','简报']) await call(turn,'search_files',{path:root,query});
+    const path=join(root,'记录.txt');
+    await call(turn,'read_file',{path,offset:5,length:4});
+    for(const topic of ['交付格式','交付时间']) await call(turn,'memory',{action:'save',topic,content:'内部记忆正文'});
+    await call(turn,'memory',{action:'list'});
+    return '完成';
+  });
+  fs.writeFileSync(join(root,'记录.txt'),'0123456789');
+  app.saveBot({id:'kbot',name:'KBot',mode:'full-access'});
+  await app.run({chat:'kbot',text:'整理资料'});
+  const steps=JSON.parse(app.snapshot().replyLinks.find(l=>l.kind==='activity').ref);
+  assert.deepEqual(steps.slice(0,2).map(s=>s.target.split(' · ').at(-1)),['日报','简报']);
+  assert.match(steps[2].target,/记录.txt.*偏移 5/);
+  assert.deepEqual(steps.slice(3,5).map(s=>[s.label,s.target]),[['保存记忆','交付格式'],['保存记忆','交付时间']]);
+  assert.doesNotMatch(JSON.stringify(steps),/内部记忆正文/);
 });
 
 test('私聊查同名群、获准加入旧群、逐 ID 删除；拒绝或确认前有新消息均保留数据', async t => {
@@ -409,13 +439,13 @@ test('私聊查同名群、获准加入旧群、逐 ID 删除；拒绝或确认�
   action=turn=>call(turn,'group_post',{group:original,text:'仅在原群里的交接'});
   await app.run({chat:helper,text:'交接'});
   action=async turn=>{
-    assert.deepEqual(JSON.parse(await call(turn,'list_groups')).map(g=>g.id),[duplicate]);
-    const catalog=JSON.parse(await call(turn,'list_groups',{scope:'workspace',query:title}));
+    assert.deepEqual(JSON.parse(await call(turn,'manage_group',{action:'list'})).map(g=>g.id),[duplicate]);
+    const catalog=JSON.parse(await call(turn,'manage_group',{action:'list',scope:'workspace',query:title}));
     assert.equal(catalog.length,2);
     assert.equal(catalog.find(g=>g.id===original).messages,1);
     assert.doesNotMatch(JSON.stringify(catalog),/仅在原群里的交接/);
     await assert.rejects(call(turn,'group_post',{group:original,text:'越权发言'}),/未加入/);
-    return call(turn,'update_group',{group:original,addMembers:['kbot']});
+    return call(turn,'manage_group',{action:'update',group:original,addMembers:['kbot']});
   };
   async function decide(group,allow) {
     await until(()=>app.snapshot().pending.length===1);
@@ -426,12 +456,12 @@ test('私聊查同名群、获准加入旧群、逐 ID 删除；拒绝或确认�
   const joining=app.run({chat:'kbot',text:'你加入原群'});
   await decide(original,true);
   assert.deepEqual(JSON.parse(await joining).members,[helper,'kbot']);
-  action=turn=>call(turn,'delete_group',{group:duplicate});
+  action=turn=>call(turn,'manage_group',{action:'delete',group:duplicate});
   const refusing=app.run({chat:'kbot',text:'清理重复的群'});
   await decide(duplicate,false);
   assert.match(await refusing,/拒绝/);
   action=async turn=>{
-    await assert.rejects(call(turn,'delete_group',{group:duplicate}),/已有变化/);
+    await assert.rejects(call(turn,'manage_group',{action:'delete',group:duplicate}),/已有变化/);
     return '需要重新核对';
   };
   const stale=app.run({chat:'kbot',text:'重新清理'});
@@ -440,15 +470,15 @@ test('私聊查同名群、获准加入旧群、逐 ID 删除；拒绝或确认�
   await app.run({chat:helper,text:'补一条记录'});
   await decide(duplicate,true);
   assert.equal(await stale,'需要重新核对');
-  action=turn=>call(turn,'delete_group',{group:duplicate});
+  action=turn=>call(turn,'manage_group',{action:'delete',group:duplicate});
   const deletion=app.run({chat:'kbot',text:'核对后仅删除第二个'});
   await decide(duplicate,true);
   assert.match(await deletion,/已删除群/);
   assert.deepEqual(app.snapshot().chats.filter(c=>c.title===title).map(c=>c.id),[original]);
   assert.equal(app.snapshot(original).messages[0].body,'仅在原群里的交接');
   action=async turn=>{
-    await assert.rejects(call(turn,'list_groups',{scope:'workspace'}),/私聊/);
-    await assert.rejects(call(turn,'delete_group',{group:original}),/私聊/);
+    await assert.rejects(async()=>call(turn,'manage_group',{action:'list',scope:'workspace'}),{code:'E_TEAM_ACTION'});
+    await assert.rejects(async()=>call(turn,'manage_group',{action:'delete',group:original}),{code:'E_TEAM_ACTION'});
     return '已核对群内边界';
   };
   assert.equal(await app.run({chat:original,actor:helper,text:'核对群目录范围'}),'已核对群内边界');
@@ -458,11 +488,11 @@ test('普通群编辑遵守本人权限，完全访问可在原群加入并更�
   let action, judgments=0;
   const {app}=await fixture(t,turn=>{
     if (turn.lightweight) { judgments++; return '{"decision":"allow"}'; }
-    return call(turn,'update_group',action);
+    return call(turn,'manage_group',{action:'update',...action});
   });
   const owner=app.saveBot({name:'工程师',mode:'full-access'});
   for(const mode of ['full-access','auto[llm]','ask-on-write']){
-    const actor=app.saveBot({name:mode,mode});
+    const actor=app.saveBot({id:'kbot',name:'KBot',mode});
     const group=app.createGroup({title:mode,members:[owner]});
     action={group,addMembers:[owner,actor]};
     const run=app.run({chat:actor,text:'加入原群'});
@@ -474,9 +504,10 @@ test('普通群编辑遵守本人权限，完全访问可在原群加入并更�
     assert.deepEqual(JSON.parse(await run).members,[owner,actor]);
     assert.equal(judgments,mode==='full-access'?0:1);
   }
-  const group=app.createGroup({title:'私聊核对',members:['kbot']});
-  action={group,addMembers:[owner],title:'同时更名'};
-  const mixed=app.run({chat:owner,text:'加入并更名'});
+  app.saveBot({id:'kbot',name:'KBot',mode:'full-access'});
+  const group=app.createGroup({title:'私聊核对',members:[owner]});
+  action={group,addMembers:['kbot'],title:'同时更名'};
+  const mixed=app.run({chat:'kbot',text:'加入并更名'});
   assert.equal(JSON.parse(await mixed).title,'同时更名');
   assert.equal(app.snapshot().chats.find(c=>c.id===group).title,'同时更名');
 });
@@ -489,13 +520,13 @@ test('群状态已满足时只核对；审批与执行之间状态改变时不�
   const group=app.createGroup({title:'协作',members:[worker]});
   run=async turn=>{
     const absent={group,removeMembers:['kbot']};
-    const result=JSON.parse(await call(turn,'update_group',absent));
+    const result=JSON.parse(await call(turn,'manage_group',{action:'update',...absent}));
     assert.equal(result.changed,false);
-    assert.equal(await call(turn,'create_group',{title:'协作',members:[worker],includeSelf:false}),group);
-    const update=await turn.tools.find(t=>t.name==='update_group').admit(absent);
+    assert.equal(await call(turn,'manage_group',{action:'create',title:'协作',members:[worker],includeSelf:false}),group);
+    const update=await turn.tools.find(t=>t.name==='manage_group').admit({action:'update',...absent});
     app.updateGroup({id:group,title:'协作',members:[worker,'kbot']});
     await assert.rejects(update.perform(),/重新核对/);
-    const create=await turn.tools.find(t=>t.name==='create_group').admit({title:'协作',members:[worker]});
+    const create=await turn.tools.find(t=>t.name==='manage_group').admit({action:'create',title:'协作',members:[worker]});
     app.updateGroup({id:group,title:'新名称',members:[worker,'kbot']});
     await assert.rejects(create.perform(),/重新核对/);
     return '核对完毕';
@@ -509,15 +540,32 @@ test('群状态已满足时只核对；审批与执行之间状态改变时不�
 test('职责在原 ID 编辑，同时间的新建不会隐式复制，授权变更后不覆盖并发修改',async t=>{
   let handle;
   const {app}=await fixture(t,turn=>handle(turn));
-  const owner=app.saveBot({name:'运营',mode:'full-access'}), colleague=app.saveBot({name:'巡查专员',mode:'full-access'});
+  const owner=app.saveBot({id:'kbot',name:'KBot',mode:'full-access'}), colleague=app.saveBot({name:'巡查专员',mode:'full-access'});
   const rule={botId:colleague,kind:'schedule',frequency:'daily',time:'10:00',goal:'核对入库量',missed:'merge'};
-  handle=turn=>call(turn,'schedule_task',rule);
+  handle=turn=>call(turn,'manage_duty',{action:'create',...rule});
   const id=await app.run({chat:owner,text:'为专员创建入库核对职责'});
   assert.equal(await app.run({chat:owner,text:'重复投递'}),id);
   const original=app.snapshot(colleague).duties[0];
   handle=async turn=>{
-    assert.equal(JSON.parse(await call(turn,'list_duties'))[0].id,id);
-    await assert.rejects(call(turn,'schedule_task',{...rule,goal:'核对入库量及退货数量'}),/相同触发条件/);
+    for(let i=0;i<2;i++) await call(turn,'manage_duty',{action:'list'});
+    await call(turn,'manage_duty',{id,action:'pause'});
+    await call(turn,'manage_duty',{action:'list'});
+    await call(turn,'manage_duty',{id,action:'resume'});
+    return '已核对';
+  };
+  await app.run({chat:owner,text:'核对启停状态'});
+  const snap=app.snapshot(owner);
+  const steps=JSON.parse(snap.replyLinks.find(l=>l.kind==='activity' && l.seq===snap.messages.at(-1).seq).ref);
+  assert.match(steps[0].target || '',/1 条.*1 条启用/);
+  assert.equal(steps[1].sameResult,true);
+  assert.match(steps[2].label,/暂停/);
+  assert.match(steps[2].target,/巡查专员.*核对入库量/);
+  assert.match(steps[3].target,/0 条启用/);
+  assert.equal(steps[3].change,'变更 1 条');
+  assert.match(steps[4].label,/恢复/);
+  handle=async turn=>{
+    assert.equal(JSON.parse(await call(turn,'manage_duty',{action:'list'}))[0].id,id);
+    await assert.rejects(call(turn,'manage_duty',{action:'create',...rule,goal:'核对入库量及退货数量'}),/相同触发条件/);
     await assert.rejects(call(turn,'manage_duty',{id,action:'update',seconds:60}),/不支持修改 seconds/);
     return call(turn,'manage_duty',{id,action:'update',goal:'核对入库量及退货数量'});
   };
@@ -527,7 +575,8 @@ test('职责在原 ID 编辑，同时间的新建不会隐式复制，授权变�
   for(const key of ['id','chat','bot','due','calendar','missed','enabled','marker'])assert.equal(d[key],original[key]);
   const group=app.createGroup({title:'另一个群',members:[owner,colleague]});
   handle=async turn=>{
-    assert.deepEqual(JSON.parse(await call(turn,'list_duties')),[]);
+    if(turn.group){assert.ok(!turn.tools.some(t=>t.name==='manage_duty'));return '群内不可管理职责';}
+    assert.deepEqual(JSON.parse(await call(turn,'manage_duty',{action:'list'})),[]);
     await assert.rejects(call(turn,'manage_duty',{action:'delete',id}),/当前范围找不到/);
     return '无可见职责';
   };

@@ -170,13 +170,16 @@ function toolFailure(error, name) {
     return [`命令执行失败（退出码 ${code}）。请检查命令与参数。`, error.safeSummary].filter(Boolean).join('\n');
   }
   switch (code) {
-    case 'E_DUTY_ACTION': return ['manage_duty','schedule_task'].includes(name) ? error.message : '职责操作未完成。';
-    case 'E_GROUP_ACTION': return ['list_groups','create_group','update_group','delete_group','group_post'].includes(name)
+    case 'E_TEAM_ACTION': return ['manage_task','manage_bot','manage_group','group_post','manage_duty','memory','team_roster','inspect_work'].includes(name)
+      ? error.message : '当前场景不能执行该团队操作。';
+    case 'E_BOT_ACTION': return name === 'manage_bot' ? error.message : '同事设置未更改。';
+    case 'E_DUTY_ACTION': return name === 'manage_duty' ? error.message : '职责操作未完成。';
+    case 'E_GROUP_ACTION': return ['manage_group','group_post'].includes(name)
       ? error.message : '群操作未完成，请核对目标群。';
-    case 'E_BOT_UNKNOWN': return '找不到指定同事。请用 list_bots 核对当前同事及 ID，或向用户确认人选。';
+    case 'E_BOT_UNKNOWN': return '找不到指定同事。请用 team_roster 核对当前同事及 ID，或向用户确认人选。';
     case 'E_IMAGE_REF': return '图片引用无效、已清除或不属于本次会话中交给你的附件。请使用消息所附的原始引用。';
-    case 'E_BOT_VISION': return '目标同事当前模型不支持图片输入。请用 list_bots 查找已配置且能接收图片的同事，或调整方案。';
-    case 'E_BOT_CONNECTION': return '所选连接或模型当前不可用。请用 list_bots 或 list_model_connections 核对最新配置。';
+    case 'E_BOT_VISION': return '目标同事当前模型不支持图片输入。请用 team_roster 查找已配置且能接收图片的同事，或调整方案。';
+    case 'E_BOT_CONNECTION': return '所选连接或模型当前不可用。请用 team_roster(includeConnections: true) 核对最新配置。';
     case 'E_DELEGATION_CYCLE': return '这次委托会回到自己或已在同一委托链中的同事。请选链外同事，或由当前同事继续处理。';
     case 'E_PRIVATE_PATH': return '该路径属于工作台私有设置。请选择用户提供的资料或工作文件。';
     case 'E_WORKSPACE_PATH': return '相对路径只能访问当前工作目录。请核对相对路径，或请用户明确指定外部文件。';

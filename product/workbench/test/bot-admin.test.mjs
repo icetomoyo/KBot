@@ -1,0 +1,80 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { workbench } from '../core/workbench.mjs';
+import { isDirectUserTurn } from '../core/tool-policy.mjs';
+
+test('直接私聊管理团队：同级批量授权、默认偏好跨重开、无效批次回滚和低权限提权确认',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'kbot-bot-admin-'));
+  let script, allow=false, model, app;
+  const approvals=[];
+  const opts={root,engine:{runTurn:turn=>script(turn)},emit(e){
+    if(e.type!=='approval_needed') return;
+    approvals.push(app.snapshot().pending.find(p=>p.id===e.id).detail);
+    queueMicrotask(()=>app.decide({id:e.id,chat:e.chat,allow}));
+  }};
+  app=workbench(opts);
+  t.after(async()=>{app.close();await rm(root,{recursive:true,force:true,maxRetries:4});});
+  model=app.saveConnection({name:'模拟',model:'local',protocol:'openai',baseUrl:'http://127.0.0.1:1',apiKey:'fixture-secret'});
+  const main=mode=>app.saveBot({id:'kbot',name:'KBot',role:'协调',connection:model,mode});
+  main('full-access');
+  const ids=['甲','乙','丙'].map(name=>app.saveBot({name,role:'初始',connection:model}));
+  const run=async(fn,id='kbot')=>{
+    script=async turn=>{
+      const invoke=(name,args)=>turn.tools.find(t=>t.name===name).execute(args);
+      await fn((action,args={})=>invoke('manage_bot',{action,...args}),args=>invoke('team_roster',args),turn);
+      return '已核对';
+    };
+    return app.run({chat:id,text:'检查同事设置'});
+  };
+  let created;
+  await run(async(admin,roster)=>{
+    const current=JSON.parse(await roster({includeDefaults:true,includeConnections:true}));
+    assert.equal(current.defaultNewBotMode,'ask-on-write');
+    assert.equal(current.connections[0].id,model);
+    for(const id of ids){
+      const row=current.bots.find(b=>b.id===id);
+      assert.equal(row.connection,model); assert.equal(row.effort,'default');
+    }
+    await admin('set_defaults',{defaultNewBotMode:'full-access'});
+    const batch=JSON.parse(await admin('batch_update',{items:ids.map(botId=>({botId,mode:'full-access'}))}));
+    assert.deepEqual(batch.items.map(x=>x.before.mode),Array(3).fill('ask-on-write'));
+    assert.deepEqual(batch.items.map(x=>x.after.mode),Array(3).fill('full-access'));
+    created=await admin('create',{name:'新同事',role:'接单'});
+    await admin('update',{botId:created,role:'审阅文件',model:'local'});
+    await assert.rejects(()=>admin('batch_update',{items:[
+      {botId:ids[0],role:'不可部分生效'},{botId:ids[1],connection:model,model:'不存在的模型'}]}),/模型/);
+    await admin('archive',{botId:created});
+    assert.ok(!JSON.parse(await roster({})).bots.some(b=>b.id===created));
+    assert.ok(JSON.parse(await roster({includeArchived:true})).bots.find(b=>b.id===created).archived);
+    await admin('restore',{botId:created});
+    await assert.rejects(()=>admin('archive',{botId:'kbot'}),/同事/);
+  });
+  assert.equal(approvals.length,0);
+  assert.deepEqual(app.snapshot().bots.filter(b=>ids.includes(b.id)).map(b=>b.role),Array(3).fill('初始'));
+  assert.equal(app.snapshot().bots.find(b=>b.id===created).role,'审阅文件');
+  app.close();app=workbench(opts);
+  assert.equal(app.snapshot().settings.defaultNewBotMode,'full-access');
+  const manual=app.saveBot({name:'从表单新建',role:'',connection:model});
+  assert.equal(app.snapshot().bots.find(b=>b.id===manual).mode,'full-access');
+  main('ask-on-write');
+  await run(async admin=>{
+    await admin('update',{botId:'kbot',mode:'full-access'});
+  });
+  assert.equal(app.snapshot().bots.find(b=>b.id==='kbot').mode,'ask-on-write');
+  assert.equal(approvals.length,1);
+  allow=true;
+  await run(async admin=>{await admin('update',{botId:'kbot',mode:'full-access'});});
+  assert.equal(approvals.length,2);
+  assert.equal(app.snapshot().bots.find(b=>b.id==='kbot').mode,'full-access');
+  await run(async(_a,_r,turn)=>assert.ok(!turn.tools.some(tool=>tool.name==='manage_bot')),manual);
+});
+
+test('自动唤醒、受托、派单、职责、群聊及汇总回合不具备直接用户来源',()=>{
+  const b={id:'kbot'},ctx={chat:b.id};
+  assert.equal(isDirectUserTurn(ctx,b),true);
+  for(const patch of [{userInitiated:false},{nested:true},{assignment:{}},{duty:'d'},{group:true},{synthesis:{}},{chat:'other'}])
+    assert.equal(isDirectUserTurn({...ctx,...patch},b),false);
+});

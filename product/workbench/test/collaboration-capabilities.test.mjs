@@ -20,11 +20,15 @@ async function setup(t, runTurn) {
   return { app, text, visual };
 }
 
-test('普通同事发现可用模型，核准后创建，目录实时反映撤钥', async (t) => {
+test('同事能发现可用模型，主 Bot 核准后创建，目录实时反映撤钥', async (t) => {
   let phase = 'create';
   const { app, visual } = await setup(t, async (turn) => {
-    const roster = JSON.parse(await call(turn, 'list_bots'));
-    const models = JSON.parse(await call(turn, 'list_model_connections'));
+    const {bots:roster, connections:models} = JSON.parse(await call(turn, 'team_roster', {includeConnections:true}));
+    if(turn.bot.id!=='kbot'){
+      assert.ok(!turn.tools.some(t=>t.name==='manage_bot'));
+      assert.ok(models.some(c=>c.imageInput));
+      return '工作台已配视觉模型';
+    }
     assert.doesNotMatch(JSON.stringify({ roster, models }), /fixture-secret|localhost|private-folder/);
     const entry = models.find((c) => c.imageInput);
     if (phase === 'revoked') {
@@ -33,22 +37,23 @@ test('普通同事发现可用模型，核准后创建，目录实时反映撤�
       return '请配置视觉模型';
     }
     assert.deepEqual(entry, { id: visual, provider: 'custom', model: 'multimodal', imageInput: true });
-    return call(turn, 'create_bot', { name: '插画核对', role: '核对插画', connection: entry.id, model: entry.model });
+    return call(turn, 'manage_bot',{action:'create', name: '插画核对', role: '核对插画', connection: entry.id, model: entry.model });
   });
   const owner = app.saveBot({ name: '接单同事', role: '资料在 C:\\private-folder', mode: 'ask-on-write' });
-  const run = app.run({ chat: owner, text: '找一位可以审图的同事' });
-  while (!app.snapshot(owner).pending.length) await Promise.race([delay(10), run.then(() => { throw Error('创建前缺少授权'); })]);
+  assert.equal(await app.run({chat:owner,text:'有可以审图的模型吗？'}),'工作台已配视觉模型');
+  const run = app.run({ chat: 'kbot', text: '找一位可以审图的同事' });
+  while (!app.snapshot().pending.length) await Promise.race([delay(10), run.then(() => { throw Error('创建前缺少授权'); })]);
   assert.equal(app.snapshot().bots.length, 2);
-  app.decide({ chat: owner, id: app.snapshot(owner).pending[0].id, allow: true });
+  app.decide({ chat: 'kbot', id: app.snapshot().pending[0].id, allow: true });
   const created = await run;
   assert.equal(app.snapshot().bots.find((b) => b.id === created).connection, visual);
   app.removeKey(visual);
   phase = 'revoked';
-  assert.equal(await app.run({ chat: owner, text: '还有能看图的模型吗？' }), '请配置视觉模型');
+  assert.equal(await app.run({ chat: 'kbot', text: '还有能看图的模型吗？' }), '请配置视觉模型');
 });
 
 test('创建卡展示继承配置，默认连接更改后不能用旧卡创建', async (t) => {
-  const { app, visual } = await setup(t, (turn) => call(turn, 'create_bot', { name: '核对员', role: '核对数字' }));
+  const { app, visual } = await setup(t, (turn) => call(turn, 'manage_bot',{action:'create', name: '核对员', role: '核对数字' }));
   const feedback = app.run({ chat: 'kbot', text: '创建同事' });
   while (!app.snapshot().pending.length)
     await Promise.race([delay(10), feedback.then(() => { throw Error('默认配置缺少创建确认'); })]);
@@ -60,7 +65,7 @@ test('创建卡展示继承配置，默认连接更改后不能用旧卡创建',
   assert.doesNotMatch(JSON.stringify(pending.detail), /fixture-secret|localhost/);
   app.setDefaultConnection(visual);
   app.decide({ chat: 'kbot', id: pending.id, allow: true });
-  await assert.rejects(feedback, { code: 'E_BOT_CONNECTION' });
+  await assert.rejects(feedback, { code: 'E_BOT_ACTION' });
   assert.equal(app.snapshot().bots.length, 1);
 });
 
@@ -139,9 +144,9 @@ test('后台派单按原会话引用传递原图，校验收图人能力与引�
       return '已核对原图';
     }
     const [ref]=current.match(/img:[a-f0-9]{32}/);
-    await assert.rejects(call(turn,'assign_task',{botId:reader,goal:'读图',imageRefs:['img:'+'0'.repeat(32)]}),/图片引用/);
-    await assert.rejects(call(turn,'assign_task',{botId:plain,goal:'读图',imageRefs:[ref]}),/无法接收图片/);
-    return call(turn,'assign_task',{botId:reader,goal:'读图',imageRefs:[ref]});
+    await assert.rejects(call(turn,'manage_task',{action:'assign',botId:reader,goal:'读图',imageRefs:['img:'+'0'.repeat(32)]}),/图片引用/);
+    await assert.rejects(call(turn,'manage_task',{action:'assign',botId:plain,goal:'读图',imageRefs:[ref]}),/无法接收图片/);
+    return call(turn,'manage_task',{action:'assign',botId:reader,goal:'读图',imageRefs:[ref]});
   });
   plain=app.saveBot({name:'文本助手',mode:'full-access'});
   reader=app.saveBot({name:'视觉同事',mode:'full-access',connection:visual});

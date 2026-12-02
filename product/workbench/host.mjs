@@ -18,7 +18,7 @@ const send = (m) => {
 const app = workbench({ root, engines, extras, enginePrivatePaths, emit: (e) => send({ event: e }) });
 engines.ready.then(() => send({ event: { type:'changed' } }));
 const allowed = new Set([
-  'snapshot','setReadingSize',
+  'snapshot','setReadingSize','setDefaultNewBotMode',
   'previewDelivery',
   'messageImage',
   'mentionFiles',

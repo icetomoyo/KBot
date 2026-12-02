@@ -1,5 +1,6 @@
 # Preserve consistent line endings and binary assets across Windows/macOS/Linux.
 product/workbench/** text eol=lf
+product/workbench/vendor/*.tgz binary
 product/workbench/desktop/bot-avatar/botui/** -text whitespace=cr-at-eol,-blank-at-eol
 docs/execution/evidence/** -text whitespace=cr-at-eol
 *.png -text
