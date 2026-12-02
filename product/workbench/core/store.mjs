@@ -33,6 +33,8 @@ export function openStore(root) {
     db.exec("ALTER TABLE connections ADD COLUMN engine TEXT NOT NULL DEFAULT 'kodax'");
   if (!db.prepare('PRAGMA table_info(duties)').all().some(c => c.name === 'calendar'))
     db.exec('ALTER TABLE duties ADD COLUMN calendar TEXT');
+  if (!db.prepare('PRAGMA table_info(duties)').all().some(c => c.name === 'createdBy'))
+    db.exec('ALTER TABLE duties ADD COLUMN createdBy TEXT');
   db.exec(`BEGIN IMMEDIATE;
     CREATE TABLE IF NOT EXISTS bot_memories(id TEXT PRIMARY KEY,bot TEXT REFERENCES bots(id),topic TEXT,content TEXT,updatedAt INTEGER,UNIQUE(bot,topic));
     INSERT OR IGNORE INTO bot_memories SELECT lower(hex(randomblob(16))),id,'默认记忆',memory,unixepoch()*1000 FROM bots WHERE trim(memory)<>'';

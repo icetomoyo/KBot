@@ -8,6 +8,8 @@
 | `npm start` | 从源码打开 KBot。关闭窗口后继续在托盘运行。右键托盘图标或打开「软件设置」，点「退出 KBot」即可结束后台运行。 |
 | `npm test` | 运行 Host、工具、权限和 KodaX SDK 回归。 |
 | `npm run test:desktop` | 用隔离档案、本机模型端点和真实 Electron 窗口验证协作、文件、管理操作和重开。 |
+| `node product/workbench/test/desktop.mjs --handoffs` | 在原私聊补件、汇总异议、转群后打开成品；换材料和接单人再跑一次。 |
+| `node product/workbench/test/desktop.mjs --debate` | 两位同事在同一群消息下回应彼此、修订意见，核对最后的共识和分歧。 |
 | `pwsh -STA -File product/workbench/test/tray-windows.ps1` | 在交互式 Windows 桌面验证其他程序占用前台时的托盘菜单与完整退出。可加 `-Executable` 指定构建出的 KBot.exe。 |
 | `npm run clean` | 清理 `product/workbench/dist/`。依赖和个人档案保留。 |
 | `npm run build` | 生成 `product/workbench/dist/win-unpacked/KBot.exe`，保留整个目录即可运行。 |
@@ -40,6 +42,8 @@ npm run release
 侧栏「找同事或群聊」可用 Ctrl+K 打开，支持按名字、拼音全拼、首字母和职责搜索。看头像和职责可以区分同名同事。↑↓ 选人，Enter 进入对话。侧栏保留最近的对话、正在工作和等你处理的对话；点「全部」可浏览完整名单。
 
 私聊里输入 `@` 可找其他同事协作，群里的 `@` 候选来自本群。要点名的人还没入群时，点「管理群成员」，搜索并勾选同事，保存后回到原草稿，按 Enter 或 Tab 插入点名。加人和点名都不会自动发送草稿。
+
+在软件设置的「工具与技能」中，从含 `SKILL.md` 的文件夹或 ZIP 安装整个技能包。模板、参考资料和脚本会一起复制到当前档案，之后可用 `/` 引用。已有同名技能时会提示核对。MCP 支持手填服务参数，也可导入服务提供方给出的 `mcpServers` JSON。请求头和环境变量保存在本机凭据文件。
 
 输入 `$` 引用文件、目录或 MCP 服务，`/` 选择已配置的技能。文件候选来自当前对话引用过的路径、交付文件，以及接单 Bot 的工作目录。群里选定接单同事或点名一位成员后，可以检索该成员工作目录。其他位置的文件可用「＋ 引用」选择或直接拖入。选择 MCP 会把服务名交给 Bot，实际调用遵循工具权限。
 

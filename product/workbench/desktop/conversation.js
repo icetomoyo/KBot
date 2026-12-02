@@ -357,6 +357,11 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         }
         el.append(subject, buttons, info);
       }
+      if (p.detail?.policyReason) {
+        const reason = document.createElement('small');
+        reason.textContent = p.detail.policyReason;
+        buttons.before(reason);
+      }
       for (const allow of [false, true]) {
         const b = document.createElement('button');
         b.textContent = allow ? (created ? '确认创建' : '允许一次') : '拒绝';

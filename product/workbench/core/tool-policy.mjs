@@ -47,11 +47,11 @@ export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, p
       changed();
     });
   }
-  async function permit(t, args, ctx, b, label, detail, step, scope) {
+  async function permit(t, args, ctx, b, label, detail, step, scope, requireConfirmation = false) {
     ctx.signal.throwIfAborted();
     const effect = engineFor(b).classifyToolAction?.(t, args, scope) ?? t.effect;
     if (effect === 'deny') return false;
-    if (effect === 'read') return 'read';
+    if (!requireConfirmation && effect === 'read') return 'read';
     const chain=[...(ctx.policyChain || []),...ctx.chain];
     const participants = chain.map((id) => bot(id).mode);
     const mode =
@@ -60,8 +60,8 @@ export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, p
         : participants.includes('auto[llm]')
           ? 'auto[llm]'
           : bot(b.id).mode;
-    if (effect === 'internal' || mode === 'full-access') return true;
-    if (mode === 'auto[llm]' && ctx.review.denials < 3) {
+    if (!requireConfirmation && (effect === 'internal' || mode === 'full-access')) return true;
+    if (!requireConfirmation && mode === 'auto[llm]' && ctx.review.denials < 3) {
       try {
         const judge = judgeBot() || b;
         const verdict = await engineFor(judge).runTurn({
@@ -93,7 +93,7 @@ export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, p
         });
         ctx.signal.throwIfAborted();
         if (chain.some((id, i) => bot(id)?.mode !== participants[i]))
-          return permit(t, args, ctx, b, label, detail, step, scope);
+          return permit(t, args, ctx, b, label, detail, step, scope, requireConfirmation);
         if (ctx.review.denials < 3) {
           const outcome = decision(verdict);
           if (outcome === 'deny') {
@@ -109,6 +109,12 @@ export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, p
     }
     step.status = '待确认';
     activity(ctx, b, '等你确认', 'waiting');
+    if (new Set(chain).size > 1) {
+      const names = [...new Set(chain.filter((id,i) => participants[i] === mode))].map(id=>auth.redact(bot(id).name));
+      detail.policyReason = mode === 'ask-on-write'
+        ? names.join('、') + ' 设置了「写入需确认」'
+        : names.join('、') + ' 的自动评估需要你确认';
+    }
     const allowed = await approve(ctx, b, label, detail);
     step.approved = allowed;
     return allowed;

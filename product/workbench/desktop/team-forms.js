@@ -1,5 +1,5 @@
 import { directory, findTeam, resultLabel } from './team-search.mjs';
-import { $, esc, call, state, selected, recentChats, current, byId, action, notice, botFace, chart, botConnection, botEngine, field, option, select, area, modeLabels } from "./view-elements.js";
+import { $, esc, call, state, selected, recentChats, current, byId, action, notice, botFace, chart, botConnection, botEngine, field, option, select, area, controls, modeLabels } from "./view-elements.js";
 export function teamForms({refresh,switchChat,hideComposer}) {
   let returnFromDialog;
   function closeModal() {
@@ -180,15 +180,15 @@ export function teamForms({refresh,switchChat,hideComposer}) {
   function calendarLabel(rule) {
     return ({daily:'每日',weekdays:'工作日',weekly:'每周'+('日一二三四五六'[rule.weekday] || '')})[rule.frequency]+' '+rule.time;
   }
-  function dutyEditor(inspecting) {
+  function dutyEditor(inspecting,duty) {
     const c = current();
     modal(
-      '添加长期职责',
-      area('要持续做什么', 'goal') +
+      duty ? '编辑长期职责' : '添加长期职责',
+      area('要持续做什么', 'goal',duty?.goal || '') +
         select(
           '负责人',
           'bot',
-          c.members.map((id) => option(id, byId(id).name, inspecting)).join('')
+          (duty?[duty.bot]:c.members).map(id=>option(id,byId(id)?.name || '已归档同事',duty?.bot||inspecting)).join('')
         ) +
         select('触发方式', 'kind', option('timer', '定时执行') + option('schedule','日历定时') + option('watch', '文件或目录变化时')) +
         '<div id="timerFields"><div class="pair">' +
@@ -213,16 +213,21 @@ export function teamForms({refresh,switchChat,hideComposer}) {
         '<button type="button" id="pick-duty">选择文件</button><button type="button" id="pick-duty-folder">选择目录</button></div>' +
         '<p id="dutySummary" role="status"></p>',
       (v) =>
-        call('createDuty', {
-          ...v,
-          chat: selected,
-          seconds: v.kind === 'timer' ? Number(v.interval) * Number(v.unit) : 3600,
-          path: v.kind === 'watch' ? v.path : '',
-          firstAt: v.kind === 'timer' ? v.firstAt : '',
-          missed:v.missed, weekday:Number(v.weekday),
+        call(duty?'updateDuty':'createDuty', {
+          goal:v.goal, kind:v.kind, missed:v.missed,
+          ...(duty?{id:duty.id}:{chat:selected,bot:v.bot}),
+          ...(v.kind==='timer'?{seconds:Number(v.interval)*Number(v.unit),firstAt:v.firstAt}:
+            v.kind==='watch'?{path:v.path}:{frequency:v.frequency,time:v.time,...(v.frequency==='weekly'&&{weekday:Number(v.weekday)})}),
         })
     );
     const f = $('form').elements;
+    if (duty) {
+      f.bot.value=duty.bot; f.bot.disabled=true;
+      f.kind.value=duty.kind; f.missed.value=duty.missed; f.path.value=duty.path;
+      f.unit.value='1'; f.interval.value=duty.period/1000;
+      const rule=JSON.parse(duty.calendar || '{}');
+      if(rule.time) {f.frequency.value=rule.frequency; f.time.value=rule.time; f.weekday.value=rule.weekday??0;}
+    }
     function summarize() {
       const timer = f.kind.value === 'timer';
       $('timerFields').hidden = !timer;
@@ -231,7 +236,7 @@ export function teamForms({refresh,switchChat,hideComposer}) {
       $('calendarFields').hidden = !calendar;
       f.weekday.closest('label').hidden=f.frequency.value!=='weekly';
       $('dutySummary').textContent =
-        byId(f.bot.value).name +
+        f.bot.selectedOptions[0].textContent +
         ' 将' +
         (timer
           ? '每 ' +
@@ -258,47 +263,74 @@ export function teamForms({refresh,switchChat,hideComposer}) {
     });
     summarize();
   }
-  function bindPicker(id, name) {
-    $(id).onclick = action(async () => {
-      const path = await call('pickFile');
-      if (path) $('form').elements.namedItem(name).value = path;
-    });
-  }
   function confirmAction(title, explain, fn) {
     modal(title, '<p>' + esc(explain) + '</p>', fn, '确认');
   }
-  function drawIntegrations(button, line) {
+  function drawIntegrations(container) {
     for (const [section, title] of [
       ['servers', 'MCP 服务'],
       ['skills', '技能'],
     ]) {
-      line(title);
-      for (const [name, config] of Object.entries(state.integrations[section] ?? {})) {
-        line(name + ' · ' + (section === 'skills' ? config : config.url || config.command));
-        button('编辑 ' + name, () => editIntegration(section, name, config));
-        button('移除 ' + name, () =>
-          confirmAction('移除 ' + name, '将从本档案移除此配置。', () =>
+      const block = document.createElement('section');
+      block.className = 'integration-section';
+      const header=document.createElement('header'), heading=document.createElement('h3');
+      heading.textContent=title;
+      const actions=document.createElement('div');
+      actions.className='integration-actions';
+      header.append(heading,actions);
+      block.append(header);
+      container.append(block);
+      const {button}=controls(actions);
+      const entries=Object.entries(state.integrations[section] ?? {});
+      if (!entries.length) controls(block).line(section==='skills' ? '可安装含 SKILL.md 的文件夹或 ZIP 压缩包。' : '可填写服务参数，或粘贴服务提供方的 MCP JSON 配置。');
+      for (const [name, config] of entries) {
+        const row=document.createElement('div'), info=document.createElement('div');
+        row.className='integration-item';
+        const label=document.createElement('strong'), detail=document.createElement('small');
+        label.textContent=name;
+        detail.textContent=section==='skills' ? config : config.url || config.command;
+        info.append(label,detail);
+        row.append(info);
+        const buttons=document.createElement('div');
+        buttons.className='integration-actions';
+        const actions=controls(buttons);
+        if (section === 'servers') actions.button('编辑 ' + name, () => editIntegration(section, name, config));
+        actions.button('移除 ' + name, () =>
+          confirmAction('移除 ' + name, section === 'skills' ? '从工作台移除此技能。你选择的源文件夹或压缩包会保留。' : '将从本档案移除此配置。', () =>
             call('changeIntegration', { section, name, remove: true })
           )
         );
+        row.append(buttons);
+        block.append(row);
       }
-      button('＋ 添加' + title, () => editIntegration(section));
+      if (section === 'skills') {
+        const install = zip => {
+          modal(zip ? '从 ZIP 安装技能' : '从文件夹安装技能',
+            field(zip ? 'ZIP 文件' : '包含 SKILL.md 的文件夹','source') +
+            '<button type="button" id="pick-skill">浏览…</button><small>技能说明和配套文件会一起复制到本机工作台。</small>',
+            v => call('installSkill',v.source.trim()), '安装');
+          $('pick-skill').onclick = action(async () => {
+            const path = zip ? await call('pickSkillZip') : (await call('pickFolder'))[0];
+            if (path) $('form').elements.source.value=path;
+          });
+        };
+        button('从文件夹安装技能',()=>install(false));
+        button('从 ZIP 安装技能',()=>install(true));
+      } else {
+        button('＋ 添加' + title, () => editIntegration(section));
+        button('导入 MCP JSON',()=>modal('导入 MCP 服务',
+          area('粘贴包含 mcpServers 的 JSON 配置','config') +
+          '<small>可一次添加多个服务。请求头和环境变量存入本机凭据文件。</small>',
+          v=>{
+            let config;
+            try { config=JSON.parse(v.config); } catch { throw Error('JSON 格式有误，请检查引号、逗号和括号。'); }
+            return call('importMcp',config);
+          },'导入'));
+      }
     }
   }
   function editIntegration(section, name = '', config) {
     const displayName = field('名称', 'name', name);
-    if (section === 'skills') {
-      modal(
-        name ? '编辑技能' : '添加技能',
-        displayName +
-          field('技能说明文件', 'path', config || '') +
-          '<button type="button" id="pick-skill">选择文件</button>',
-        (v) => call('changeIntegration', { section, name: v.name, original: name, value: v.path })
-      );
-      bindPicker('pick-skill', 'path');
-      $('form').elements.namedItem('name').readOnly = Boolean(name);
-      return;
-    }
     const c = config || {},
       transport = c.type || (c.url ? 'http' : 'stdio');
     modal(
@@ -307,8 +339,8 @@ export function teamForms({refresh,switchChat,hideComposer}) {
         select(
           '连接方式',
           'transport',
-          ['http', 'streamable-http', 'sse', 'stdio']
-            .map((id) => option(id, id === 'stdio' ? '本机命令（stdio）' : id, transport))
+          ['stdio','http', 'streamable-http', 'sse']
+            .map((id) => option(id, ({stdio:'本机命令（stdio）',http:'远端 HTTP（自动协商）','streamable-http':'远端 Streamable HTTP',sse:'远端 SSE'})[id], transport))
             .join('')
         ) +
         '<div id="remote-fields">' +
@@ -342,23 +374,33 @@ export function teamForms({refresh,switchChat,hideComposer}) {
     );
     const inputs = $('form').elements;
     inputs.namedItem('name').readOnly = Boolean(name);
-    function addRow(key = '') {
+    function addRow(key = '', value = '', saved = false) {
       const row = document.createElement('div');
       row.className = 'secret-row';
       row.innerHTML =
         '<input class="secret-name" aria-label="凭据名称" placeholder="名称"><input class="secret-value" type="password" autocomplete="new-password" aria-label="凭据值"><button type="button">移除</button>';
       row.querySelector('.secret-name').value = key;
-      row.querySelector('.secret-value').placeholder = key ? '已保存 · 留空沿用' : '凭据值';
+      row.querySelector('.secret-value').value = value;
+      row.querySelector('.secret-value').placeholder = saved ? '已保存 · 留空沿用' : '凭据值';
       row.querySelector('button').onclick = () => row.remove();
       $('secret-rows').append(row);
     }
+    const drafts = new Map();
+    let lastKind;
     function showFields() {
       const local = inputs.transport.value === 'stdio';
       $('remote-fields').hidden = local;
       $('stdio-fields').hidden = !local;
       $('secret-label').textContent = local ? '环境变量' : '请求头';
+      const kind = local ? 'env' : 'headers';
+      if (lastKind === kind) return;
+      if (lastKind) drafts.set(lastKind,[...$('secret-rows').children].map(row => [
+        row.querySelector('.secret-name').value,row.querySelector('.secret-value').value,
+        row.querySelector('.secret-value').placeholder.startsWith('已保存')
+      ]));
+      lastKind=kind;
       $('secret-rows').replaceChildren();
-      Object.keys((local ? c.env : c.headers) || {}).forEach(addRow);
+      for(const args of drafts.get(kind) ?? Object.keys(c[kind] || {}).map(key=>[key,'',true])) addRow(...args);
     }
     inputs.transport.onchange = showFields;
     $('add-secret').onclick = () => addRow();

@@ -13,6 +13,57 @@ import { runTurn, nativeTools } from './index.mjs';
 import { runManagedTask, resolveWorkMode } from '@kodax-ai/kodax/coding';
 import { createCustomProvider, registerModelProvider, runWithProviderCredential } from '@kodax-ai/kodax/llm';
 
+test('群聊回忆调研：正文里的 DSML 不能执行或发布，正规工具可核实本人工作',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'kbot-group-reply-'));
+  const requests=[],events=[];
+  let scenario='recover';
+  const raw='<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="bash">private-target</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>';
+  const server=createServer(async(req,res)=>{
+    const bytes=[];
+    for await(const c of req) bytes.push(c);
+    const body=JSON.parse(Buffer.concat(bytes));
+    const routing=body.messages.some(m=>m.role==='system' && JSON.stringify(m.content).includes("为当前群"));
+    if(!routing) requests.push(body);
+    const frame=(delta,finish_reason=null)=>'data: '+JSON.stringify({choices:[{index:0,delta,finish_reason}]})+'\n\n';
+    res.writeHead(200,{'content-type':'text/event-stream'});
+    if(routing) res.write(frame({content:'{"members":[],"discussion":true}'}));
+    else if(scenario==='seed') res.write(frame({content:'调研确认支持离线交付。'}));
+    else if(scenario==='example') res.write(frame({content:'协议示例：\n```xml\n'+raw+'\n```'}));
+    else if(scenario==='recover' && requests.length===2 || scenario==='after-tool' && requests.length===1) {
+      res.end(frame({tool_calls:[{index:0,id:'w1',type:'function',function:{name:'read_my_work',arguments:'{}'}}]})+
+        frame({},'tool_calls')+'data: [DONE]\n\n');return;
+    } else if(scenario==='recover' && requests.length===3) res.write(frame({content:'调研覆盖离线交付。'}));
+    else for(const content of ['<','｜｜DS','ML｜｜ ',raw.slice('<｜｜DSML｜｜ '.length)]) res.write(frame({content}));
+    res.end(frame({},'stop')+'data: [DONE]\n\n');
+  });
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  const app=workbench({root,engine,emit:e=>events.push(e)});
+  t.after(async()=>{app.close();server.closeAllConnections();await new Promise(r=>server.close(r));await rm(root,{recursive:true,force:true,maxRetries:4});});
+  const connection=app.saveConnection({name:'回环',protocol:'openai',model:'local',apiKey:'fixture-key',baseUrl:'http://127.0.0.1:'+server.address().port});
+  const pm=app.saveBot({name:'产品经理',connection,mode:'ask-on-write'});
+  const chat=app.createGroup({title:'协作群',members:[pm,'kbot']});
+  const ask=text=>app.run({chat,actor:pm,text});
+  scenario='seed';
+  await app.run({chat,actor:pm,text:'请核对交付方式'});
+  scenario='recover';requests.length=0;
+  assert.equal(await ask('给大家介绍你之前做的调研'),'调研覆盖离线交付。');
+  assert.equal(requests.length,3);
+  assert.equal(requests[2].messages.at(-1).role,'tool');
+  assert.match(requests[2].messages.at(-1).content,/支持离线交付/);
+  assert.doesNotMatch(JSON.stringify(app.snapshot(chat).messages),/DSML|private-target/);
+  assert.doesNotMatch(events.filter(e=>e.type==='text_delta').map(e=>e.text).join(''),/DSML|private-target/);
+  scenario='repeat';requests.length=0;
+  await assert.rejects(ask('再核对一下'),/工具调用格式/);
+  assert.equal(requests.length,2);
+  assert.match(app.snapshot(chat).messages.at(-1).body,/未完成.*工具调用格式/);
+  scenario='after-tool';requests.length=0;
+  await assert.rejects(ask('再次检查'),/工具调用格式/);
+  assert.equal(requests.length,2);
+  scenario='example';requests.length=0;
+  assert.match(await ask('给一个协议代码示例'),/示例：[\s\S]*DSML/);
+  assert.equal(requests.length,1);
+});
+
 test('rc.7 托管 Agent 并发连接、联网工具、思考及拒写', { timeout: 30000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'kbot-managed-probe-'));
   const roles = ['writer-a', 'writer-b'];

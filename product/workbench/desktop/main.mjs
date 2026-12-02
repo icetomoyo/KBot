@@ -150,6 +150,8 @@ async function start() {
       return;
     }
     if (op === 'quit') return quit();
+    if (op === 'pickSkillZip')
+      return (await dialog.showOpenDialog(win, { title:'选择技能 ZIP 压缩包', filters:[{name:'ZIP 压缩包',extensions:['zip']}], properties:['openFile'] })).filePaths[0] ?? '';
     if (op === 'pickFile')
       return (await dialog.showOpenDialog(win, { properties: ['openFile'] })).filePaths[0] ?? '';
     if (op === 'pickFiles')

@@ -208,6 +208,7 @@ export function profilePanel({forms,refresh,clearComposer,openSettings}) {
         line(
           byId(d.bot)?.name + ' · ' + (d.kind === 'watch' ? d.path : (d.calendar ? calendarLabel(JSON.parse(d.calendar))+' · 下次 ' : '')+ new Date(d.due).toLocaleString())
         );
+        button('编辑职责', () => dutyEditor(d.bot,d));
         button(d.enabled ? '暂停' : '恢复', () =>
           call('toggleDuty', { id: d.id, enabled: !d.enabled })
         );

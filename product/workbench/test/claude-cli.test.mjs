@@ -38,6 +38,7 @@ test('external Claude process streams, resumes per colleague, delegates both way
       const response=await fetch(url,{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:7,method:'tools/call',params:{name:'write_file',arguments:{path:'交付.txt',content:'已核对'}}})});
       answer=(await response.json()).result.content[0].text;
     }
+    if(arg('--system-prompt')?.startsWith('为当前群')) answer='{"members":[],"discussion":true}';
     if(input.includes('等待取消')){
       const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
       writeFileSync('pids',process.pid+' '+child.pid);setInterval(()=>{},1000);

@@ -1,9 +1,10 @@
 import { fixtureTools } from './fixture-tools.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, writeFile, rm } from 'node:fs/promises';
+import JSZip from 'jszip';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
@@ -377,4 +378,51 @@ test('远端 MCP 的已存请求头随 SDK 请求送达，返回内容里的凭�
   assert.ok(!response.includes(secret));
   assert.ok(headers.length >= 2);
   assert.ok(headers.every((h) => h === 'Bearer ' + secret));
+});
+
+test('技能文件夹与套一层目录的 ZIP 安装完整资源，重名与无入口保留原安装，移除只清理副本',async t=>{
+  const {root,app,connect}=await fixture(t,async turn=>{
+    const instructions=await turn.tools.find(t=>t.name==='read_skill').execute({name:'review'});
+    const folder=instructions.split('\n')[0].split('：').at(-1);
+    const doc=await turn.tools.find(t=>t.name==='read_file').execute({path:join(folder,'references','guide.md')});
+    return JSON.parse(doc).text;
+  },{extras:extensions()});
+  connect('local');
+  const dir=join(root,'review');
+  await mkdir(dir);
+  await assert.rejects(app.installSkill(dir),/SKILL.md/);
+  await writeFile(join(dir,'SKILL.md'),'检查 references/guide.md');
+  await mkdir(join(dir,'references'));
+  await writeFile(join(dir,'references','guide.md'),'第一版指南');
+  assert.equal(await app.installSkill(dir),'review');
+  const first=app.snapshot().integrations.skills.review;
+  assert.notEqual(first,join(dir,'SKILL.md'));
+  const reply=await app.run({chat:'kbot',text:'使用 review'});
+  assert.equal(reply,'第一版指南');
+  assert.equal(await readFile(join(dirname(first),'references','guide.md'),'utf8'),'第一版指南');
+  const zip=new JSZip();
+  zip.file('wrapper/SKILL.md','---\nname: review\n---\n使用模板');
+  zip.file('wrapper/templates/note.txt','表格模板');
+  const archive=join(root,'release.zip');
+  await writeFile(archive,await zip.generateAsync({type:'nodebuffer'}));
+  await assert.rejects(app.installSkill(archive),/同名/);
+  assert.deepEqual(await readdir(join(root,'skills')),[basename(dirname(first))]);
+  await app.changeIntegration({section:'skills',name:'review',remove:true});
+  assert.ok(await readFile(join(dir,'SKILL.md'),'utf8'));
+  assert.deepEqual(await readdir(join(root,'skills')),[]);
+  assert.equal(await app.installSkill(archive),'review');
+  const second=app.snapshot().integrations.skills.review;
+  await rm(archive);
+  assert.equal(await readFile(join(dirname(second),'templates','note.txt'),'utf8'),'表格模板');
+});
+
+test('MCP 标准 JSON 批量添加，重名时整批回滚，凭据只在 Host 解析',async t=>{
+  const {app}=await fixture(t,async()=>'ok',{extras:extensions()});
+  const remote={url:'https://example.org/mcp',headers:{Authorization:'Bearer local-demo-key'}};
+  app.importMcp({mcpServers:{docs:remote,local:{command:'node',args:['server.js']}}});
+  const visible=app.snapshot().integrations.servers;
+  assert.deepEqual(visible.docs,{...remote,type:'http',headers:{Authorization:''}});
+  assert.equal(app.redact('Bearer local-demo-key'),'[已隐藏]');
+  assert.throws(()=>app.importMcp({mcpServers:{extra:remote,docs:remote}}),/已存在/);
+  assert.deepEqual(app.snapshot().integrations.servers,visible);
 });

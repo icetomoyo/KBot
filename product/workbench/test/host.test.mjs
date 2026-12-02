@@ -29,6 +29,7 @@ test('只读零次策略推理，重开后只有原同事取回拒写的目标�
   const engine = { nativeTools: fixtureTools,
     listProviders: () => [],
     async runTurn(t) {
+      if (t.lightweight && t.bot.role.startsWith('为当前群')) return '{"members":[],"discussion":false}';
       if (!t.tools.length) {
         judges++;
         return '{"decision":"deny"}';
@@ -206,6 +207,7 @@ test('工具步骤记录脱敏目标，群内私下委托只展示工具类别',
   const engine = { listProviders: () => [],
     nativeTools: () => ['web_search','web_fetch','list_files','run_command'].map(name=>({name,effect:name==='run_command'?'exec':'read',execute:async ()=>'ok'})),
     async runTurn(turn) {
+      if(turn.lightweight && turn.bot.role.startsWith('为当前群')) return '{"members":[],"discussion":false}';
       if (turn.bot.id === 'kbot')
         return tool(turn,'delegate_to_bot',{botId:helper,goal:'核对'});
       await tool(turn,'web_search',{query:'比对 secret-demo https://example.org/docs?q=private'});
@@ -512,7 +514,7 @@ test('群按职责选择两位发言人，讨论不执行工具', async () => {
         routes++;
         return malformed
           ? '我不确定'
-          : '分析完毕。\n' + JSON.stringify({ members, discussion: true }) + '\n以上。';
+          : '分析完毕。\n' + JSON.stringify({ members, discussion: true, noTools:true }) + '\n以上。';
       }
       assert.equal(t.tools.length, 0);
       seen.push(t.bot.id);

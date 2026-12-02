@@ -22,9 +22,9 @@ const categories = {
   搜索:['web_search'], 读网页:['web_fetch'],
   文件操作:['read_file','write_file','edit_file','list_files','search_files','multi_edit','insert_after_anchor','undo'],
   命令执行:['run_command'], 请教同事:['delegate_to_bot'], 扩展与技能:['list_mcp_tools','call_mcp','read_skill'],
-  团队操作:['list_bots','get_bot_work','read_my_work','assign_task','list_team_deliverables','list_model_connections','create_bot','rename_bot','create_group','list_groups','group_post'],
+  团队操作:['list_bots','get_bot_work','read_my_work','assign_task','list_team_deliverables','list_model_connections','create_bot','rename_bot','create_group','update_group','delete_group','list_groups','group_post'],
   记忆:['list_memories','save_memory','delete_memory'], 待办:['todo_create','todo_update','todo_list','todo_get'],
-  长期职责:['schedule_task','list_duties','suggest'],
+  长期职责:['schedule_task','manage_duty','list_duties','suggest'],
 };
 const categoryByTool = new Map(Object.entries(categories).flatMap(([group,names])=>names.map(name=>[name,group])));
 function category(step) {
@@ -58,6 +58,12 @@ export function foldedNoteIds(progresses) {
 }
 
 export function appendProgressNotes(container, progress, messages, renderMarkdown) {
+  if (progress?.route) {
+    const p = container.ownerDocument.createElement('p');
+    const {entry,scope,speaker,stage,round,rounds} = progress.route;
+    p.textContent = [entry,speaker,rounds && '讨论第 '+round+'/'+rounds+' 轮',scope,stage && '停在'+stage].filter(Boolean).join(' · ');
+    container.append(p);
+  }
   if (!progress?.notes.length) return;
   const old = progress.notes.some(Number.isInteger) && new Map(messages.map(m=>[m.seq,m.body]));
   for (const note of progress.notes) {

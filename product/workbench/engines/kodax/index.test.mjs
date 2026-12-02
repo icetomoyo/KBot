@@ -60,6 +60,49 @@ test('catalogue uses SDK model IDs, endpoints and API-key protocols', () => {
   assert.ok(!providers.some(({ id }) => id.endsWith('-cli')));
 });
 
+for (const effect of ['read','write']) {
+  test('DeepSeek 正文误带工具协议后保留已执行的 '+effect+' 回执', async t=>{
+    const routes=[], inbound=[];
+    const raw='<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="bash">ignored</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>';
+    t.mock.method(globalThis,'fetch',async(url,init)=>{
+      const req=new Request(url,init);
+      const path=new URL(req.url).pathname;
+      routes.push(path);
+      inbound.push(await req.json());
+      if(path==='/chat/completions') {
+        const frame=(delta,finish_reason)=>'data: '+JSON.stringify({choices:[{index:0,delta,finish_reason}]})+'\n\n';
+        return new Response(frame({content:'已核实 26 台。'},null)+frame({},'stop')+'data: [DONE]\n\n',
+          {headers:{'content-type':'text/event-stream'}});
+      }
+      const first=routes.length===1;
+      const events=[
+        ['message_start',{message:{id:'m'+routes.length,type:'message',role:'assistant',model:'deepseek-flash',content:[],usage:{input_tokens:10,output_tokens:0}}}],
+        ['content_block_start',{index:0,content_block:first?{type:'tool_use',id:'t1',name:'fixture_tool',input:{}}:{type:'text',text:''}}],
+        ['content_block_delta',{index:0,delta:first?{type:'input_json_delta',partial_json:'{}'}:{type:'text_delta',text:raw}}],
+        ['content_block_stop',{index:0}],['message_delta',{delta:{stop_reason:first?'tool_use':'end_turn'},usage:{output_tokens:10}}],['message_stop',{}],
+      ];
+      return new Response(events.map(([type,data])=>'event: '+type+'\ndata: '+JSON.stringify({type,...data})+'\n\n').join(''),
+        {headers:{'content-type':'text/event-stream'}});
+    });
+    let performed=0;
+    const tools=[{name:'fixture_tool',effect,description:'核对',inputSchema:{type:'object',properties:{}},
+      execute:async()=>{performed++;return '本期验收结果：通过 26 台';}},
+      {name:'other_write',effect:'write',description:'修改',inputSchema:{type:'object',properties:{}},execute:()=>assert.fail()}];
+    const run=runTurn({bot,connection:{provider:'deepseek',protocol:'anthropic',baseUrl:'https://api.deepseek.com/anthropic',
+      model:'deepseek-flash',apiKey:'fixture-only'},tools,messages:history,signal:AbortSignal.timeout(10000)});
+    if(effect==='write') {
+      await assert.rejects(run,/工具调用格式/);
+      assert.deepEqual(routes,['/anthropic/v1/messages','/anthropic/v1/messages']);
+    } else {
+      assert.equal(await run,'已核实 26 台。');
+      assert.deepEqual(routes,['/anthropic/v1/messages','/anthropic/v1/messages','/chat/completions']);
+      assert.match(JSON.stringify(inbound.at(-1).messages),/本期验收结果：通过 26 台/);
+      assert.ok(!inbound.at(-1).tools.some(t=>t.function.name==='other_write'));
+    }
+    assert.equal(performed,1);
+  });
+}
+
 for (const protocol of ['openai', 'anthropic']) {
   test(`${protocol} streams text and lets the SDK run two tools with original history`, { timeout: 10000 }, async (t) => {
     const received = [];
@@ -188,11 +231,12 @@ test('SDK built-in DeepSeek and Zhipu routes keep their models and request-local
     assert.equal(body.model, expected.get(id));
     const key = 'fixture-key-for-' + id;
     assert.ok(Object.values(req.headers).some(value => value === key || value === 'Bearer ' + key));
-    if (id === 'zhipu-coding') assert.ok(body.max_tokens > 4096);
+    const routing=JSON.stringify(body.system).includes('为当前群');
+    if (id === 'zhipu-coding' && !routing) assert.ok(body.max_tokens > 4096);
     const send = startSse(res, 'anthropic');
     send('message_start', { message: { id: 'msg_1', role: 'assistant', type: 'message', model: body.model, content: [], usage: { input_tokens: 3, output_tokens: 0 } } });
     send('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
-    send('content_block_delta', { index: 0, delta: { type: 'text_delta', text: `回复 ${id}` } });
+    send('content_block_delta', { index: 0, delta: { type: 'text_delta', text: routing ? '{"members":[],"discussion":true}' : `回复 ${id}` } });
     send('content_block_stop', { index: 0 });
     send('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 4 } });
     send('message_stop');
@@ -312,6 +356,7 @@ test('HTTP errors use SDK metadata for safe hints and never retry', { timeout: 1
 
 test('custom provider names are stable per connection and tool failures are safe to replay', { timeout: 10000 }, async (t) => {
   const failures = [
+    { name: 'create_group', args: {}, hint: /已有同名群.*update_group/ },
     { name: 'read_fixture', args: {}, hint: /找不到指定路径.*检查路径/ },
     { name: 'delegate_to_bot', args: { botId: 'missing' }, hint: /找不到指定同事.*list_bots/ },
     { name: 'delegate_to_bot', args: { botId: 'cycle' }, hint: /同一委托链.*选链外同事/ },
@@ -366,6 +411,8 @@ test('custom provider names are stable per connection and tool failures are safe
     messages: [{ role: 'user', content: label }], signal: AbortSignal.timeout(5000),
     ...(label === 'a' ? {
       tools: [
+        { name:'create_group',description:'建群',inputSchema:{type:'object'},
+          execute:()=>{throw Object.assign(Error('已有同名群，请用 update_group 修改原群。'),{code:'E_GROUP_ACTION'});} },
         { name: 'read_fixture', description: '读取', inputSchema: { type: 'object' }, execute: () => fail('ENOENT') },
         { name: 'delegate_to_bot', description: '委托', inputSchema: { type: 'object', properties: { botId: { type: 'string' } } },
           execute: ({ botId }) => fail(botId === 'missing' ? 'E_BOT_UNKNOWN' : 'E_DELEGATION_CYCLE') },

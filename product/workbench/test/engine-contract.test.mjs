@@ -23,6 +23,7 @@ test('registered colleagues route private, delegated, group and scheduled turns 
     id: 'fixture-cli', name: 'CLI', capabilities: { providerManaged: false, supportsImages: false, reasoningEfforts: ['high'] },
     runTurn: async turn => {
       assert.equal(turn.connection, undefined);
+      if(turn.lightweight) return '{"members":[],"discussion":false}';
       calls.push([turn.bot.id, turn.bot.effort, turn.sessionKey]);
       return 'CLI 完成';
     },

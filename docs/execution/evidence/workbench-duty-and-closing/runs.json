@@ -1,0 +1,44 @@
+[
+  {
+    "name": "duties",
+    "engine": "deepseek/deepseek-flash",
+    "attempts": 16,
+    "http200": 16
+  },
+  {
+    "name": "first",
+    "engine": "deepseek/deepseek-flash",
+    "attempts": 5,
+    "http200": 5
+  },
+  {
+    "name": "quotes",
+    "engine": "deepseek/deepseek-flash",
+    "attempts": 5,
+    "http200": 5
+  },
+  {
+    "name": "restricted-exhibit",
+    "engine": "deepseek/deepseek-flash",
+    "attempts": 10,
+    "http200": 10
+  },
+  {
+    "name": "restricted-shipping",
+    "engine": "deepseek/deepseek-flash",
+    "attempts": 5,
+    "http200": 5
+  },
+  {
+    "name": "exhibit",
+    "engine": "deepseek/deepseek-flash",
+    "attempts": 8,
+    "http200": 8
+  },
+  {
+    "name": "shipping",
+    "engine": "deepseek/deepseek-flash",
+    "attempts": 9,
+    "http200": 9
+  }
+]

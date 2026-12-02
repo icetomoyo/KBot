@@ -4,23 +4,36 @@ import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdir, mkdtemp, readFile, writeFile, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import electron from 'electron';
+import JSZip from 'jszip';
+import {handoffFixture} from './desktop-handoffs.mjs';
+import {debateFixture} from './desktop-debate.mjs';
 
-const root = await mkdtemp(join(tmpdir(), 'kbot-desktop-m1-'));
+const liveTeam = process.argv.includes('--live-team');
+const resumeProfile = liveTeam && process.env.KBOT_TEAM_RESUME;
+if (resumeProfile && !/^kbot-desktop-m1-[\w-]+$/.test(resumeProfile)) throw Error('需要隔离桌面档案名');
+const root = resumeProfile ? await realpath(join(tmpdir(), resumeProfile)) : await mkdtemp(join(tmpdir(), 'kbot-desktop-m1-'));
 const notes = join(root, 'notes.txt'),
   minutes = join(root, 'actions.md'),
   release = join(root, 'release.md');
 await writeFile(notes, '负责人：图文专员；交付日：周五。');
 const ids = {},
   requests = [];
-const packagedExe = process.argv[2];
+const handoffs=handoffFixture(root);
+const debate=debateFixture();
+const packagedExe = process.argv.slice(2).find(a=>!['--handoffs','--debate','--live-team'].includes(a));
 const executable = packagedExe || electron;
 const appArgs = packagedExe ? [] : [fileURLToPath(new URL('..', import.meta.url))];
 const desktopEnv = { ...process.env, KBOT_WORKBENCH_HOME: root };
+if(liveTeam) {
+  const guard=new URL('./live-team-meter.mjs',import.meta.url).href;
+  desktopEnv.NODE_OPTIONS=[desktopEnv.NODE_OPTIONS,'--import='+guard].filter(Boolean).join(' ');
+  desktopEnv.KBOT_TEAM_METER=join(root,'provider.jsonl');
+}
 if (packagedExe) {
   delete desktopEnv.KBOT_WORKBENCH_NODE;
   delete desktopEnv.NODE_PATH;
@@ -101,7 +114,31 @@ const server = createServer(async (req, res) => {
     chunk('> 本次在桌面窗口核对。\n\n- [x] 检查表格和任务列表\n\n<details><summary>查看依据</summary><p>流式正文和完成后的消息使用同一套排版。</p></details>\n\n[Markdown 规范](https://spec.commonmark.org/)');
     chunk('', 'stop'); res.end('data: [DONE]\n\n'); return;
   }
-  if (latest.content === '把独立汇总派到图文专员后台') {
+  const groupRequest = history.findLast(m=>m.role==='user')?.content;
+  if ((out=debate.reply(body,history) ?? handoffs.reply(body,history,tool))) {
+    // Focused desktop cases use the same streaming endpoint and Host.
+  } else if(history.some(m=>m.role==='system' && JSON.stringify(m.content).includes('为当前群'))) {
+    const {fixed,messages}=JSON.parse(latest.content);
+    const lookup=JSON.stringify(messages.at(-1)).includes('介绍路径验收报告');
+    out={content:JSON.stringify({members:fixed.length?fixed:[ids.writer],discussion:lookup})};
+  } else if (groupRequest==='保存路径验收报告') {
+    out=latest.role==='tool' ? {content:'路径验收报告已登记。'} : tool('write',{path:join(root,'entry-report.md'),content:'登记数 37，已核实 23。'});
+  } else if(groupRequest==='把路径验收报告转给入口一致性群') {
+    out=latest.role==='tool'?{content:'已转交入口一致性群'}:tool('group_post',{group:ids.entryGroup,text:'请查收路径验收报告',file:join(root,'entry-report.md')});
+  } else if (typeof groupRequest==='string' && groupRequest.includes('介绍路径验收报告')) {
+    assert.ok(!body.tools.some(t=>['write','bash','assign_task'].includes(t.function.name)));
+    if(latest.role!=='tool') out=tool('list_team_deliverables',{query:'entry-report'});
+    else if(history.at(-2)?.tool_calls?.[0]?.function.name==='list_team_deliverables' && JSON.parse(latest.content)[0])
+      out=tool('read',{path:JSON.parse(latest.content)[0].path});
+    else out={content:latest.content.includes('已核实 23')?'报告登记 37，核实 23。':'缺少报告依据'};
+  } else if (groupRequest === '加入桌面验收原群' || groupRequest === '删除桌面验收重复群') {
+    const joining = groupRequest === '加入桌面验收原群';
+    if (latest.role === 'user') out = tool('list_groups',{scope:'workspace',query:'重复群验收'});
+    else if (history.at(-2)?.tool_calls?.[0]?.function.name === 'list_groups') {
+      const target = JSON.parse(latest.content).find(g => joining ? !g.joined : g.members.length === 1);
+      out = joining ? tool('update_group',{group:target.id,addMembers:['kbot']}) : tool('delete_group',{group:target.id});
+    } else out = {content:'群操作回执 ' + latest.content};
+  } else if (latest.content === '把独立汇总派到图文专员后台') {
     out=tool('assign_task',{botId:ids.writer,goal:'准备后台交付样例'});
   } else if (latest.role==='tool' && history.at(-2)?.tool_calls?.[0]?.function?.name==='assign_task') {
     out={content:latest.content.includes('已派单')?'图文专员已接到后台派单。':'派单没有受理。'};
@@ -113,7 +150,7 @@ const server = createServer(async (req, res) => {
     out = tool('get_bot_work',{botId:ids.writer});
   } else if (latest.role==='tool' && history.at(-2)?.tool_calls?.[0]?.function?.name==='get_bot_work') {
     const work=JSON.parse(latest.content);
-    out={content:'从工作记录查到：'+work.recent.flatMap(r=>r.deliveries || []).join('、')};
+    out={content:'可见工作状态：'+work.recent.map(r=>r.state).join('、')+'。可见文件：'+work.recent.flatMap(r=>r.deliveries || []).join('、')};
   } else if (latest.content === '打开本地验收网页') {
     out = tool('web_fetch',{url:'http://127.0.0.1:' + server.address().port + '/source-page'});
   } else if (latest.role === 'tool' && history.findLast(m=>m.role==='user')?.content === '打开本地验收网页') {
@@ -280,7 +317,7 @@ const server = createServer(async (req, res) => {
   res.end('data: [DONE]\n\n');
 });
 let baseUrl;
-if (process.env.KBOT_MANAGED_LIVE !== '1') {
+if (!liveTeam && process.env.KBOT_MANAGED_LIVE !== '1') {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   baseUrl = 'http://127.0.0.1:' + server.address().port + '/v1';
@@ -422,7 +459,7 @@ async function open() {
       });
   };
   await until(
-    () => evaluate('document.querySelector("#head")?.innerText.includes("KBot")'),
+    () => evaluate('!!document.querySelector("#speaker")?.dataset.chat'),
     '未显示 KBot'
   );
   return evaluate;
@@ -574,12 +611,31 @@ async function verifyOffline(ev) {
   await click('judgeTab');
   assert.ok(await ev('document.querySelector("[name=judge]").options.length===3'));
   await click('extensions');
-  await btn('#settingsBody button', '添加技能');
+  const skillFolder=join(root,'速记来源');
+  await mkdir(skillFolder);
+  await writeFile(join(skillFolder,'SKILL.md'),'---\nname: 会议速记\n---\n核对交付日，使用 templates/note.md');
+  await mkdir(join(skillFolder,'templates'));
+  await writeFile(join(skillFolder,'templates','note.md'),'交付日：周五');
+  await btn('#settingsBody button','从文件夹安装技能');
   assert.ok(await ev('!!document.querySelector("#pick-skill")'));
-  await save({ name: '会议速记', path: notes });
-  await btn('#settingsBody button', '编辑 会议速记');
-  assert.equal(await ev('document.querySelector("#form").elements.path.value'), notes);
-  await click('closeDialog');
+  await save({source:skillFolder});
+  const installed=(await snapshot()).integrations.skills['会议速记'];
+  assert.equal(await readFile(join(installed,'..','templates','note.md'),'utf8'),'交付日：周五');
+  const archive=new JSZip();
+  archive.file('release/SKILL.md','---\nname: 交付复核\n---\n读取样表');
+  archive.file('release/sample.txt','样表');
+  const zipPath=join(root,'技能包.zip');
+  await writeFile(zipPath,await archive.generateAsync({type:'nodebuffer'}));
+  await btn('#settingsBody button','从 ZIP 安装技能');
+  await save({source:zipPath});
+  assert.equal(await readFile(join((await snapshot()).integrations.skills['交付复核'],'..','sample.txt'),'utf8'),'样表');
+  await btn('#settingsBody button','移除 交付复核');
+  await save({});
+  await btn('#settingsBody button','导入 MCP JSON');
+  await save({config:JSON.stringify({mcpServers:{导入资料:{command:'node',args:['local.mjs'],env:{KEY:'fixture-key'}}}})});
+  assert.deepEqual((await snapshot()).integrations.servers['导入资料'].env,{KEY:''});
+  await btn('#settingsBody button','移除 导入资料');
+  await save({});
   await btn('#settingsBody button', '添加MCP');
   await ev(
     'const tr=document.querySelector("#form").elements.transport;tr.value="http";tr.dispatchEvent(new Event("change"));document.querySelector("#add-secret").click();document.querySelector(".secret-name").value="Authorization";document.querySelector(".secret-value").value="Bearer local-mcp-demo"'
@@ -699,7 +755,8 @@ async function verifyOffline(ev) {
   await click('primaryBot');
   await until(()=>ev('document.querySelector("#head").innerText.includes("KBot")'),'主 Bot 私聊未打开');
   await send('图文专员最近交付了什么？');
-  await until(()=>ev('document.querySelector("#thread").innerText.includes("从工作记录查到：actions.md")'),'主 Bot 没有查到另一段私聊的文件交付');
+  await until(()=>ev('document.querySelector("#thread").innerText.includes("可见工作状态：已回复")'),'主 Bot 没有查到客观工作状态');
+  assert.ok(!await ev('document.querySelector("#thread .message:last-child .message-body").textContent.includes("actions.md")'));
   await idle();
   await send('把独立汇总派到图文专员后台');
   await btn('#decisions button','允许一次');
@@ -707,6 +764,7 @@ async function verifyOffline(ev) {
   await send('预算 $500');
   await until(()=>ev('document.querySelector("#thread .message:last-child")?.innerText.includes("已收到预算金额")'),'后台任务阻塞了主 Bot');
   await btn('#recentList .chat','图文专员');
+  await until(()=>ev('document.querySelector("#decisions")?.innerText.includes("写入需确认") && document.querySelector("#decisions")?.innerText.includes("KBot")'),'派单审批缺少触发确认的同事和权限');
   await btn('#decisions button','允许一次');
   await click('primaryBot');
   await until(()=>ev('document.querySelector("#speaker").dataset.chat==="kbot" && [...document.querySelectorAll("#thread .system .file")].some(b=>b.textContent.includes("background-note.md"))'),'后台交付未返回来源私聊');
@@ -973,7 +1031,7 @@ async function verifyOffline(ev) {
   assert.equal(groupId,(await snapshot()).chats.find((c) => c.title === '协作群').id);
   const groupState = await ev('window.kbot.call("snapshot",' + JSON.stringify(groupId) + ')');
   assert.equal(groupState.messages.at(-1).author, ids.writer);
-  assert.deepEqual(requests.slice(groupStart), ['writer', 'writer', 'writer']);
+  assert.deepEqual(requests.slice(groupStart), ['writer', 'writer', 'writer', 'writer']);
   assert.equal(reviewImages, 1);
   assert.equal(skillReads, 1);
   await btn('#thread .ref-image button', '粘贴的图片');
@@ -1267,9 +1325,13 @@ async function verifyOffline(ev) {
   await writeFile(searchFile, '本机检索样例');
   await mkdir(join(root, 'bots', 'kbot', 'workspace', '季度账册'));
   const receipt = join(root, 'mention-mcp.txt');
-  await invoke('changeIntegration', { section: 'servers', name: '资料查询', value: {
-    type: 'stdio', command: process.execPath, args: [fileURLToPath(new URL('./mcp-fixture.mjs', import.meta.url)), receipt, receipt + '.finish'],
-  } });
+  await click('services');
+  await click('extensions');
+  await btn('#settingsBody button','导入 MCP JSON');
+  await save({config:JSON.stringify({mcpServers:{资料查询:{
+    command:process.execPath,args:[fileURLToPath(new URL('./mcp-fixture.mjs',import.meta.url)),receipt,receipt+'.finish'],
+  }}})});
+  await click('returnChat');
   await ev('document.getElementById("input").focus()');
   await ev.typeText('引用验收请$');
   await until(() => ev('document.querySelector("#attachMenu").innerText.includes("预算 说明.md")'), '裸 $ 没有文件候选');
@@ -1356,7 +1418,7 @@ async function verifyOffline(ev) {
     const reply = (await invoke('snapshot', team)).messages.at(-1);
     return reply?.author === finance && reply.body === '已接到预算核对请求。';
   }, '新增成员未以本人的身份在原群回复');
-  assert.equal(requests.length - beforeMention, 1);
+  assert.equal(requests.length - beforeMention, 2);
   await click('primaryBot');
   await until(() => ev('document.querySelector("#speaker").dataset.chat==="kbot"'), '未打开原私聊');
   await ev('document.querySelector("#input").focus()');
@@ -1438,6 +1500,22 @@ async function verifyOffline(ev) {
   await until(()=>ev('!document.querySelector("#delta") && document.querySelector("#messageQueue").innerText.includes("继续队列") && [...document.querySelectorAll(".message.mine")].at(-1).innerText.includes("请先处理新指令")'), '新指令应独立发送，原队列继续暂停');
   await btn('#messageQueue button','继续队列');
   await until(()=>ev('!document.querySelector("#delta") && document.querySelector("#messageQueue").hidden && [...document.querySelectorAll("#thread .message[data-seq] .message-body")].at(-1)?.textContent.includes("已收到预算金额。")'), '队列未在用户继续后完成');
+  await click('primaryBot');
+  await invoke('saveBot',{...(await snapshot()).bots.find(b=>b.id==='kbot'),mode:'full-access'});
+  const originalGroup = await invoke('createGroup',{title:'重复群验收',members:[ids.writer]});
+  const secondGroup = await invoke('createGroup',{title:'重复群验收',members:['kbot']});
+  for (const [request,id] of [['加入桌面验收原群',originalGroup],['删除桌面验收重复群',secondGroup]]) {
+    await send(request);
+    if (id === secondGroup) {
+      await until(()=>ev('document.querySelector("#decisions")?.textContent.includes('+JSON.stringify(id)+')'), '删群审批卡没有标出群 ID');
+      await btn('#decisions button','允许一次');
+    }
+    await until(()=>ev('!document.querySelector("#delta") && document.querySelector("#thread .message:last-child .message-body")?.textContent.includes('+JSON.stringify(id)+')'),'群操作未取得目标 ID 回执');
+  }
+  const remainingGroups = (await snapshot()).chats.filter(g=>g.title==='重复群验收');
+  assert.equal(remainingGroups.length,1);
+  assert.equal(remainingGroups[0].id,originalGroup);
+  assert.deepEqual(remainingGroups[0].members,[ids.writer,'kbot']);
   await click('add');
   await ev(`const select=document.querySelector('#form [name=engine]');select.value='claude-cli';select.dispatchEvent(new Event('change',{bubbles:true}));`);
   assert.ok(await ev("document.querySelector('#form [name=connection]').closest('label').hidden && !document.querySelector('#form [name=cliModel]').disabled"));
@@ -1452,6 +1530,34 @@ async function verifyOffline(ev) {
   await ev("const f=document.querySelector('#form').elements;f.kind.value='schedule';f.kind.dispatchEvent(new Event('change',{bubbles:true}));");
   await save({goal:'工作日检查',frequency:'weekdays',time:'09:00'});
   await until(()=>ev("document.querySelector('#panel').textContent.includes('工作日 09:00')"),'日历职责未显示');
+  await btn('#panel button','编辑职责');
+  assert.equal(await ev("document.querySelector('#form').elements.time.value"),'09:00');
+  await save({goal:'核对当期清单',time:'09:15'});
+  await until(()=>ev("document.querySelector('#panel').textContent.includes('核对当期清单') && document.querySelector('#panel').textContent.includes('工作日 09:15')"),'原职责没有更新');
+  await click('primaryBot');
+  await until(()=>ev('document.querySelector("#speaker").dataset.chat==="kbot"'),'主 Bot 私聊未打开');
+  await send('保存路径验收报告');
+  await until(()=>ev('document.querySelector("#thread .message:last-child .message-body")?.textContent.includes("路径验收报告已登记")'),'缺少原始交付');
+  const checkGroup=await invoke('createGroup',{title:'群入口一致性',members:[ids.writer,'kbot']});
+  ids.entryGroup=checkGroup;
+  await send('把路径验收报告转给入口一致性群');
+  await until(()=>ev('document.querySelector("#thread").innerText.includes("已转交入口一致性群")'),'未分享验收报告');
+  await btn('#recentList .chat','群入口一致性');
+  await until(()=>ev('document.querySelector("#speaker").dataset.chat==='+JSON.stringify(checkGroup)),'未进入验收群');
+  for(const [index,entry] of ['自动选人','群内点名','指定成员'].entries()){
+    const chosen=index===2?ids.writer:'';
+    await ev('document.querySelector("#speaker").value='+JSON.stringify(chosen)+';document.querySelector("#speaker").dispatchEvent(new Event("change"))');
+    await send((index===1?'@图文专员 ':'')+'介绍路径验收报告');
+    await until(async()=>{
+      const state=await invoke('snapshot',checkGroup);
+      const replies=state.messages.filter(m=>m.author===ids.writer && m.body.includes('核实 23'));
+      if(replies.length!==index+1) return false;
+      const links=state.replyLinks.filter(l=>l.seq===replies.at(-1).seq);
+      return JSON.parse(links.find(l=>l.kind==='progress').ref).route.entry===entry &&
+        JSON.parse(links.find(l=>l.kind==='activity').ref).some(s=>s.tool==='read_file' && s.status==='已完成');
+    },entry+'未读回原交付');
+  }
+  await until(()=>ev('document.querySelector("#thread .message:last-child .message-body")?.textContent.includes("核实 23")'),'原群未显示最后一份答复');
   // Compare real groups in the same sidebar and confirm every surface keeps member order.
   const portraitMembers=(await snapshot()).bots.slice(0,4).map(b=>b.id);
   assert.equal(portraitMembers.length,4);
@@ -1506,10 +1612,20 @@ async function verifyOffline(ev) {
 }
 try {
   const ev = await open();
-  if (process.env.KBOT_MANAGED_LIVE === '1') {
+  if(liveTeam) {
+    if (process.env.KBOT_LIVE_CASE) {
+      const {verifyLiveCase}=await import('./live-revision.mjs');
+      await verifyLiveCase(ev,root,process.env.KBOT_LIVE_CASE);
+    } else {
+      const {verifyTeam}=await import('./live-team.mjs');
+      await verifyTeam(ev,root);
+    }
+  } else if (process.env.KBOT_MANAGED_LIVE === '1') {
     const { verifyManagedDesktop } = await import('./managed-live.mjs');
     await verifyManagedDesktop(ev,root);
-  } else await verifyOffline(ev);
+  } else if (process.argv.includes('--debate')) await debate.verify(ev,until,baseUrl);
+  else if (process.argv.includes('--handoffs')) await handoffs.verify(ev,until,baseUrl);
+  else await verifyOffline(ev);
 } catch (e) {
   console.error(logs);
   throw e;

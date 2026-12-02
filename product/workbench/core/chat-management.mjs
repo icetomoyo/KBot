@@ -8,10 +8,11 @@ export function chatManagement(s, active, changed, reset, beforeClear) {
     for (const table of ['bot_work','messages', 'tool_notes', 'delegations', 'files', 'inflight','queued_inputs'])
       s.run('DELETE FROM ' + table + ' WHERE chat=?', id);
   }
-  function updateGroup({ id, title, members, expected }) {
+  function updateGroup({ id, title, members, expected }, {fromCurrentGroup = false} = {}) {
     const old = chat(id);
     if (old?.kind !== 'group') throw Error('请选择群聊');
-    idle(id);
+    // The active turn already chose its speakers. Additions take effect next turn.
+    if (!fromCurrentGroup || JSON.parse(old.members).some(id => !members.includes(id))) idle(id);
     if (expected && (old.title !== expected.title || old.members !== JSON.stringify(expected.members)))
       throw Error('群名或成员刚刚发生了变化，请重新打开群成员后再保存。');
     const ids = [...new Set(members)];

@@ -1,4 +1,5 @@
-import { win32 } from 'node:path';
+import { win32, join } from 'node:path';
+import { mkdir, mkdtemp, copyFile, unlink, rmdir } from 'node:fs/promises';
 import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
 
 const prefixBytes = 16 * 1024;
@@ -47,13 +48,20 @@ export function botWork(store, clock, redact, guard) {
     CREATE INDEX IF NOT EXISTS bot_work_actor ON bot_work(bot,started);
     CREATE INDEX IF NOT EXISTS bot_work_reply ON bot_work(replySeq) WHERE replySeq IS NOT NULL;
     CREATE INDEX IF NOT EXISTS messages_author_seq ON messages(author,seq);
+    CREATE INDEX IF NOT EXISTS files_path ON files(path);
+    CREATE INDEX IF NOT EXISTS reply_file_path ON reply_links(ref) WHERE kind='files';
     UPDATE bot_work SET state='中断待核对' WHERE state='进行中';`);
-  if (!store.all('PRAGMA table_info(team_outputs)').some(c=>c.name==='topic')) store.atomic(()=>store.db.exec(`
+  if (!store.one("SELECT sql FROM sqlite_master WHERE name='team_outputs'")?.sql.includes('shared_author')) store.atomic(()=>store.db.exec(`
     DROP VIEW IF EXISTS team_outputs;
     CREATE VIEW team_outputs AS
       SELECT w.bot,w.chat,w.origin,j.value AS path,COALESCE(w.ended,w.started) AS stamp,w.topic,w.summary FROM bot_work w,json_each(w.outputs) j
       WHERE w.origin<>'delegation' OR NOT EXISTS(SELECT 1 FROM chats c WHERE c.id=w.chat AND c.kind='group')
-      UNION ALL SELECT m.author,m.chat,'legacy',l.ref,m.stamp,'','' FROM messages m JOIN reply_links l ON l.seq=m.seq
+      UNION ALL SELECT COALESCE(owner.ref,assigned.bot,m.author),m.chat,
+        CASE WHEN owner.ref IS NOT NULL THEN 'shared' WHEN assigned.id IS NOT NULL THEN 'assignment' ELSE 'legacy' END,
+        l.ref,m.stamp,'','' FROM messages m JOIN reply_links l ON l.seq=m.seq
+      LEFT JOIN reply_links owner ON owner.seq=m.seq AND owner.kind='shared_author'
+      LEFT JOIN reply_links receipt ON receipt.seq=m.seq AND receipt.kind='assignment'
+      LEFT JOIN bot_work assigned ON assigned.id=receipt.ref
       WHERE l.kind='files' AND NOT EXISTS(SELECT 1 FROM bot_work w WHERE w.replySeq=m.seq);`));
   function start({id,chat,bot,origin,parent=null,requester=null,duty=null,goal='',state='进行中'}) {
     const topic = redact(goal).trim().split(/\r?\n/,1)[0].slice(0,200);
@@ -70,8 +78,15 @@ export function botWork(store, clock, redact, guard) {
     store.run(`UPDATE bot_work SET outputs=json_insert(outputs,'$[#]',?) WHERE id=?
       AND NOT EXISTS(SELECT 1 FROM json_each(outputs) WHERE value=?)`,path,id,path);
   }
+  // A background job runs in the specialist's DM, but reports to the issuer.
+  // Only members of the originating group may look up that group's material.
+  function audience(ctx) {
+    if(!ctx.assignment) return ctx;
+    const group=store.one("SELECT id FROM chats WHERE id=? AND kind='group' AND EXISTS(SELECT 1 FROM json_each(members) WHERE value=?)",ctx.assignment.origin,ctx.chain.at(-1));
+    return {...ctx,chat:group?.id??null,group:!!group};
+  }
   function inspect(ctx,viewer,target) {
-    const personal = ctx.chat===viewer && !ctx.nested && !ctx.duty;
+    const personal = ctx.chat===viewer && !ctx.nested && !ctx.duty && !ctx.assignment;
     const supervisor = personal && viewer==='kbot';
     const chats = new Set([ctx.chat]);
     if (supervisor) chats.add(target.id);
@@ -86,7 +101,7 @@ export function botWork(store, clock, redact, guard) {
     const running = !!store.one(`SELECT 1 FROM bot_work WHERE bot=? AND state='进行中' AND ${visible} LIMIT 1`,target.id,...args);
     const recent = rows.map(({outputs,topic,summary,...row})=>{
       const hidden = ctx.group && row.origin==='delegation';
-      const files = hidden ? [] : describeFiles(JSON.parse(outputs));
+      const files = hidden || row.chat!==ctx.chat ? [] : describeFiles(JSON.parse(outputs));
       return {...row, ...brief(ctx,{...row,topic,summary},files), deliverables:files,
         deliveries:files.map(f=>f.name),evidence:'工作记录'};
     });
@@ -99,7 +114,7 @@ export function botWork(store, clock, redact, guard) {
         ORDER BY m.seq DESC LIMIT 8`,target.id,scope);
       for (const {seq,chat,stamp} of replies) {
         const links = store.all("SELECT ref FROM reply_links WHERE seq=? AND kind='files' LIMIT 10",seq);
-        const files = describeFiles(links.map(l=>l.ref));
+        const files = chat===ctx.chat ? describeFiles(links.map(l=>l.ref)) : [];
         recent.push({chat,replySeq:seq,ended:stamp,state:'已回复',origin:'legacy',attribution:'早期记录',evidence:'旧回复记录',
           ...brief(ctx,{chat,origin:'legacy'},files),deliverables:files,linkedDeliveries:files.map(f=>f.name)});
       }
@@ -124,13 +139,15 @@ export function botWork(store, clock, redact, guard) {
         AND NOT EXISTS(SELECT 1 FROM bot_work w WHERE w.replySeq=m.seq)
         AND m.seq NOT IN (SELECT n.value FROM reply_links l,json_each(l.ref,'$.notes') n WHERE l.kind='progress' AND n.type='integer')
       ) ORDER BY updatedAt DESC,started DESC LIMIT 3`,id,ctx.workId,id);
-    return rows.map(({chat,origin,state,started,updatedAt,outputs})=>{
-      const paths=JSON.parse(outputs).filter(available), names=paths.map(name=>win32.basename(name));
-      const shareNames = origin!=='delegation' || chat===ctx.chat && !ctx.group;
-      return {origin,state,started,updatedAt,outputCount:names.length,...(shareNames?{deliveries:names.slice(0,3).map(n=>redact(n).slice(0,120)),
+    const recent = rows.map(({chat,origin,state,started,updatedAt,outputs})=>{
+      const recorded=JSON.parse(outputs);
+      const shareNames = chat===ctx.chat && !(origin==='delegation' && ctx.group);
+      const paths=shareNames ? recorded.filter(available) : [];
+      return {origin,state,started,updatedAt,outputCount:shareNames?paths.length:recorded.length,...(shareNames?{deliveries:paths.slice(0,3).map(p=>redact(win32.basename(p)).slice(0,120)),
         paths:paths.filter(p=>p.length<=300).slice(0,2)}:{}),
         ...(origin==='legacy'?{attribution:'早期记录'}:{})};
     });
+    return recent;
   }
   function available(path) {
     try {return redact(path)===path && statSync(guard(path)).isFile();} catch {return false;}
@@ -146,14 +163,51 @@ export function botWork(store, clock, redact, guard) {
     return {topic:redact((sameAudience && row.topic) || outline.split(' · ',1)[0] || files[0]?.name || '').slice(0,160),
       summary:redact((sameAudience && row.summary) || outline).slice(0,160)};
   }
-  function sharedPath(path) {
-    return !!store.one('SELECT 1 FROM team_outputs t JOIN bots b ON b.id=t.bot WHERE t.path=? AND NOT EXISTS(SELECT 1 FROM archived_bots a WHERE a.id=b.id) LIMIT 1',path) && available(path);
+  function output(path,ctx) {
+    return store.one(`SELECT t.bot FROM team_outputs t JOIN bots b ON b.id=t.bot WHERE t.path=? AND t.chat=?
+      AND (?=0 OR t.origin<>'delegation') AND (t.origin='shared' OR NOT EXISTS(SELECT 1 FROM archived_bots a WHERE a.id=b.id))
+      ORDER BY stamp DESC LIMIT 1`,path,ctx.chat,Number(!!ctx.group));
+  }
+  function sharedPath(path,ctx) { return !!output(path,ctx) && available(path); }
+  function assertAudience(path,ctx) {
+    if(ctx.assignment && !ctx.nested && store.one("SELECT 1 FROM bot_work w,json_each(w.outputs) f WHERE w.id=? AND f.value=?",ctx.assignment.id,path)) return;
+    ctx=audience(ctx);
+    // Native search checks every candidate. Ordinary local files have no record
+    // in either index and need no work-history lookup.
+    const registered=ctx.discussion || store.one('SELECT 1 FROM files WHERE path=? LIMIT 1',path)
+      || store.one("SELECT 1 FROM reply_links WHERE kind='files' AND ref=? LIMIT 1",path);
+    if (registered && !output(path,ctx))
+      throw Error('该文件不属于本会话的共享交付。请在原会话选择交付并转发。');
+  }
+  // A forwarded attachment keeps the version the user shared.
+  async function postFile(ctx,author,group,body,input,recheck) {
+    ctx=audience(ctx);
+    const source=guard(input), record=output(source,ctx);
+    if (!record || !available(source)) throw Error('只能转发当前会话已登记且可读的交付文件。');
+    const base=guard(join(guard('.'),'shared-files',group));
+    await mkdir(base,{recursive:true});
+    const dir=await mkdtemp(join(guard(base),'post-')), path=join(dir,win32.basename(source));
+    try {
+      await copyFile(guard(source),guard(path));
+      recheck();
+      if (!output(source,ctx) || !available(source) || !available(path)) throw Error('文件已变更，请重新选择。');
+      store.atomic(()=>{
+        const seq=store.append(group,author,body).lastInsertRowid;
+        store.run("INSERT INTO reply_links VALUES(?,'shared_author',?)",seq,record.bot);
+        store.run("INSERT INTO reply_links VALUES(?,'files',?)",seq,path);
+        store.run('INSERT INTO files VALUES(?,?)',group,path);
+      });
+    } catch (error) {
+      await unlink(path).catch(()=>{});
+      await rmdir(dir).catch(()=>{});
+      throw error;
+    }
   }
   function deliverables({botId=null,query=''}={},limit=20,ctx={},includeBrief=true) {
     const result=[],seen=new Set();
     for (const row of store.db.prepare(`SELECT t.*,b.name AS botName FROM team_outputs t JOIN bots b ON b.id=t.bot
-      WHERE (? IS NULL OR bot=?) AND NOT EXISTS(SELECT 1 FROM archived_bots a WHERE a.id=b.id)
-      ORDER BY stamp DESC`).iterate(botId,botId)) {
+      WHERE t.chat=? AND (? IS NULL OR bot=?) AND (t.origin='shared' OR NOT EXISTS(SELECT 1 FROM archived_bots a WHERE a.id=b.id))
+      ORDER BY stamp DESC`).iterate(ctx.chat,botId,botId)) {
       const name=win32.basename(row.path),key=row.bot+'\n'+row.path;
       if ((ctx.group && row.origin==='delegation') || seen.has(key) || !name.toLowerCase().includes(query.toLowerCase())) continue;
       seen.add(key);
@@ -166,16 +220,19 @@ export function botWork(store, clock, redact, guard) {
     }
     return result;
   }
-  function readOwn(id,{chatId=null,query='',limit=5}={}) {
+  function readOwn(id,{chatId=null,query='',limit=5}={},ctx={}) {
+    // Cross-room continuity uses selfIndex; detailed excerpts stay with their audience.
+    if (!ctx.chat || (chatId && chatId!==ctx.chat)) return {records:[],excerpts:[]};
+    chatId = ctx.chat;
     const count=Math.max(1,Math.min(10,Math.trunc(limit)||5));
     const access="EXISTS(SELECT 1 FROM chats c,json_each(c.members) m WHERE c.id=w.chat AND m.value=?)";
     const records=store.all(`SELECT origin,state,topic,summary,outputs,started FROM bot_work w WHERE w.bot=?
-      AND (w.origin='delegation' OR ${access}) AND (? IS NULL OR w.chat=?) AND instr(topic||summary,?)>0
-      ORDER BY started DESC,rowid DESC LIMIT ?`,id,id,chatId,chatId,query,count);
+      AND (?=0 OR w.origin<>'delegation') AND (w.origin='delegation' OR ${access}) AND (? IS NULL OR w.chat=?) AND instr(topic||summary,?)>0
+      ORDER BY started DESC,rowid DESC LIMIT ?`,id,Number(!!ctx.group),id,chatId,chatId,query,count);
     const excerpts=store.all(`SELECT m.chat,m.seq,substr(m.body,1,480) AS excerpt FROM messages m JOIN chats c ON c.id=m.chat
       WHERE EXISTS(SELECT 1 FROM json_each(c.members) WHERE value=?) AND (m.author=? OR (c.id=? AND m.author='user'))
       AND (? IS NULL OR m.chat=?) AND instr(m.body,?)>0 ORDER BY m.seq DESC LIMIT ?`,id,id,id,chatId,chatId,query,count);
-    return {records:records.map(({outputs,...r})=>({...r,deliveries:JSON.parse(outputs).slice(0,10)})),excerpts};
+    return {records:records.map(({outputs,...r})=>({...r,deliveries:JSON.parse(outputs).filter(path=>sharedPath(path,ctx)).slice(0,10)})),excerpts};
   }
   function roster(bots,pending,details=true,ctx={}) {
     const recent = new Map(store.all(`SELECT bot,MAX(stamp) AS lastActiveAt,MAX(active) AS busy FROM (
@@ -190,11 +247,17 @@ export function botWork(store, clock, redact, guard) {
       if(details){
         result.recentDeliveries=deliverables({botId:b.id},5,ctx,false);
         const titles={direct:'私聊答复',group:'群内工作',delegation:'同事咨询',assignment:'后台派单',duty:'长期职责',legacy:'历史回复'};
-        result.recentWork=selfIndex({workId:''},b.id).map(r=>({source:r.origin,status:r.state,updatedAt:r.updatedAt,
+        result.recentWork=selfIndex({...ctx,workId:''},b.id).map(r=>({source:r.origin,status:r.state,updatedAt:r.updatedAt,
           goal:r.deliveries?.join('、') || titles[r.origin],deliverables:r.deliveries||[],attribution:r.attribution}));
       }
       return result;
     });
   }
-  return {start,finish,file,inspect,selfIndex,roster,readOwn,deliverables,sharedPath};
+  return {start,finish,file,assertAudience,postFile,audience,
+    inspect:(ctx,viewer,target)=>inspect(audience(ctx),viewer,target),
+    selfIndex:(ctx,id,redact)=>selfIndex(audience(ctx),id,redact),
+    roster:(bots,pending,details,ctx={})=>roster(bots,pending,details,audience(ctx)),
+    readOwn:(id,args,ctx={})=>readOwn(id,args,audience(ctx)),
+    deliverables:(args,limit,ctx={},brief)=>deliverables(args,limit,audience(ctx),brief),
+    sharedPath:(path,ctx)=>sharedPath(path,audience(ctx))};
 }

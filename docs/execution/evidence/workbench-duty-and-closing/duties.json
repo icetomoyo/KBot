@@ -1,0 +1,19 @@
+[
+  {
+    "id": "367fb552-b5f2-4c3f-bece-3142a854a31e",
+    "chat": "2f876ad0-3bef-4ead-8e2f-f2e06805e79d",
+    "bot": "2f876ad0-3bef-4ead-8e2f-f2e06805e79d",
+    "goal": "每日为我制作论文简报：保留论文链接与数据覆盖范围（原有要求照旧保留）。简报最前面增加“精选四篇”板块——最有深度、最有趣、最有传播潜力、最有商业价值各一篇，每篇附论文链接与入选理由；随后给出“综合最佳”一篇及选择理由。执行时间与频率保持原样，不要求现在抓取或试跑。",
+    "kind": "schedule",
+    "period": 3600000,
+    "path": "",
+    "due": 1796263200000,
+    "marker": "",
+    "missed": "merge",
+    "enabled": 1,
+    "state": "就绪",
+    "lastAdvice": "",
+    "calendar": "{\"frequency\":\"daily\",\"time\":\"10:00\"}",
+    "createdBy": null
+  }
+]

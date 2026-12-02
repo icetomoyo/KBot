@@ -52,3 +52,18 @@ test('legacy memory migrates once; each engine receives only its own topic updat
   assert.match(s.log[0].messages.at(-1).content,/定版/);assert.doesNotMatch(s.log[0].messages.at(-1).content,/简短|旧要求/);
   assert.match(s.log[1].messages.at(-1).content,/简短/);assert.doesNotMatch(s.log[1].messages.at(-1).content,/定版/);
 });
+
+test('改目标保留原触发点；暂停时改时间再恢复只在新时刻触发一次',async t=>{
+  const s=await setup(t);
+  const id=await s.app.createDuty({chat:'kbot',bot:'kbot',goal:'旧目标',kind:'schedule',frequency:'daily',time:'10:00'});
+  s.app.toggleDuty({id,enabled:false});
+  await s.app.updateDuty({id,goal:'新目标',time:'11:00'});
+  s.reopen();
+  assert.equal(s.app.snapshot().duties[0].enabled,0);
+  s.app.toggleDuty({id,enabled:true});
+  s.at(4,10,0); await s.app.tick();assert.equal(s.log.length,0);
+  s.at(4,11,0); await s.app.tick();await s.app.tick();
+  assert.equal(s.log.length,1);assert.match(s.log[0].messages.at(-1).content,/新目标/);
+  assert.equal(s.app.snapshot().duties[0].id,id);
+  s.app.deleteDuty(id);s.reopen();s.at(7,11,0);await s.app.tick();assert.equal(s.log.length,1);
+});

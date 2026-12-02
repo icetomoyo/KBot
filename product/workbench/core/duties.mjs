@@ -15,29 +15,45 @@ export function duties(
   store.run("UPDATE duties SET state='待核对', enabled=0 WHERE state='执行中'");
   store.run("UPDATE duties SET state='待补查' WHERE enabled=1 AND state='巡查中'");
   store.run("UPDATE duties SET state='已暂停' WHERE enabled=0 AND state='巡查中'");
-  async function create({
-    chat,
-    bot,
-    goal,
-    kind = 'timer',
-    seconds = 3600,
-    firstAt, frequency, time, weekday,
-    path = '',
-    missed = 'merge',
-  }) {
-    if (!goal?.trim() || !['watch', 'timer', 'schedule'].includes(kind) || !['merge', 'skip'].includes(missed))
+  function definition({goal,kind='timer',seconds=3600,frequency,time,weekday,path='',missed='merge'}) {
+    if (typeof goal!=='string' || !goal.trim() || !['watch','timer','schedule'].includes(kind) || !['merge','skip'].includes(missed))
       throw Error('请说明职责目标和触发条件');
-    if (kind === 'watch' && !isAbsolute(path)) throw Error('请选择需要关注的文件');
-    if (!Number.isFinite(seconds) || seconds < 5 || seconds > 31536000)
-      throw Error('间隔应在 5 秒至一年之间');
-    const marker = kind === 'watch' ? await fingerprint(path,guard) : '';
-    const id = randomUUID(),
-      period = Math.round(seconds * 1000);
-    const calendar=kind==='schedule' ? {frequency,time,weekday} : null;
-    const firstDue = calendar ? nextCalendar(calendar,clock()) : kind === 'timer' && firstAt ? Date.parse(firstAt) : clock() + period;
-    if (!Number.isFinite(firstDue) || firstDue <= clock()) throw Error('首次执行时间应晚于现在');
+    if (kind==='watch' && !isAbsolute(path)) throw Error('请选择需要关注的文件或目录');
+    if (!Number.isFinite(seconds) || seconds<5 || seconds>31536000) throw Error('间隔应在 5 秒至一年之间');
+    const calendar=kind==='schedule' ? JSON.stringify(frequency==='weekly'?{frequency,time,weekday}:{frequency,time}) : null;
+    if (calendar) nextCalendar(JSON.parse(calendar),clock());
+    return {goal:goal.trim(),kind,period:Math.round(seconds*1000),path:kind==='watch'?path:'',missed,calendar};
+  }
+  function nextDue(d,firstAt) {
+    const now=clock();
+    const due=d.calendar ? nextCalendar(JSON.parse(d.calendar),now) : d.kind==='timer' && firstAt ? Date.parse(firstAt) : now+d.period;
+    if (!Number.isFinite(due) || due<=now) throw Error('首次执行时间应晚于现在');
+    return due;
+  }
+  function sameTrigger(a,b) {
+    if(a.kind!==b.kind) return false;
+    if(a.kind==='watch') return a.path===b.path;
+    if(a.kind==='timer') return a.period===b.period;
+    const x=JSON.parse(a.calendar),y=JSON.parse(b.calendar);
+    return x.frequency===y.frequency && x.time===y.time && (x.frequency!=='weekly'||x.weekday===y.weekday);
+  }
+  const collision=()=>Object.assign(Error('该同事在此会话已有相同触发条件的职责。先 list_duties 核对；调整原职责用 manage_duty。确需并行新建独立职责才传 separate=true。'),{code:'E_DUTY_ACTION'});
+  async function create(input, fromTool=false) {
+    const {chat,bot}=input;
+    const d=definition(input);
+    const {goal,kind,period,path,missed,calendar}=d;
+    const marker=kind==='watch'?await fingerprint(path,guard):'';
+    const firstDue=nextDue(d,input.firstAt);
+    if(fromTool) {
+      const matches=store.all('SELECT * FROM duties WHERE chat=? AND bot=? AND kind=?',chat,bot,kind)
+        .filter(row=>sameTrigger(row,d) && (kind!=='timer' || !input.firstAt || row.due===firstDue));
+      const same=matches.find(row=>row.goal===goal && row.missed===missed && row.enabled);
+      if(same) return same.id;
+      if(matches.length && input.separate!==true) throw collision();
+    }
+    const id=randomUUID();
     store.run(
-      'INSERT INTO duties(id,chat,bot,goal,kind,period,path,due,marker,missed,enabled,state,lastAdvice,calendar) VALUES(?,?,?,?,?,?,?,?,?,?,1,?,?,?)',
+      'INSERT INTO duties(id,chat,bot,goal,kind,period,path,due,marker,missed,enabled,state,lastAdvice,calendar,createdBy) VALUES(?,?,?,?,?,?,?,?,?,?,1,?,?,?,?)',
       id,
       chat,
       bot,
@@ -49,8 +65,30 @@ export function duties(
       marker,
       missed,
       '就绪',
-      '', calendar ? JSON.stringify(calendar) : null
+      '', calendar, fromTool ? input.createdBy : null
     );
+    notify();
+    return id;
+  }
+  async function update({id,...patch}) {
+    const get=()=>store.one('SELECT * FROM duties WHERE id=?',id);
+    const old=get();
+    if(!old) throw Error('找不到职责');
+    if(['执行中','巡查中'].includes(old.state)) throw Error('职责本期正在执行，请在完成后修改');
+    const kind=patch.kind ?? old.kind;
+    const calendar=JSON.parse(old.calendar || '{}');
+    const allowed=kind==='schedule' ? ['frequency','time',...((patch.frequency??calendar.frequency)==='weekly'?['weekday']:[])]
+      : kind==='watch'?['path']:['seconds','firstAt'];
+    for(const field of ['frequency','time','weekday','path','seconds','firstAt']) {
+      if(patch[field]!=null && patch[field]!=='' && !allowed.includes(field))
+        throw Object.assign(Error('当前触发方式 '+kind+' 不支持修改 '+field+'，更换方式请同时指定 kind 和对应触发条件。'),{code:'E_DUTY_ACTION'});
+    }
+    const d=definition({...old,...calendar,seconds:old.period/1000,...patch});
+    const reset=!sameTrigger(old,d) || (d.kind==='timer' && patch.firstAt);
+    const marker=reset && d.kind==='watch' ? await fingerprint(d.path,guard) : reset?'':old.marker;
+    if(JSON.stringify(get())!==JSON.stringify(old)) throw Error('职责已变化，请重新核对');
+    store.run('UPDATE duties SET goal=?,kind=?,period=?,path=?,missed=?,calendar=?,due=?,marker=? WHERE id=?',
+      d.goal,d.kind,d.period,d.path,d.missed,d.calendar,reset?nextDue(d,patch.firstAt):old.due,marker,id);
     notify();
     return id;
   }
@@ -71,6 +109,7 @@ export function duties(
             if (closing()) return;
           } catch (e) {
             if (closing()) return;
+            if (JSON.stringify(store.one('SELECT * FROM duties WHERE id=?',d.id))!==JSON.stringify(d)) continue;
             store.run("UPDATE duties SET state='待核对',enabled=0 WHERE id=?",d.id);
             store.append(d.chat,'system','观察已暂停：'+(e.code==='E_PRIVATE_PATH'?'路径属于工作台私有范围。':'请核对目录范围和访问权限。'));
             notify();continue;
@@ -86,6 +125,7 @@ export function duties(
           d.missed === 'skip' &&
           ((wake && (d.kind==='watch' || now>d.due)) || (d.kind==='schedule' && now-d.due>=60000) || (d.kind === 'timer' && now - d.due >= d.period));
         if (!skip && busy(d.chat)) continue;
+        if (JSON.stringify(store.one('SELECT * FROM duties WHERE id=?',d.id))!==JSON.stringify(d)) continue;
         const result = store.run(
           'UPDATE duties SET state=?,due=?,marker=? WHERE id=? AND enabled=1 AND state=?',
           skip ? '就绪' : '巡查中',
@@ -143,5 +183,5 @@ export function duties(
       notify();
     }
   }
-  return { create, tick, runNow };
+  return { create, update, tick, runNow };
 }

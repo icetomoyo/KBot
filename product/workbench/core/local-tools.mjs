@@ -1,5 +1,5 @@
 import { opendir, readFile } from 'node:fs/promises';
-import { join, relative, sep } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { readablePathGuard } from './path-policy.mjs';
 
 export const schema = (fields, required = Object.keys(fields)) => ({
@@ -64,7 +64,9 @@ export function skillTools({ workspace, privatePaths = [], skills = {}, signal }
     inputSchema: schema({ name: { type: 'string', enum: Object.keys(skills) } }),
     async execute({ name }) {
       if (!Object.hasOwn(skills, name)) throw Error('未知技能');
-      return readFile(readablePathGuard(workspace, privatePaths)(skills[name]), { encoding: 'utf8', signal });
+      const entry = readablePathGuard(workspace, privatePaths)(skills[name]);
+      const text = await readFile(entry, { encoding: 'utf8', signal });
+      return '技能目录（相对资源从这里读取）：' + dirname(entry) + '\n\n' + text;
     },
   }];
 }

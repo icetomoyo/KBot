@@ -89,10 +89,12 @@ export function claudeEngine({executable=process.env.KBOT_CLAUDE_BIN,prefix=[]}=
         return ctx.assertPath(path);
       }
       return [
-        { name:'read_file',effect:'read',description:'读取自己工作目录的 UTF-8 文本或团队已登记的交付文件',inputSchema:schema({path:'工作目录相对路径或交付索引中的路径'}),
-          async execute({path}) {
+        { name:'read_file',effect:'read',description:'分页读取自己工作目录或会话内已获准的 UTF-8 交付文本。用返回的 next 继续。',
+          inputSchema:schema({path:'工作目录相对路径或交付索引中的路径',offset:{type:'integer',minimum:0},length:{type:'integer',minimum:1,maximum:48000}},['path']),
+          async execute({path,offset=0,length=48000}) {
+            if(!Number.isSafeInteger(offset) || offset<0 || !Number.isSafeInteger(length) || length<=0 || length>48000) throw Error('请提供有效的文本读取范围');
             const shared=typeof path==='string' && isAbsolute(path) && ctx.sharedPath?.(path);
-            return JSON.stringify(await readPreview(ctx,shared ? ctx.assertPath(path) : target(path)));
+            return JSON.stringify(await readPreview(ctx,shared ? ctx.assertPath(path) : target(path),offset,length));
           } },
         { name:'write_file',effect:'write',description:'在自己的工作目录写入 UTF-8 文本',inputSchema:schema({path:'相对路径',content:'正文'}),
           async execute({path,content}) {const file=target(path);await writeFile(file,content,{signal:ctx.signal});return file;} },
@@ -114,7 +116,8 @@ export function claudeEngine({executable=process.env.KBOT_CLAUDE_BIN,prefix=[]}=
       turn.signal?.throwIfAborted();
       const cwd=turn.workspace || join(home,'probe');mkdirSync(cwd,{recursive:true});
       // Delegations carry private materials and have different audiences even inside the same group.
-      const key=turn.delegated ? null : turn.sessionKey;
+      // Group participants and allowed materials can change between turns. Only the Host's current group transcript is shared.
+      const key=turn.delegated || turn.group ? null : turn.sessionKey;
       const previous=key && binding(db=>db.prepare('SELECT id FROM bindings WHERE chat=? AND bot=?').get(key.chatId,key.botId))?.id;
       const bridge=turn.tools?.length ? await openTools(turn) : null;
       try {
@@ -127,7 +130,7 @@ export function claudeEngine({executable=process.env.KBOT_CLAUDE_BIN,prefix=[]}=
         if(previous) args.push('--resume',previous);
         if(!key) args.push('--no-session-persistence');
         // Other members can speak while this Bot is away. The Host transcript is authoritative for groups.
-        const context=previous && !turn.group ? turn.messages.slice(-1) : turn.messages;
+        const context=previous ? turn.messages.slice(-1) : turn.messages;
         const result=await runProcess(bin,args,JSON.stringify(context),cwd,turn);
         turn.signal?.throwIfAborted();
         if(key && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(result.session_id))

@@ -329,10 +329,7 @@ const settings = softwareSettings({
   action,
   notice,
   confirmAction,
-  integrations: (p) => {
-    const { button, line } = controls(p);
-    drawIntegrations(button, line);
-  },
+  integrations: drawIntegrations,
   onClose: () => {
     $('sidebar').hidden = collapsed;
     document.querySelector('aside').hidden = !drawer.mode;

@@ -2329,3 +2329,14 @@ dialog header {
     transition-duration: 0.01ms !important;
   }
 }
+
+.integration-section { margin: 0 0 1.5rem; }
+.integration-section > header, .integration-item, .integration-actions {
+  display: flex; align-items: center; gap: .5rem; flex-wrap: wrap;
+}
+.integration-section > header, .integration-item { justify-content: space-between; }
+.integration-section h3 { margin: .5rem 0; }
+.integration-section > p, .integration-item small { color: var(--text-muted); font-size: .9em; }
+.integration-item { border-top: 1px solid var(--border); padding: .8rem 0; }
+.integration-item > div:first-child { min-width: 0; flex: 1 1 14rem; }
+.integration-item small { display: block; overflow-wrap: anywhere; margin-top: .2rem; }

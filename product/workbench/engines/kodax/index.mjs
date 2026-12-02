@@ -170,6 +170,9 @@ function toolFailure(error, name) {
     return [`命令执行失败（退出码 ${code}）。请检查命令与参数。`, error.safeSummary].filter(Boolean).join('\n');
   }
   switch (code) {
+    case 'E_DUTY_ACTION': return ['manage_duty','schedule_task'].includes(name) ? error.message : '职责操作未完成。';
+    case 'E_GROUP_ACTION': return ['list_groups','create_group','update_group','delete_group','group_post'].includes(name)
+      ? error.message : '群操作未完成，请核对目标群。';
     case 'E_BOT_UNKNOWN': return '找不到指定同事。请用 list_bots 核对当前同事及 ID，或向用户确认人选。';
     case 'E_IMAGE_REF': return '图片引用无效、已清除或不属于本次会话中交给你的附件。请使用消息所附的原始引用。';
     case 'E_BOT_VISION': return '目标同事当前模型不支持图片输入。请用 list_bots 查找已配置且能接收图片的同事，或调整方案。';
@@ -231,8 +234,19 @@ async function runSdk(turn) {
   const apiKey = connection.apiKey?.trim();
   if (!model || !apiKey) throw new Error('请在此供应商的卡片中配置有效的 API Key');
   const instructions = [`你是 ${bot.name}。`, bot.role].filter(Boolean).join('\n');
-  if (!singleRequest && !turn.lightweight)
-    return managedTurn(turn, provider, instructions, toolFailure, modelFailure);
+  if (!singleRequest && !turn.lightweight) {
+    // DeepSeek serves the same credential and model over both wire formats.
+    // Only the canonical built-in provider may switch. Custom URLs stay pinned.
+    const recoverProvider = provider.name === 'deepseek' && connection.protocol === 'anthropic' &&
+      normalizeBaseUrl(connection.baseUrl) === 'https://api.deepseek.com/anthropic' &&
+      ['deepseek-flash','deepseek-v4-pro'].includes(model) ? () => createCustomProvider({
+        name: 'kbot-workbench-deepseek-chat-' + model, model, protocol:'openai',
+        baseUrl:'https://api.deepseek.com',apiKeyEnv:'KBOT_WORKBENCH_REQUEST_KEY',
+        reasoningPreset:model==='deepseek-flash'?'deepseek-v4-flash-openai':'deepseek-v4-pro-openai',
+        imageInput:supportsImages(connection),maxOutputTokensField:'max_tokens',
+      }) : undefined;
+    return managedTurn(turn, provider, instructions, toolFailure, modelFailure,recoverProvider);
+  }
   const result = await runWithProviderCredential(provider.name, apiKey, () => provider.stream(
     messages, [], instructions, undefined, {
       modelOverride: model, maxOutputTokensOverride: singleRequest ? 128 : 512,
