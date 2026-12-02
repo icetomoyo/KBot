@@ -1,5 +1,6 @@
 import { open, stat } from 'node:fs/promises';
 import { basename, extname, isAbsolute } from 'node:path';
+import { officeType } from './file-types.js';
 
 const imageTypes = {
   '.png': 'image/png',
@@ -17,6 +18,8 @@ export async function describePath(path) {
     value: path,
   };
   const type = imageTypes[extname(path).toLowerCase()];
+  const format=info.isFile() && officeType(path);
+  if(format) ref.documentType=format;
   if (!type || info.isDirectory()) return ref;
   if (!info.isFile() || info.size > 12 * 1024 * 1024) throw Error('请选择小于 12 MB 的图片');
   const f = await open(path);

@@ -133,6 +133,9 @@ const server = createServer(async (req, res) => {
   const groupRequest = history.findLast(m=>m.role==='user')?.content;
   if (verifyCheckpoint && !body.tools?.length) {
     out = {content:'当前目标：核对桌面步骤。\n已确认结论与约束：保留历史。\n涉及文件与交付路径：无。\n未完成待办：核实新话题。'};
+  } else if (typeof groupRequest==='string' && groupRequest.includes('核对表内的入库数量')) {
+    out=latest.role==='tool' ? {content:latest.content.includes('734')?'清单实际入库 734。':'未读到入库数量。'} :
+      tool('read_document',{path:join(root,'核对清单.csv')});
   } else if ((out=debate.reply(body,history) ?? handoffs.reply(body,history,tool))) {
     // Focused desktop cases use the same streaming endpoint and Host.
   } else if(history.some(m=>m.role==='system' && JSON.stringify(m.content).includes('为当前群'))) {
@@ -1788,6 +1791,28 @@ async function verifyOffline(ev) {
       && Boolean(divider.compareDocumentPosition(latest) & Node.DOCUMENT_POSITION_FOLLOWING);
   })()`);
   assert.ok(positioned, '原话题消息、分割线、新话题回复应按原顺序显示');
+  const officePath=join(root,'核对清单.csv');
+  await writeFile(officePath,'批次,实际入库,说明\r\n甲,734,"两处,已核对"\r\n乙,12,正常\r\n');
+  await ev('document.querySelector("#input").focus()');
+  await ev.typeText('请核对表内的入库数量。');
+  await ev.dropFiles([officePath]);
+  await until(()=>ev('document.querySelector("#input .ref-file .document-badge")?.textContent==="CSV" && !document.querySelector("#send").disabled'),'真实拖入表格后未识别 CSV 徽标');
+  await click('send');
+  await until(()=>ev('document.querySelector("#thread .message:last-child .message-body")?.textContent.includes("清单实际入库 734")'),'附表回合没有通过文档工具读到实际单元格');
+  await ev('([...document.querySelectorAll("#thread .ref-file")].find(chip=>chip.title==='+JSON.stringify(officePath)+'))?.querySelector("button").click()');
+  await until(()=>ev('document.querySelector("#delivery").open && document.querySelector("#deliveryBody table")?.textContent.includes("两处,已核对")'),'历史文档引用没有打开安全表格预览');
+  assert.equal(await ev('document.querySelector("#openOriginal").textContent'),'用系统应用打开');
+  for(const theme of ['paper','obsidian','porcelain']) {
+    assert.ok(await ev(`(() => {
+      const select=document.querySelector('#themeSelect');
+      select.value=${JSON.stringify(theme)};select.dispatchEvent(new Event('change'));
+      const dialog=document.querySelector('#delivery');
+      const cell=dialog.querySelector('td'), button=dialog.querySelector('#openOriginal');
+      return document.documentElement.dataset.theme===select.value && cell?.getBoundingClientRect().height>0 &&
+        button.getBoundingClientRect().bottom<=dialog.getBoundingClientRect().bottom;
+    })()`),'文档预览在主题 '+theme+' 下显示异常');
+  }
+  await click('closeDelivery');
   await click('settings');
   await click('usagePage');
   for (const days of [7,1,30]) {

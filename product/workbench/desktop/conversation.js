@@ -1,5 +1,6 @@
 import { appendProgressNotes, foldedNoteIds, liveWorkLog, parallelHeading, processSummary, progressForReplies, visibleSteps } from './work-progress.js';
 import { webLink } from './web-link.mjs';
+import { officeType } from './file-types.js';
 import { showPlan } from './work-plan.js';
 import { insertTopicDividers } from './chat-context.js';
 import { transcriptReader } from './transcript-reader.js';
@@ -132,6 +133,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         if (id === 'user' && layout?.some((p) => typeof p !== 'string')) {
           body.append(messageWithRefs(layout, (p, pos) => editor.chip(p, false, action(async (ref) => {
             if (ref.kind === 'image') openImage(ref.label, await call('messageImage', { chat: c.id, seq: m.seq, pos }));
+            else if (ref.kind==='file' && officeType(ref.value)) await showDelivery(c.id,ref.value);
             else notice(ref.value);
           }))));
         } else body.append(renderMarkdown(m.body));
@@ -430,33 +432,55 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     const name = document.createElement('b');
     name.textContent = path.split(/[\\/]/).pop();
     const hint = document.createElement('small');
-    hint.textContent = '本机文件　↗ 打开';
+    const format=officeType(path);
+    hint.textContent = format ? format+'　预览' : '本机文件　↗ 打开';
     btn.append(name, hint);
     btn.onclick = action(() => showDelivery(chat,path));
     return btn;
   }
   async function showDelivery(chat,path,previewOnly=false) {
-      const request=++previewRevision;
-      const supported=/\.(md|txt|html?)$/i.test(path);
-      if (!supported && !previewOnly) return call('openFile', { chat, path });
-      const data = supported ? await call('previewDelivery', { chat, path }) : null;
-      if(request!==previewRevision || (previewOnly && !$('directory').open)) return;
-      delivery = { chat, path };
-      $('deliveryName').textContent = path.split(/[\\/]/).pop();
-      const plainText = /\.txt$/i.test(path);
-      $('deliveryBody').classList.toggle('plain-text', plainText);
-      if (!data) $('deliveryBody').textContent='此格式暂无工作台预览。';
-      else if (plainText) $('deliveryBody').textContent = data.text;
-      else $('deliveryBody').replaceChildren(renderMarkdown(data.text, { html: /\.html?$/i.test(path), report: /\.md$/i.test(path) }));
-      $('openOriginal').textContent = /\.html?$/i.test(path) ? '在文件夹中显示' : '用系统应用打开';
-      if (data?.more)
-        $('deliveryBody').append(document.createTextNode('… 文件较长，可用系统应用查看全文。'));
-      $('delivery').showModal();
-      if (/\.md$/i.test(path)) void enhanceReport($('deliveryBody'));
+    const request=++previewRevision, format=officeType(path);
+    const supported=format || /\.(md|txt|html?)$/i.test(path);
+    if (!supported && !previewOnly) return call('openFile', { chat, path });
+    const dialog=$('delivery'), body=$('deliveryBody'), original=$('openOriginal');
+    $('deliveryName').textContent = path.split(/[\\/]/).pop();
+    original.textContent = /\.html?$/i.test(path) ? '在文件夹中显示' : '用系统应用打开';
+    if(format) {
+      body.textContent='正在提取 '+format+' 内容…';
+      original.disabled=true;
+      if(!dialog.open) dialog.showModal();
+    }
+    let data;
+    try {
+      if(supported) data=await call('previewDelivery', { chat, path });
+    } catch(error) {
+      if(request!==previewRevision) return;
+      if(!format) throw error;
+      body.textContent=error.message;
+      // A damaged or encrypted document can still open in its native app.
+      delivery={chat,path}; original.disabled=false;
+      return;
+    }
+    if(request!==previewRevision) return;
+    if(previewOnly ? !$('directory').open : selected!==chat) {
+      if(format && dialog.open) dialog.close();
+      return;
+    }
+    delivery = { chat, path }; original.disabled=false;
+    const plainText = /\.txt$/i.test(path);
+    body.classList.toggle('plain-text', plainText);
+    if (!data) body.textContent='此格式暂无工作台预览。';
+    else if (plainText) body.textContent = data.text;
+    else body.replaceChildren(renderMarkdown(data.text, { html: /\.html?$/i.test(path), report: /\.md$/i.test(path) }));
+    if (data?.more) body.append(document.createTextNode('… 文件较长，可用系统应用查看全文。'));
+    if(!dialog.open) dialog.showModal();
+    if (/\.md$/i.test(path)) void enhanceReport(body);
   }
   $('closeDelivery').onclick = () => $('delivery').close();
   $('openOriginal').onclick = action(() => call('openFile', delivery));
   $('delivery').onclose = () => {
+    if($('delivery').open) return;
+    previewRevision++;
     $('deliveryBody').replaceChildren();
     delivery = null;
   };

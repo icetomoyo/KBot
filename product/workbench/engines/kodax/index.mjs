@@ -171,6 +171,8 @@ function toolFailure(error, name, fallback = '工具执行失败。请检查参�
     return [`命令执行失败（退出码 ${code}）。请检查命令与参数。`, error.safeSummary].filter(Boolean).join('\n');
   }
   switch (code) {
+    case 'E_DOCUMENT_TOOL': return '此文件为办公文档，请使用 read_document 按页或工作表读取；若工具未列出，请用户先引用此文档。';
+    case 'E_DOC_PARSE': return name==='read_document' ? error.message : '文档无法解析。';
     case 'E_TEAM_ACTION': return ['manage_task','manage_bot','manage_group','group_post','manage_duty','memory','team_roster','inspect_work'].includes(name)
       ? error.message : '当前场景不能执行该团队操作。';
     case 'E_BOT_ACTION': return name === 'manage_bot' ? error.message : '同事设置未更改。';

@@ -1742,6 +1742,17 @@ aside > header {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.document-badge {
+  display: inline-block;
+  flex: none;
+  margin-inline-end: 4px;
+  padding: 1px 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  color: var(--text-active);
+  font: 600 10px/1.35 var(--font-mono);
+}
 .ref-skill {
   background: var(--chip-skill-bg);
   color: var(--chip-skill-text);

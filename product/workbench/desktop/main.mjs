@@ -180,9 +180,9 @@ async function start() {
       return (await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'] }))
         .filePaths;
     if (op === 'openFile' || op === 'revealFile') {
-      const path = await invoke('validateDelivery', args);
+      const path = await invoke(op==='revealFile' ? 'validateDelivery' : 'validatedFile', args);
       const ext = extname(path).toLowerCase();
-      if (op === 'revealFile' || !['.txt', '.md', '.pdf', '.csv', '.xlsx', '.docx', '.json', '.tsv'].includes(ext)) {
+      if (op === 'revealFile' || !['.txt', '.md', '.pdf', '.csv', '.xlsx', '.docx', '.pptx', '.json', '.tsv'].includes(ext)) {
         shell.showItemInFolder(path);
         return;
       }

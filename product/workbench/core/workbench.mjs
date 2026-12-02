@@ -2,7 +2,7 @@ import {numberedStatement} from './close-debate.mjs';
 import { groupPlan } from './group-plan.mjs';
 import { join } from 'node:path';
 import { turnRunner } from './turn-runner.mjs';
-import { botWork } from './bot-work.mjs';
+import { botWork, deliveryInfo } from './bot-work.mjs';
 import { teamAssignments } from './team-assignments.mjs';
 import { teamOperations as createTeamOperations } from './team-operations.mjs';
 import { engineRegistry } from '../engines/registry.mjs';
@@ -21,6 +21,7 @@ import { chatCheckpoints } from './chat-checkpoints.mjs';
 import { tokenUsage } from './token-usage.mjs';
 import { teamOverview } from './team-overview.mjs';
 import { desktopSearch } from './search.mjs';
+import { documentExtractor, isOfficeDocument } from './document-extract.mjs';
 import { skillPackages } from './skill-packages.mjs';
 import { integrationSettings } from './integration-settings.mjs';
 import { messageParts } from './message-parts.mjs';
@@ -59,6 +60,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     'workbench.sqlite-wal',
     'workbench.sqlite-shm',
     'mcp-cache',
+    'doc-cache',
     'engine-state',
   ].map((f) => join(root, f)).concat(enginePrivatePaths);
   const pending = new Map(),
@@ -107,8 +109,21 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
   const chat = (id) => s.one('SELECT * FROM chats WHERE id=?', id);
   const usage = tokenUsage(s,clock,auth.redact);
   const modelSettings = modelConnections({ s, auth, engines, root, changed, usageEvents:usage.events });
-  const work = botWork(s,clock,auth.redact,readablePathGuard(root,privatePaths));
-  const search = desktopSearch(s,readablePathGuard(root,privatePaths),auth.redact);
+  const dataGuard = readablePathGuard(root,privatePaths);
+  const work = botWork(s,clock,auth.redact,dataGuard);
+  const search = desktopSearch(s,dataGuard,auth.redact);
+  const extractDocument = documentExtractor({guard:dataGuard,cacheDir:join(root,'doc-cache')});
+  function validatedFile({chat,path}) {
+    if (isOfficeDocument(path) && chat && s.one(`SELECT 1 FROM message_parts p
+      JOIN messages m ON m.seq=p.seq,json_each(p.layout) j
+      WHERE m.chat=? AND m.author='user' AND j.type='object' AND j.value->>'kind'='file'
+        AND j.value->>'value'=? LIMIT 1`,chat,path)) {
+      const info=deliveryInfo(path,dataGuard,auth.redact);
+      if (!info) throw Error('引用文档已移除或不在允许范围内。');
+      return info.canonical;
+    }
+    return search.validateDelivery({chat,path});
+  }
   const { judge, choices, connection, publicBot } = modelSettings;
   const assignments=teamAssignments({s,work,queue,bot,publicBot,parts,drain,changed,redact:auth.redact,guard:readablePathGuard(root,privatePaths)});
   const teamOperations=createTeamOperations({s,bot,active,queue,assignments,stop,drain,changed});
@@ -268,7 +283,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
   const execute = turnRunner({
     root, s, auth, active, live, parts, integrations, extras, privatePaths, engineFor, modelSettings, memories, work, pending, assignments,
     management, bot, chat, botAdmin, permit, activity, event, changed, clock,
-    onContextUsage:(chat,usage)=>{contextUsage.set(chat,usage);changed();}, usageEvents:usage.events,
+    extractDocument, onContextUsage:(chat,usage)=>{contextUsage.set(chat,usage);changed();}, usageEvents:usage.events,
     teamOperations, dutyActions: {create:v=>scheduler.create(v,true),update:v=>scheduler.update(v),toggle:toggleDuty,remove:deleteDuty,suggestion}, toolsVersion: () => integrationVersion,
   });
   function initialResponder(c, members, actor, text) {
@@ -743,7 +758,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     changed();
   }
   return {
-    ...backupData(root,readablePathGuard(root,privatePaths)),
+    ...backupData(root,dataGuard),
     ...management,
     ...search,
     usageSummary:usage.summary,
@@ -767,8 +782,13 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     messageImage: parts.image,
     imageInputIssue,
     snapshot,
+    validatedFile,
     async previewDelivery({ chat, path }) {
-      path = search.validateDelivery({chat,path});
+      path = validatedFile({chat,path});
+      if (isOfficeDocument(path)) {
+        const preview=await extractDocument({path});
+        return {text:auth.redact(preview.text),more:preview.more};
+      }
       if (!/\.(md|txt|html?)$/i.test(path))
         throw Error('请选择当前会话的文本交付文件');
       const data = await readPreview({ workspace: root, privatePaths }, path);

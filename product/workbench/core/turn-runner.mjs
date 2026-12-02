@@ -8,6 +8,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { skillTools, schema } from './local-tools.mjs';
 import { readablePathGuard } from './path-policy.mjs';
+import { documentTool } from './document-tools.mjs';
+import { isOfficeDocument } from './document-extract.mjs';
 
 function webTarget(name, args) {
   const page = value => {
@@ -30,13 +32,14 @@ function toolTarget(name, args, bot, plan, native) {
     return /^(git|npm)(\.exe|\.cmd)?$/i.test(program) && /^(status|diff|log|show|test|run|install)$/.test(match[4])
       ? program+' '+match[4] : program;
   }
-  if (['read_file','write_file','edit_file','multi_edit','insert_after_anchor','undo','list_files','search_files'].includes(name)) {
+  if (['read_file','read_document','write_file','edit_file','multi_edit','insert_after_anchor','undo','list_files','search_files'].includes(name)) {
     const search = name==='list_files' || name==='search_files';
     const file = String(args.path || '').split(/[\\/]/).filter(Boolean).at(-1) || (search ? '工作目录' : '');
     const page = Number.isInteger(args.offset) && (native && name==='read_file' ? '起始行 ' : '偏移 ')+args.offset;
     const character = Number.isInteger(args.line_offset) && '行内字符偏移 '+args.line_offset;
     const lines = native && name==='read_file' && Number.isInteger(args.limit) && '最多 '+args.limit+' 行';
-    return [file,search && (args.pattern || args.query),name==='search_files' && args.glob,page,character,lines].filter(Boolean).join(' · ');
+    return [file,name==='read_document' && args.sheet,name==='read_document' && args.pageStart && '第 '+args.pageStart+' 页',
+      search && (args.pattern || args.query),name==='search_files' && args.glob,page,character,lines].filter(Boolean).join(' · ');
   }
   if (name==='update_group') {
     const before=plan.expected, parts=[before.title===plan.title ? plan.title : before.title+' → '+plan.title];
@@ -86,7 +89,7 @@ function withTurnContext(messages, time, memory, notes, recent, deliveries, scop
 
 export function turnRunner({ root, s, auth, active, live, parts, integrations, extras, privatePaths,
   engineFor, memories, work, pending, assignments, management, botAdmin, teamOperations, modelSettings: { connection, publicBot }, bot, chat,
-  permit, activity, event, changed, clock, dutyActions, toolsVersion, onContextUsage, usageEvents }) {
+  permit, activity, event, changed, clock, dutyActions, toolsVersion, onContextUsage, usageEvents, extractDocument }) {
   const mk = (name, effect, description, fields, execute, required) => ({
     name,
     effect,
@@ -126,6 +129,15 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
       workspace, skills: settings.skills, privatePaths, signal:ctx.signal, redact:protectedOutput.redact,
     };
     const engineTools = [...(engine.nativeTools?.(toolContext) || []), ...skillTools(toolContext)];
+    const summaryFiles=ctx.synthesis && assignments.summaryFiles(ctx.synthesis,ctx.chat,b.id);
+    if (!ctx.noTools) {
+      const paths=summaryFiles || [
+        ...(!ctx.nested && ctx.selectedFiles || []), ...(!ctx.nested && ctx.assignment?.files || []),
+        ...s.all('SELECT path FROM files WHERE chat=?',ctx.chat).map(f=>f.path),
+      ];
+      const doc=documentTool(paths,assertPath,extractDocument);
+      if (doc) engineTools.push(doc);
+    }
     if (extras) engineTools.push(...await extras.tools({
       bot:b,settings,cacheDir:join(root,'mcp-cache'),workspace,signal:ctx.signal,redact:protectedOutput.redact,
     }));
@@ -222,9 +234,8 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
         owner
       );
     }
-    const summaryFiles=ctx.synthesis && assignments.summaryFiles(ctx.synthesis,ctx.chat,b.id);
-    const offered = summaryFiles ? built.filter(t=>summaryFiles.length && (t.kind || t.name)==='read_file') : ctx.noTools ? [] : ctx.discussion ? built.filter(t =>
-      ['team_roster','get_bot_work','list_team_deliverables','read_my_work','read_file','resume_assignment'].includes(t.kind || t.name)) : built;
+    const offered = summaryFiles ? built.filter(t=>summaryFiles.length && ['read_file','read_document'].includes(t.kind || t.name)) : ctx.noTools ? [] : ctx.discussion ? built.filter(t =>
+      ['team_roster','get_bot_work','list_team_deliverables','read_my_work','read_file','read_document','resume_assignment'].includes(t.kind || t.name)) : built;
     const admittedTools = offered.map((entry) => {
       async function admit(args, targetHint, engineTextPage = false) {
         // rc.7 advertises native batch edit and todo lookup through their canonical schemas.
@@ -232,6 +243,8 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
           : entry.native && entry.name === 'todo_list' && args.id ? 'todo_get' : entry.kind || entry.name;
         const t = { ...entry, name: kind };
         if (['read_file','write_file','edit_file','multi_edit','insert_after_anchor'].includes(kind) && args.path && !engineTextPage) assertPath(args.path,kind!=='read_file');
+        if (kind==='read_file' && !engineTextPage && isOfficeDocument(args.path))
+          throw Object.assign(Error('请引用此文档，并用 read_document 按页或工作表读取。'),{code:'E_DOCUMENT_TOOL'});
         const groupPlan = entry.prepare?.(args);
         if (groupPlan?.noChange) t.effect = 'read';
         const hint =
@@ -249,7 +262,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
           team_roster:'查看同事名册',manage_bot:'管理同事', read_group_recent:'查阅群讨论', task_status:'查看任务',
           cancel_task:'停止任务',run_duty_now:'立即运行职责',decide_duty_suggestion:'处理职责建议',
           create_group:'建群', list_groups:'查找群聊', update_group:'修改群聊', delete_group:'删除群聊', group_post:'发布群消息',
-          read_file: '读取文件',
+          read_file: '读取文件', read_document:'读取文档',
           edit_file: '局部编辑文件', multi_edit: '批量编辑文件', insert_after_anchor: '按锚点插入',
           undo: '撤销本轮文件修改', todo_create: '新增待办', todo_update: '更新待办',
           todo_list: '查看待办列表', todo_get: '查看待办',

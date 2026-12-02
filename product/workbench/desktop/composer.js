@@ -1,3 +1,4 @@
+import { officeType } from './file-types.js';
 const textNode = (text) => document.createTextNode(text);
 const pathList = (text) =>
   text
@@ -61,6 +62,12 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
     label.type = 'button';
     label.className = 'ref-label';
     label.textContent = { file: '▤ ', folder: '▱ ', skill: '/ ', mcp: 'MCP · ', bot: '@', image: '' }[ref.kind] + ref.label;
+    const kind=ref.kind==='file' && (ref.documentType || officeType(ref.value));
+    if(kind) {
+      const badge=document.createElement('span');
+      badge.className='document-badge';badge.textContent=kind;
+      label.replaceChildren(badge,ref.label);
+    }
     if (ref.kind === 'image') {
       const img = document.createElement('img');
       img.src = ref.thumb;
@@ -212,6 +219,11 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
       paths.add(path);
       const name = path.split(/[\\/]/).pop() || path;
       const option = button(name, () => insertAsync(() => loadPaths([path]), insertion), null, source + ' · ' + path);
+      const format=officeType(path);
+      if(format) {
+        const badge=document.createElement('span');
+        badge.className='document-badge';badge.textContent=format;option.prepend(badge);
+      }
       fileSection.append(option);
     };
     if (token?.mark === '$') {

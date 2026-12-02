@@ -19,7 +19,7 @@ const app = workbench({ root, engines, extras, enginePrivatePaths, emit: (e) => 
 engines.ready.then(() => send({ event: { type:'changed' } }));
 const allowed = new Set([
   'teamOverview',
-  'searchMessages','listDeliverables','validateDelivery',
+  'searchMessages','listDeliverables','validateDelivery','validatedFile',
   'snapshot','setReadingSize','setDefaultNewBotMode','usageSummary',
   'dataSummary','exportBackup',
   'previewDelivery',
