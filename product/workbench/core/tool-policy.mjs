@@ -19,7 +19,7 @@ function decision(raw) {
   } catch { return 'ask'; }
 }
 
-export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, pending, event, changed, activity, usageEvents }) {
+export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, pending, event, changed, activity, usageEvents, clock = Date.now }) {
   function approve(ctx, b, label, detail) {
     return new Promise((resolve, reject) => {
       const id = randomUUID(),
@@ -45,6 +45,7 @@ export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, p
         chain: [...(ctx.policyChain || []),...ctx.chain],
         label,
         detail,
+        createdAt:clock(),
         settle: finish,
       });
       event({

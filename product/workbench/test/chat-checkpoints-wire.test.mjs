@@ -56,7 +56,7 @@ test('KodaX 实际报文遵守压缩和新话题分界，桌面历史保留全�
   assert.equal(wire.length, 0);
 
   const held = send('等待返回');
-  await entered.promise;
+  await Promise.race([entered.promise,held.then(()=>assert.fail('回环未停在待返回请求'))]);
   try {
     await assert.rejects(async () => app.startNewTopic('kbot'));
     await assert.rejects(async () => app.compactChat('kbot'));

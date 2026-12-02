@@ -28,7 +28,7 @@ export function chatCheckpoints({ s, active, changed, drain, reset, summarize, r
     const controller = new AbortController();
     const id = randomUUID();
     const participants = new Set(JSON.parse(room.members));
-    active.set(chat, { turnId:id, controller, participants });
+    active.set(chat, { turnId:id, controller, participants, kind, started:clock() });
     changed();
     try {
       let summary = kind === 'compact' && previous?.kind === 'compact' ? previous.summary : '';

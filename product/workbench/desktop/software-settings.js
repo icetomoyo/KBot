@@ -14,6 +14,7 @@ export function softwareSettings({
   notice,
   confirmAction,
   integrations,
+  onOpen,
   onClose,
 }) {
   let section,
@@ -35,6 +36,7 @@ export function softwareSettings({
     else $('input').focus();
   }
   function open(page = 'connections', first = false, service) {
+    onOpen?.();
     if (!section) opener = document.activeElement;
     firstRun = first;
     section = page;

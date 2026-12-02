@@ -19,6 +19,7 @@ import { duties } from './duties.mjs';
 import { chatManagement } from './chat-management.mjs';
 import { chatCheckpoints } from './chat-checkpoints.mjs';
 import { tokenUsage } from './token-usage.mjs';
+import { teamOverview } from './team-overview.mjs';
 import { skillPackages } from './skill-packages.mjs';
 import { integrationSettings } from './integration-settings.mjs';
 import { messageParts } from './message-parts.mjs';
@@ -258,7 +259,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
       helper, helperPhase: entry.helperPhase, helperLabel: entry.helperLabel, started: entry.started, steps: entry.steps.slice(),
       turnId:entry.turnId, progress:entry.progress });
   }
-  const permit = toolPolicy({ bot, chat, engineFor, connection, judgeBot: () => judge() && s.one('SELECT id AS connection,engine FROM connections WHERE id=?', judge()), auth, pending, event, changed, activity, usageEvents:usage.events });
+  const overview=teamOverview({s,pending,active,live,redact:auth.redact});
+  const permit = toolPolicy({ bot, chat, engineFor, connection, judgeBot: () => judge() && s.one('SELECT id AS connection,engine FROM connections WHERE id=?', judge()), auth, pending, event, changed, activity, usageEvents:usage.events, clock });
   const botAdmin = botAdministration({s,bot,work,modelSettings,pending,management,defaultNewBotMode,setDefaultNewBotMode,
     botCreation,prepareProfile,writeProfiles,saveBot});
   const execute = turnRunner({
@@ -576,6 +578,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
 
     return {
       checkpoints:checkpoints.list(id), contextUsage:contextUsage.get(id) ?? null,
+      overviewBadge:overview.badge(),
       bots: work.roster(s.all(
         'SELECT id,name,role,connection,model,mode,engine,effort FROM bots WHERE id NOT IN (SELECT id FROM archived_bots)'
       ),pending,false),
@@ -740,6 +743,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     ...backupData(root,readablePathGuard(root,privatePaths)),
     ...management,
     usageSummary:usage.summary,
+    teamOverview:overview.read,
     startNewTopic:checkpoints.startNewTopic, compactChat:checkpoints.compactChat,
     setReadingSize(value) {
       if (!['14','15','18'].includes(value)) throw Error('请选择有效字号');

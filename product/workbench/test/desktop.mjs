@@ -530,6 +530,11 @@ async function verifyOffline(ev) {
       '找不到 ' + word
     );
   };
+  const centerAction = async (kind, action) => {
+    const selector = '#teamCenter [data-kind="'+kind+'"] [data-action="'+action+'"]';
+    await until(()=>ev('(() => {const b=document.querySelector('+JSON.stringify(selector)+');if(!b || b.disabled || !b.getClientRects().length)return false;b.click();return true;})()'),
+      '总控缺少可用操作 '+kind+'/'+action);
+  };
   const save = async (values) => {
     await ev(
       'Object.entries(' +
@@ -817,9 +822,36 @@ async function verifyOffline(ev) {
   await until(()=>ev('document.querySelector("#thread").innerText.includes("已接到后台派单") && document.querySelector("#recentList").innerText.includes("图文专员 · 等你确认")'),'原私聊或侧栏缺少后台任务状态');
   await send('预算 $500');
   await until(()=>ev('document.querySelector("#thread .message:last-child")?.innerText.includes("已收到预算金额")'),'后台任务阻塞了主 Bot');
-  await btn('#recentList .chat','图文专员');
+  await ev('document.querySelector("#input").focus()');
+  await ev.typeText('总控查看期间保留的草稿');
+  await click('openTeamCenter');
+  await until(()=>ev('document.querySelector("#teamCenter [data-kind=pending]")?.innerText.includes("图文专员")'), '总控未显示其他会话的后台审批');
+  for (const theme of ['paper','obsidian','porcelain']) {
+    const readable = await ev(`(() => {
+      const select = document.querySelector('#themeSelect');
+      select.value='${theme}';select.dispatchEvent(new Event('change',{bubbles:true}));
+      const panel=document.querySelector('#teamCenter'), row=panel.querySelector('[data-kind=pending]');
+      const color = value => (value.match(/[0-9.]+/g) || []).map(Number);
+      const luminance = rgb => rgb.slice(0,3).map(n=>n/255).map(n=>n<=0.04045?n/12.92:((n+0.055)/1.055)**2.4)
+        .reduce((sum,n,i)=>sum+n*[0.2126,0.7152,0.0722][i],0);
+      let parent=row,bg;
+      while(parent){ bg=color(getComputedStyle(parent).backgroundColor);if(bg.length===3 || bg[3]>0.98)break;parent=parent.parentElement; }
+      const [dark,light]=[luminance(color(getComputedStyle(row).color)),luminance(parent?bg:[255,255,255])].sort((a,b)=>a-b);
+      return document.documentElement.dataset.theme==='${theme}' && panel.clientWidth>0 && panel.scrollWidth<=panel.clientWidth+1 &&
+        (light+0.05)/(dark+0.05)>=4.5 && document.documentElement.scrollWidth <= innerWidth+1;
+    })()`);
+    assert.ok(readable,theme+' 主题总控出现横向溢出或正文对比度不足');
+  }
+  await click('returnFromTeam');
+  assert.ok(await ev('document.querySelector("#input").textContent==="总控查看期间保留的草稿" && document.querySelector("#speaker").dataset.chat==="kbot"'));
+  await ev('document.querySelector("#input").replaceChildren();document.querySelector("#input").dispatchEvent(new Event("input",{bubbles:true}))');
+  await click('openTeamCenter');
+  await centerAction('pending','open');
   await until(()=>ev('document.querySelector("#decisions")?.innerText.includes("写入需确认") && document.querySelector("#decisions")?.innerText.includes("KBot")'),'派单审批缺少触发确认的同事和权限');
-  await btn('#decisions button','允许一次');
+  await click('openTeamCenter');
+  await centerAction('pending','allow');
+  await until(()=>ev('!document.querySelector("#teamCenter [data-kind=pending]") && !!document.querySelector("#teamCenter [data-kind=recent]")'), '总控审批后状态未刷新');
+  await click('returnFromTeam');
   await click('primaryBot');
   await until(()=>ev('document.querySelector("#speaker").dataset.chat==="kbot" && [...document.querySelectorAll("#thread .system .file")].some(b=>b.textContent.includes("background-note.md"))'),'后台交付未返回来源私聊');
   assert.equal(await readFile(join(root,'background-note.md'),'utf8'),'本次后台核对为 17 台');
@@ -833,7 +865,12 @@ async function verifyOffline(ev) {
       await send('检查命令审批');
       await until(() => ev('document.querySelector("#decisions").innerText.includes("执行命令")'), '未显示命令审批');
       await assert.rejects(stat(marker), { code: 'ENOENT' });
-      await btn('#decisions button', allow ? '允许一次' : '拒绝');
+      if (allow) await btn('#decisions button','允许一次');
+      else {
+        await click('openTeamCenter');
+        await centerAction('pending','deny');
+        await click('returnFromTeam');
+      }
       const expected = allow ? 'shell-ok [已隐藏]' : '命令未执行';
       await until(() => ev('document.querySelector("#thread").innerText.includes(' + JSON.stringify(expected) + ') && !document.querySelector("#send").disabled'), '未显示命令结果');
     }
@@ -1223,7 +1260,10 @@ async function verifyOffline(ev) {
     () => ev('document.querySelector("#decisions").innerText.includes("需要补查负责人")'),
     '重开没有补查变更'
   );
-  await btn('#decisions button', '忽略');
+  await click('openTeamCenter');
+  await centerAction('suggestion','ignore');
+  await until(()=>ev('!document.querySelector("#teamCenter [data-kind=suggestion]")'), '建议已处理但仍然可见');
+  await click('returnFromTeam');
   await writeFile(notes, '缺负责人，补充第二项。');
   await until(() => dutyChecks === 3, '文件二次变化未触发');
   await until(
@@ -1242,12 +1282,14 @@ async function verifyOffline(ev) {
   await writeFile(notes, '缺负责人，已经暂停');
   await delay(3200);
   assert.equal(dutyChecks, 3);
-  await btn('#panel button', '立即试跑一次');
-  await until(
-    () => ev('document.querySelector("#notice").innerText.includes("试跑已完成")'),
-    '试跑未完成'
-  );
-  assert.equal(dutyChecks, 4);
+  await click('openTeamCenter');
+  await centerAction('duty','run');
+  await until(()=>dutyChecks === 4,'总控试跑未交给职责负责人');
+  await until(()=>ev('window.kbot.call("teamOverview").then(x=>!x.running.length)'), '试跑仍在执行');
+  await centerAction('duty','open');
+  if (!await ev('document.querySelector("#panel").getClientRects().length && !document.querySelector("#panel").hidden'))
+    await click('profile');
+  await btn('#panel button','长期职责');
   await btn('#panel button', '删除职责');
   await save({});
   assert.equal(
@@ -1556,7 +1598,11 @@ async function verifyOffline(ev) {
   await ev('document.querySelector("#input").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}))');
   await until(()=>ev('document.querySelector("#messageQueue").innerText.includes("预算 $500") && !!document.querySelector("#decisions .decision-actions")'), '排队干扰了当前审批');
   await ev.typeText('请先处理新指令');
-  await click('stop');
+  await click('openTeamCenter');
+  await until(()=>ev('document.querySelector("#teamCenter [data-kind=queued]")?.innerText.includes("预算 $500")'),'总控未显示排队中的输入');
+  await centerAction('running','stop');
+  await until(()=>ev('!document.querySelector("#teamCenter [data-kind=running]")'),'总控停止未生效');
+  await click('returnFromTeam');
   await until(()=>ev('!document.querySelector("#delta") && document.querySelector("#messageQueue").innerText.includes("继续队列") && document.querySelector("#send").ariaLabel === "发送" && document.querySelector("#stop").hidden'), '停止后队列应暂停，同时恢复普通发送');
   await captureResearch('queue-paused','#composer');
   assert.equal(await ev('document.querySelector("#input").textContent'),'请先处理新指令');

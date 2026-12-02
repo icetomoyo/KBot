@@ -8,12 +8,14 @@ import {teamForms} from './team-forms.js';
 import {profilePanel} from './profile-panel.js';
 import {conversationView} from './conversation.js';
 import {contextControls} from './chat-context.js';
+import {teamCenter} from './team-center.js';
 let serial=0,timer,collapsed=false;
 const sending = new Set();
 const forms=teamForms({refresh,switchChat,hideComposer:()=>editor.hide()});
 const {botEditor,groupEditor,directoryBots,providerOptions,bindBotModelFields,openDirectory,confirmAction,drawIntegrations}=forms;
 const drawer=profilePanel({forms,refresh,clearComposer:()=>editor.set(),openSettings:()=>settings.open()});
 const {panel,drawPanel,drawerFocus}=drawer;
+const center=teamCenter({switchChat,hideInspector:()=>panel(''),refresh});
 async function refresh() {
   const token = ++serial;
   const v = await call('snapshot', selected);
@@ -30,6 +32,7 @@ const schedule = () => {
   timer = setTimeout(() => refresh().catch((e) => notice(e.message)), 35);
 };
 function switchChat(id) {
+  center.close();
   if (settings.isOpen()) settings.close();
   if (id !== selected) panel('');
   drafts.set(selected, editor.parts());
@@ -96,6 +99,8 @@ function render() {
   $('pinnedSection').hidden = !$('pinnedChats').childElementCount;
   $('recentHeading').hidden = $('pinnedSection').hidden || !$('recentList').childElementCount;
   if (sidebarFocus) $(sidebarFocus)?.focus({preventScroll:true});
+  center.badges(state.overviewBadge);
+  if (center.visible()) { center.schedule(); return; }
   $('head').append(chart(c, 42));
   const heading = document.createElement('div');
   heading.innerHTML =
@@ -149,9 +154,14 @@ window.kbot.on((e) => {
     notice(e.label);
     return;
   }
+  if (center.visible()) {
+    if (e.type==='activity') center.schedule();
+    return;
+  }
   liveEvent(e);
 });
 const send = action(async () => {
+  if ($('workspace').hidden) return;
   const parts = editor.parts();
   if (!parts.some((p) => typeof p !== 'string' || p.trim()) || $('send').disabled || editor.pending)
     return;
@@ -333,6 +343,7 @@ const settings = softwareSettings({
   notice,
   confirmAction,
   integrations: drawIntegrations,
+  onOpen: () => center.close(),
   onClose: () => {
     $('sidebar').hidden = collapsed;
     document.querySelector('aside').hidden = !drawer.mode;
@@ -355,7 +366,7 @@ if (themeSelect) {
 $('settings').onclick = $('services').onclick = () => settings.open();
 $('add').onclick = () => botEditor();
 $('addGroup').onclick = () => groupEditor();
-$('restore').onclick = () => panel('restore');
+$('restore').onclick = () => {center.close();panel('restore');};
 $('profile').onclick = () => panel('profile');
 $('dismiss').onclick = () => panel('');
 $('speaker').onchange = render;

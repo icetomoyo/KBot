@@ -448,6 +448,37 @@ header {
   border-color: var(--border-strong);
   color: var(--text);
 }
+#openTeamCenter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin: -3px 14px 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+#openTeamCenter[aria-pressed="true"] { background: var(--bg-active); color: var(--text-active); }
+.team-badges { display: flex; gap: 3px; }
+.team-badges > span { min-width: 1.5em; padding: 1px 4px; border-radius: 8px; font-variant-numeric: tabular-nums; }
+#teamPendingCount, #teamSuggestionCount { background: var(--status-warn-bg); color: var(--status-warn-text); }
+#teamRunningCount { background: var(--accent-soft); color: var(--text-active); }
+#teamCenter > header { background: var(--bg-header); border-bottom: 1px solid var(--border); }
+#teamCenter h1 { font-size: 16px; }
+#teamCenterContent { overflow-y: auto; padding: 4px clamp(16px,4vw,56px) 24px; }
+#teamCenterContent section { max-width: 1050px; margin: 20px auto 28px; }
+#teamCenterContent h2 { margin: 0; padding-bottom: 7px; font-size: 15px; border-bottom: 1px solid var(--border-strong); }
+#teamCenterContent h3 { margin: 12px 0 2px; color: var(--text-muted); font-size: 12px; }
+#teamCenterContent article { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; border-bottom: 1px solid var(--border); padding: 11px 0; }
+#teamCenterContent article > div:first-child { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+#teamCenterContent :is(small,.team-empty) { display: block; color: var(--text-muted); font-size: 12px; }
+#teamCenterContent small { margin-top: 3px; }
+#teamCenterContent article[data-failed="true"] small { color: var(--status-err); }
+#teamCenterContent details { margin-top: 6px; }
+#teamCenterContent summary { cursor: pointer; font-size: 12px; color: var(--text-secondary); }
+#teamCenterContent pre { max-height: 18em; overflow: auto; white-space: pre-wrap; font-family: var(--font-mono); }
+.team-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.team-actions button { font-size: 12px; padding: 4px 8px; border-color: var(--border); }
+.team-actions button:is([data-action="allow"],[data-action="accept"]) { color: var(--text-active); background: var(--accent-soft); }
 #findChat kbd,
 .close-directory {
   font: 10px/1 var(--font-mono);
