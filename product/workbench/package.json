@@ -32,6 +32,7 @@
     "electron-builder": "26.15.3",
     "jsdom": "26.1.0",
     "katex": "0.16.47",
-    "mermaid": "11.16.0"
+    "mermaid": "11.16.0",
+    "resedit": "1.7.2"
   }
 }

@@ -6,9 +6,9 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdir, mkdtemp, readFile, realpath, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import electron from 'electron';
+import { sourceRuntime } from '../scripts/source-runtime.mjs';
 import JSZip from 'jszip';
 import {handoffFixture} from './desktop-handoffs.mjs';
 import {debateFixture} from './desktop-debate.mjs';
@@ -26,7 +26,7 @@ const ids = {},
 const handoffs=handoffFixture(root);
 const debate=debateFixture();
 const packagedExe = process.argv.slice(2).find(a=>!['--handoffs','--debate','--live-team'].includes(a));
-const executable = packagedExe || electron;
+const executable = packagedExe || await sourceRuntime();
 const appArgs = packagedExe ? [] : [fileURLToPath(new URL('..', import.meta.url))];
 const desktopEnv = { ...process.env, KBOT_WORKBENCH_HOME: root };
 if(liveTeam) {
@@ -489,6 +489,26 @@ async function close() {
   logs = '';
 }
 async function verifyOffline(ev) {
+  if (process.platform === 'win32') {
+    const script = fileURLToPath(new URL('./taskbar-details.ps1', import.meta.url));
+    const {stdout} = await promisify(execFile)('powershell.exe',
+      ['-NoProfile','-File',script,String(child.pid)], {windowsHide:true});
+    const details = JSON.parse(stdout);
+    const appDir = packagedExe ? join(dirname(executable),'resources','app') : resolve(appArgs[0]);
+    assert.equal(details.appId,packagedExe ? 'ai.kodax.kbot.workbench' : 'ai.kodax.kbot.workbench.dev');
+    assert.equal(details.executableName,'KBot.exe');
+    assert.equal(details.productName,'KBot');
+    assert.equal(details.icon,join(appDir,'desktop','icons','kbot.ico')+',0');
+    const pe = await import('resedit');
+    const binary = pe.NtExecutable.from(await readFile(executable),{ignoreCert:true});
+    const {entries} = pe.NtExecutableResource.from(binary);
+    const [group] = pe.Resource.IconGroupEntry.fromEntries(entries);
+    const bytes = image => Buffer.from(image.isRaw() ? image.bin : image.generate());
+    const expected = pe.Data.IconFile.from(await readFile(join(appDir,'desktop','icons','kbot.ico')));
+    assert.deepEqual(group.getIconItemsFromEntries(entries).map(bytes),expected.icons.map(frame=>bytes(frame.data)));
+    assert.equal(details.name,'KBot');
+    assert.equal(details.command,packagedExe ? '"'+executable+'"' : '"'+executable+'" "'+appDir+'"');
+  }
   const click = (id) => ev('document.getElementById(' + JSON.stringify(id) + ').click()');
   const btn = async (selector, word) => {
     await until(

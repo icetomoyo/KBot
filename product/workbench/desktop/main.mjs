@@ -20,7 +20,9 @@ import { describePath, clipboardPaths } from './file-references.mjs';
 import { webLink } from './web-link.mjs';
 const src = (p) => fileURLToPath(new URL(p, import.meta.url));
 const appIcon = src(process.platform === 'win32' ? './icons/kbot.ico' : './icons/kbot.png');
-if (process.platform === 'win32') app.setAppUserModelId('ai.kodax.kbot.workbench');
+const sourceApp = Boolean(process.defaultApp);
+const windowsAppId = sourceApp ? 'ai.kodax.kbot.workbench.dev' : 'ai.kodax.kbot.workbench';
+if (process.platform === 'win32') app.setAppUserModelId(windowsAppId);
 if (process.env.KBOT_WORKBENCH_HOME)
   app.setPath('userData', join(process.env.KBOT_WORKBENCH_HOME, 'desktop'));
 const single = app.requestSingleInstanceLock();
@@ -85,9 +87,10 @@ async function start() {
     /* Keep the Host alive until the tray Quit action. */
   });
   await app.whenReady();
-  const runtime = app.isPackaged ? process.execPath : process.env.KBOT_WORKBENCH_NODE || 'node';
+  const hostNode = sourceApp && process.env.KBOT_WORKBENCH_NODE;
+  const runtime = hostNode || process.execPath;
   host = spawn(runtime, [src('../host.mjs')], {
-    env: app.isPackaged ? { ...process.env, ELECTRON_RUN_AS_NODE: '1' } : process.env,
+    env: hostNode ? process.env : { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
     stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
     windowsHide: true,
   });
@@ -174,6 +177,7 @@ async function start() {
   function createWindow() {
     win = new BrowserWindow({
       icon: appIcon,
+      show: process.platform !== 'win32',
       width: 1220,
       height: 810,
       minWidth: 650,
@@ -187,6 +191,18 @@ async function start() {
         nodeIntegration: false,
       },
     });
+    if (process.platform === 'win32') {
+      // Explorer reads the window's relaunch properties when creating its taskbar button.
+      const executable = '"' + process.execPath + '"';
+      win.setAppDetails({
+        appId: windowsAppId,
+        appIconPath: appIcon,
+        appIconIndex: 0,
+        relaunchDisplayName: 'KBot',
+        relaunchCommand: sourceApp ? executable + ' "' + app.getAppPath() + '"' : executable,
+      });
+      win.show();
+    }
     win.on('close', (e) => {
       if (!quitting) {
         e.preventDefault();
