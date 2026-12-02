@@ -2,6 +2,49 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { appendProgressNotes, foldedNoteIds, parallelHeading, processSummary, progressForReplies } from '../desktop/work-progress.js';
+import { visibleSteps } from '../desktop/work-progress.js';
+import { showPlan } from '../desktop/work-plan.js';
+
+test('工作计划只消费真实清单，折叠操作保留，未完成步骤不会随回复自动打勾',()=>{
+  const dom=new JSDOM('<article><div id="anchor"></div></article>');
+  const doc=dom.window.document, anchor=doc.querySelector('#anchor'), choices=new Map();
+  const items=['completed','pending','failed','in_progress','skipped','cancelled'].map((status,i)=>({subject:'步骤 <b>'+i,status}));
+  const progress={id:'turn',plan:{items}};
+  showPlan(anchor,{},choices);
+  assert.equal(doc.querySelector('details'),null);
+  showPlan(anchor,progress,choices,{live:true});
+  const card=doc.querySelector('details');
+  assert.equal(card.open,true);
+  assert.equal(card.querySelectorAll('li').length,3);
+  card.querySelector('button').click();
+  assert.equal(card.querySelectorAll('li').length,6);
+  assert.equal(card.querySelector('b'),null);
+  card.querySelector('summary').click();
+  showPlan(anchor,{...progress,plan:{items:[...items]}},choices,{live:true});
+  assert.equal(card.open,false);
+  showPlan(anchor,{...progress,plan:{items,end:'已停止'}},choices);
+  assert.match(card.textContent,/已停止 · 1\/6 已完成/);
+  showPlan(anchor,{...progress,plan:{items:items.map(i=>({...i,status:'completed'}))}},choices);
+  assert.equal(card.open,false);
+  showPlan(anchor,{},choices);
+  assert.equal(doc.querySelector('details'),null);
+  dom.window.close();
+});
+
+test('职责过程区分变更、重复查询及旧档案缺失的详情，保留真实调用总数',()=>{
+  const list={tool:'list_duties',actorId:'a',label:'查看长期职责',status:'已完成'};
+  const manage={...list,tool:'manage_duty',label:'管理长期职责'};
+  const old=[list,list,manage,manage,list];
+  assert.deepEqual(visibleSteps(old).map(s=>s.count||1),[2,2,1]);
+  const first={...list,target:'2 条职责，2 条启用'};
+  const edit={...manage,label:'编辑长期职责',target:'论文观察员 · 五项推荐'};
+  const steps=[first,{...first,sameResult:true},first,edit,{...manage,label:'删除长期职责',target:'论文观察员 · 旧日报'},list];
+  assert.deepEqual(visibleSteps(steps).map(s=>s.count||1),[2,1,1,1,1]);
+  assert.equal(processSummary(null,steps),'长期职责 6 次');
+  for(const next of [{actorId:'b'},{status:'失败'},{status:'执行中'}])
+    assert.equal(visibleSteps([list,{...list,...next}]).length,2);
+  assert.equal(old[0].count,undefined);
+});
 
 test('legacy folding respects chat, user-turn, linked-delivery and explicit progress boundaries', () => {
   const dm = {id:'researcher',kind:'direct'};

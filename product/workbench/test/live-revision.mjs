@@ -3,8 +3,8 @@ import {writeFile,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 
-export async function verifyLiveCase(ev,root,scenario) {
-  assert.ok(['closing','exhibit','duties','assignment-scope','team-operations'].includes(scenario));
+export async function verifyLiveCase(ev,root,scenario,reopen) {
+  assert.ok(['closing','exhibit','duties','assignment-scope','activity-details','work-plan','team-operations'].includes(scenario));
   console.log(root);
   const call=(op,arg)=>ev('window.kbot.call('+JSON.stringify(op)+','+JSON.stringify(arg)+')');
   const snap=chat=>call('snapshot',chat);
@@ -33,7 +33,58 @@ export async function verifyLiveCase(ev,root,scenario) {
   const add=(name,role,id)=>call('saveBot',{id,name,role,connection,model:'deepseek-flash',mode:'full-access'});
   let chat='kbot', worker;
   try {
-    if(scenario==='assignment-scope'){
+    if (scenario==='work-plan') {
+      await call('saveBot',{id:'kbot',name:'KBot',role:'个人助理',connection,model:'deepseek-flash',mode:'ask-on-write'});
+      await into(chat);
+      for (const stop of [false,true]) {
+        const name=stop?'复尺':'装箱';
+        const job=send(chat,'请用你的待办工具建立两步清单：核算'+name+'件数、写交接便条。每做一步更新真实待办状态，完成后逐项标记完成。4 箱每箱 6 件，请把算出的结果写到工作目录的「'+name+'便条.txt」。');
+        await Promise.race([job.then(()=>{throw Error('未进入写入确认');}),wait(async()=>(await snap(chat)).pending.length,'等待实际写入审批')]);
+        await wait(()=>ev('!!document.querySelector("#delta .work-plan[open]")'),'原生清单卡');
+        const card='#delta .work-plan';
+        const initial=await ev('document.querySelector('+JSON.stringify(card)+').textContent');
+        assert.match(initial,/件数|核算/);
+        if (!stop) await ev.capture('work-plan-live',card);
+        await ev('document.querySelector("#delta .work-plan summary").click()');
+        assert.equal(await ev('document.querySelector("#delta .work-plan").open'),false);
+        if (stop) await ev('document.querySelector("#stop").click()');
+        else {
+          const [p]=(await snap(chat)).pending;
+          await call('decide',{chat,id:p.id,allow:true});
+        }
+        await job;
+        const s=await snap(chat), seq=s.messages.at(-1).seq;
+        const selector='[data-seq="'+seq+'"] .work-plan';
+        await wait(()=>ev('!!document.querySelector('+JSON.stringify(selector)+')'),'本轮快照');
+        const data=JSON.parse(s.replyLinks.find(l=>l.seq===seq && l.kind==='progress').ref).plan;
+        if(stop) assert.equal(data.end,'已停止');
+        else {
+          assert.ok(data.items.length>=2 && data.items.every(i=>i.status==='completed'));
+          assert.equal(await ev('document.querySelector('+JSON.stringify(selector)+').open'),false);
+        }
+        ev=await reopen();
+        await into(chat);
+        assert.ok(await ev('document.querySelector('+JSON.stringify(selector)+').textContent.includes('+JSON.stringify(stop?'已停止':'已完成')+')'));
+        await ev('document.querySelector('+JSON.stringify(selector)+').scrollIntoView({block:"center",behavior:"instant"})');
+        await ev.capture(stop?'work-plan-stopped':'work-plan-finished',selector);
+      }
+    } else if(scenario==='activity-details'){
+      await add('KBot','个人助理与团队协调','kbot');
+      worker=await add('校对员','校对简报。');
+      const group=await call('createGroup',{title:'简报校样',members:['kbot',worker]});
+      await into(chat);
+      await send(chat,'把现有群「简报校样」改名为「晨报校样」，组员照旧。另请在你自己的长期记忆里分别保存两个独立主题：「简报格式」记为用短段落，「交付时间」记为周三。请实际办理。');
+      const s=await snap(chat);
+      assert.equal(s.chats.find(c=>c.id===group).title,'晨报校样');
+      const rows='.message[data-seq] details.worklog .reply-steps li';
+      const texts=()=>ev('Array.from(document.querySelectorAll('+JSON.stringify(rows)+'),e=>e.textContent)');
+      const labels=['简报校样 → 晨报校样','保存记忆 · 简报格式','保存记忆 · 交付时间'];
+      await wait(async()=>{const lines=await texts();return labels.every(label=>lines.some(l=>l.includes(label)&&l.includes('已完成')));},'群名及两条独立记忆的真实桌面回执');
+      const selector='.message[data-seq="'+s.messages.at(-1).seq+'"] details.worklog';
+      await ev('(()=>{const d=document.querySelector('+JSON.stringify(selector)+');d.open=true;d.scrollIntoView({block:"center"});})()');
+      await ev.capture('activity-details',selector);
+      await writeFile(join(root,'工作过程.json'),JSON.stringify(await texts(),null,2));
+    } else if(scenario==='assignment-scope'){
       const owner=await add('协调员','负责接单和安排后台协作。','kbot');
       worker=await add('资料员','依据本次委托的材料做复核。');
       await into(worker);
@@ -84,6 +135,17 @@ export async function verifyLiveCase(ev,root,scenario) {
       assert.equal((await snap(worker)).duties.find(d=>d.id===other).enabled,1);
       await send(chat,'确定永久删除刚恢复的旧版目录巡查，只保留带推荐的日报。');
       rows=(await snap(worker)).duties;assert.deepEqual(rows.map(d=>d.id),[id]);
+      const savedRows='.message[data-seq] details.worklog .reply-steps li';
+      const deletedRow='Array.from(document.querySelectorAll('+JSON.stringify(savedRows)+')).findLast(e=>e.textContent.includes("删除长期职责") && e.textContent.includes("已完成"))';
+      await wait(()=>ev('Boolean('+deletedRow+')'),'删除职责的过程已显示在正式回复中');
+      const results=await ev('Array.from(document.querySelectorAll('+JSON.stringify(savedRows)+'),e=>e.textContent)');
+      for(const label of ['编辑长期职责','暂停长期职责','恢复长期职责','删除长期职责'])
+        assert.ok(results.some(text=>text.includes(label) && text.includes('论文观察员') && text.includes('已完成')),label);
+      assert.ok(results.some(text=>text.includes('查看长期职责') && /\d+ 条职责，\d+ 条启用/.test(text)));
+      const seq=await ev(deletedRow+'.closest(".message").dataset.seq');
+      const selector='[data-seq="'+seq+'"] details.worklog';
+      await ev('(()=>{const d=document.querySelector('+JSON.stringify(selector)+');d.open=true;d.scrollIntoView({block:"center"});})()');
+      await ev.capture('duty-activity',selector);
       await writeFile(join(root,'职责结果.json'),JSON.stringify(rows,null,2));
     }
     console.log('完成：'+scenario);

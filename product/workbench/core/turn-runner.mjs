@@ -412,6 +412,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
     const tools = selectTeamTools({b,ctx,tools:admittedTools,engineNames:new Set(engineTools.map(t=>t.name)),direct:isDirectUserTurn(ctx,b)});
     const prompt = [
       b.role,
+      '执行有多个步骤的工作时，可用当前引擎提供的待办跟踪进度，实际办完再标记完成。用户只要方案或说先别开工时，给出拟议步骤并等待。',
       '核算交付应按原始条款的单位、数量和适用范围计算；额外安全余量等假设另列为建议。汇总时核对不等式边界和各项实际出处。',
       '只用本轮可见的工具和动作。manage_group 修改原群 ID，遇到同名群先查成员。私聊交付仅在用户明确指定时用 group_post 共享。群内发言自动回群。',
       'inspect_work 用 topic、summary 和 outline 概述近期工作。空记录只代表可见范围。有细节再查原文或请同事核实。',
@@ -465,6 +466,12 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
       onEvent: (e) => {
         const entry = live.get(ctx.chat);
         if (!progress || entry?.progress !== progress || ctx.signal.aborted) return;
+        if (e.type === 'plan_update' && !ctx.nested && !ctx.silent && entry.bot===b.id) {
+          const items=e.items.map(({subject,status})=>({subject:protectedOutput.redact(subject),status}));
+          if (items.length) progress.plan={actor:b.id,items};
+          else delete progress.plan;
+          event({type:'plan_update',chat:ctx.chat,bot:b.id,turnId:entry.turnId,progress});
+        }
         if (e.type === 'tool_activity') activity(ctx, b, '正在调用 ' + protectedOutput.redact(String(e.name)).slice(0,100));
         if (e.type === 'thinking') {
           if (!ctx.nested && !ctx.silent) progress.thinking = true;

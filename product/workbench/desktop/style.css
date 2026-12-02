@@ -1015,6 +1015,36 @@ aside > header {
 }
 
 /* ---------- Worklog, Live Activity & Deliverables ---------- */
+.work-plan {
+  margin: 8px 0 10px 46px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-panel);
+  color: var(--text);
+  font-size: 13px;
+}
+.work-plan summary { display: flex; align-items: center; gap: 8px; cursor: pointer; padding: 10px 0; }
+.work-plan summary::-webkit-details-marker { display: none; }
+.work-plan summary::after { content: '›'; color: var(--text-secondary); }
+.work-plan[open] summary::after { transform: rotate(90deg); }
+.work-plan summary span { margin-left: auto; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.work-plan ol { padding: 0; margin: 0 0 8px; list-style: none; }
+.work-plan li { display: grid; grid-template-columns: 16px 1fr auto; gap: 8px; align-items: baseline; padding: 5px 6px; border-radius: 5px; overflow-wrap: anywhere; }
+.work-plan li span:first-child { text-align: center; color: var(--text-muted); }
+.message .work-plan li small { display: inline; margin: 0; color: var(--text-secondary); font-size: 11px; }
+.work-plan li[data-state='completed'] span:first-child { color: var(--status-ok-text); }
+.work-plan li[data-state='failed'] span:first-child { color: var(--status-warn-text); }
+.stream .work-plan li[data-state='in_progress'] { background: var(--bg-active); color: var(--text-active); }
+.stream .work-plan li[data-state='in_progress'] span:first-child { color: var(--accent); }
+.work-plan button { margin-bottom: 8px; font-size: 12px; }
+@media (prefers-reduced-motion: no-preference) {
+  .stream:not(:has(#activity[data-phase='waiting'])) .work-plan li[data-state='in_progress']:not(li[data-state='in_progress'] ~ li) span:first-child {
+    animation: plan-pulse 1.6s ease-in-out infinite alternate;
+  }
+  @keyframes plan-pulse { to { opacity: .45; } }
+}
+#delta:has(.work-plan[open] li[data-state='in_progress']) #activity:not([data-phase='waiting'])::before { display: none; }
 .worklog {
   margin: 8px 0 14px;
   border: 1px solid var(--border);

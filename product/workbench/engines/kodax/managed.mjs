@@ -227,6 +227,9 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
       },
       extensionRuntime,
       events: {
+        onTodoUpdate(items) {
+          onEvent?.({type:'plan_update', items:items.map(({subject,status})=>({subject,status}))});
+        },
         scheduleManagedTaskMaintenance(project) { maintenance.push(project()); },
         onRetry(reason) {
           if (/output budget reached|max_tokens|output token limit/i.test(reason))

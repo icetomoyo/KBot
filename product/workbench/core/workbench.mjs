@@ -299,7 +299,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
         else if (steps.some(step=>step.status==='未获允许')) stage = '工具权限';
         progress.route = {...routeInfo,...(error && {stage})};
       }
-      if (progress && (routeInfo || steps.length || progress.thinking || progress.notes.length))
+      if (progress?.plan && error) progress.plan.end=controller.signal.aborted ? '已停止' : '本轮未完成';
+      if (progress && (progress.plan || routeInfo || steps.length || progress.thinking || progress.notes.length))
         s.run('INSERT INTO reply_links VALUES(?,?,?)', seq, 'progress', JSON.stringify(progress));
     }
     let userSeq, currentWork, assignedImages, turnFailed = false;
@@ -444,6 +445,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
             if(debate) statements.push({seq,author:member.id,name:member.name,body:reply});
             if(assignment?.question) {
               const question=auth.redact(assignment.question);
+              if (entry?.progress.plan) entry.progress.plan.end='待补件';
               delete assignment.question;
               assignments.pause(assignment,question,seq);
             } else {

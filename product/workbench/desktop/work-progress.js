@@ -120,7 +120,7 @@ export function liveWorkLog(block, live, messages, choices, drawSteps) {
   const [summary,notes,list,more] = details.children;
   const info = processSummary(progress,steps);
   function paint() {
-    const mode = choices.get(key) || 'recent';
+    const mode = choices.get(key) || (progress?.plan ? 'closed' : 'recent');
     details.open = mode !== 'closed';
     summary.textContent = ['工作进展',info || steps.length + ' 项工具活动'].join(' · ');
     if (!details.open) return;

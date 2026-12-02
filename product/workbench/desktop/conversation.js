@@ -1,5 +1,6 @@
-import { appendProgressNotes, foldedNoteIds, liveWorkLog, parallelHeading, processSummary, progressForReplies } from './work-progress.js';
+import { appendProgressNotes, foldedNoteIds, liveWorkLog, parallelHeading, processSummary, progressForReplies, visibleSteps } from './work-progress.js';
 import { webLink } from './web-link.mjs';
+import { showPlan } from './work-plan.js';
 import { transcriptReader } from './transcript-reader.js';
 import { enhanceReport } from './report-preview.js';
 import { createRichRenderer } from './markdown.mjs';
@@ -8,6 +9,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
   let delivery;
   const expandedLogs = new Set();
   const liveChoices = new Map(), closedErrors = new Set();
+  const planChoices = new Map();
   const renderMarkdown = createRichRenderer(window);
   const reader = transcriptReader($('thread'),action(value=>call('setReadingSize',value)));
   function showActivity(label, phase = '', started, steps, helper, helperState = 'working') {
@@ -35,7 +37,10 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     showActivity(heading, waiting ? 'waiting' : live.phase, live.started, live.steps, helper,
       waiting ? 'asking' : avatarState(live.helperPhase, live.helperLabel || ''));
     const block = $('delta');
-    if (block) liveWorkLog(block,live,state.messages,liveChoices,drawSteps);
+    if (block) {
+      showPlan(block.querySelector('#activity'),live.progress,planChoices,{live:true});
+      liveWorkLog(block,live,state.messages,liveChoices,drawSteps);
+    }
   }
   setInterval(updateElapsed, 1000);
   function syncFace(slot, id, size, status = 'idle', still = true) {
@@ -74,7 +79,8 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       } else {
         line.className = '';
         item.removeAttribute('aria-label');
-        const detail = [step.label,step.target,step.status].filter(Boolean).join(' · ');
+        const repeat=step.count && ('连续 '+step.count+' 次'+(!step.target?'（未记录明细）':''));
+        const detail = [step.label,repeat,step.target,step.change,step.status].filter(Boolean).join(' · ');
         setText(line,(handoff ? step.actor + ' · ' : '') + detail + (step.approved ? '（已获允许）' : ''));
       }
     });
@@ -90,6 +96,8 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     reader.setSize(state.readingSize);
     if (!sameChat) reader.close();
     const focused = thread.dataset.chat === c.id && document.activeElement.closest('#delta .live-worklog');
+    const focusedPlan = sameChat && document.activeElement.closest('.work-plan');
+    const planControl = focusedPlan && document.activeElement.tagName.toLowerCase();
     const focusMore = focused && document.activeElement.tagName === 'BUTTON';
     const d = $('decisions');
     if (thread.contains(d)) $('composer').before(d);
@@ -254,10 +262,11 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         }
         const interrupted = el.classList.contains('system');
         details.open = expandedLogs.has(seq) || (interrupted && !closedErrors.has(seq));
-        drawSteps(list, steps, details.open, el.dataset.actor);
+        const rows=visibleSteps(steps);
+        drawSteps(list, rows, details.open, el.dataset.actor);
         details.ontoggle = () => {
           if (details.isConnected) {
-            drawSteps(list, steps, details.open);
+            drawSteps(list, rows, details.open);
             if (details.open) expandedLogs.add(seq);
             else { expandedLogs.delete(seq); if (interrupted) closedErrors.add(seq); }
           }
@@ -270,6 +279,10 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         }
         if (progress) el.querySelector('.message-body').before(details);
         else el.append(details);
+        if (progress?.plan) {
+          showPlan(details,progress,planChoices,{actorName:interrupted ? byId(progress.plan.actor)?.name : ''});
+          if (!steps.length && !progress.thinking && !progress.notes.length && !progress.route && !work.length) details.remove();
+        }
         if (!interrupted && steps.some(s => s.tool === 'web_search' || s.tool === 'web_fetch' || ['读取网页','联网搜索'].includes(s.label))) {
           const body = el.querySelector(':scope > .message-body');
           if (!body.querySelector('a[href]')) {
@@ -302,6 +315,10 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     }
     const waiting = state.pending.length > 0;
     if (live) showLiveActivity(live);
+    if (focusedPlan) {
+      const card=[...thread.querySelectorAll('.work-plan')].find(el=>el.dataset.replyId===focusedPlan.dataset.replyId);
+      (card?.querySelector(planControl==='button' && card.open?'button:not([hidden])':'summary') || card?.querySelector('summary'))?.focus({preventScroll:true});
+    }
     if (focused?.dataset?.replyId) {
       const log = [...thread.querySelectorAll('.worklog')].find(el => el.dataset.replyId === focused.dataset.replyId);
       (focusMore && log?.querySelector('button:not([hidden])') || log?.querySelector('summary'))?.focus({preventScroll:true});
@@ -443,6 +460,12 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     if (e.chat !== selected) return;
     const live = state?.live.find(l => l.chat === e.chat && l.bot === e.bot);
     if (live && e.turnId && live.turnId !== e.turnId) { schedule(); return; }
+    if (e.type === 'plan_update') {
+      if (!live || $('delta')?.dataset.actor!==e.bot || live.progress?.id!==e.progress.id) { schedule(); return; }
+      live.progress=e.progress;
+      showLiveActivity(live);
+      return;
+    }
     if (e.type === 'tool_preamble') {
       if (!live || $('delta')?.dataset.actor !== e.bot) { schedule(); return; }
       live.progress = e.progress;

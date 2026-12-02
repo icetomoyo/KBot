@@ -1675,7 +1675,7 @@ try {
   if(liveTeam) {
     if (process.env.KBOT_LIVE_CASE) {
       const {verifyLiveCase}=await import('./live-revision.mjs');
-      await verifyLiveCase(ev,root,process.env.KBOT_LIVE_CASE);
+      await verifyLiveCase(ev,root,process.env.KBOT_LIVE_CASE,async()=>{await close(); return open();});
     } else {
       const {verifyTeam}=await import('./live-team.mjs');
       await verifyTeam(ev,root);

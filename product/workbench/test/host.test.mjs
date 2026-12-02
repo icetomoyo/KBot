@@ -150,10 +150,12 @@ test('停止后，晚到的思考与说明不会覆盖中止记录', async () =>
   const engine = {listProviders:()=>[],async runTurn(turn) {
     notify = turn.onEvent;
     notify({type:'tool_preamble',text:'停止前'});
+    notify({type:'plan_update',items:[{subject:'核对草稿',status:'in_progress'}]});
     ready.resolve();
     await new Promise(resolve=>turn.signal.addEventListener('abort',resolve,{once:true}));
     notify({type:'thinking'});
     notify({type:'tool_preamble',text:'停止后'});
+    notify({type:'plan_update',items:[{subject:'核对草稿',status:'completed'}]});
     turn.signal.throwIfAborted();
   }};
   const app = workbench({root:await profile(),engine});
@@ -170,8 +172,41 @@ test('停止后，晚到的思考与说明不会覆盖中止记录', async () =>
     const record = replyLinks.find(l=>l.kind==='progress' && l.seq===messages.at(-1).seq);
     const progress = JSON.parse(record.ref);
     assert.equal(progress.thinking,false);
+    assert.deepEqual(progress.plan,{actor:'kbot',end:'已停止',items:[{subject:'核对草稿',status:'in_progress'}]});
     assert.deepEqual(progress.notes.map(n=>n.text),['停止前']);
   } finally { app.close(); }
+});
+
+test('群内工作计划按发言人保存最后一次快照，委托和旧回调不会改写', async () => {
+  const root=await profile();
+  let helper, old;
+  const engine={listProviders:()=>[],async runTurn(t){
+    if(t.lightweight) return JSON.stringify({members:JSON.parse(t.messages[0].content).fixed,discussion:false});
+    const update=subject=>t.onEvent({type:'plan_update',items:[{subject,status:'pending',description:'隐藏字段'}]});
+    if(t.delegated){update('私下受托事项');return '核对完毕';}
+    if(t.bot.id==='kbot'){
+      update('初版'); old=update;
+      update('交接 secret-plan');
+      await tool(t,'delegate_to_bot',{botId:helper,goal:'核对'});
+    }else{
+      old('上一位的迟到回调'); update('校对终稿');
+    }
+    return '收到';
+  }};
+  let app=workbench({root,engine});
+  try {
+    connect(app,'plan');
+    helper=app.saveBot({name:'校对员',mode:'full-access'});
+    const group=app.createGroup({title:'联合核对',members:['kbot',helper]});
+    await app.run({chat:group,actor:'kbot',text:'请教同事'});
+    await app.run({chat:group,actor:helper,text:'再核对一次'});
+    app.close();app=workbench({root,engine});
+    const links=app.snapshot(group).replyLinks.filter(l=>l.kind==='progress').map(l=>JSON.parse(l.ref).plan);
+    assert.deepEqual(links,[
+      {actor:'kbot',items:[{subject:'交接 [已隐藏]',status:'pending'}]},
+      {actor:helper,items:[{subject:'校对终稿',status:'pending'}]},
+    ]);
+  }finally{app.close();}
 });
 
 test('旧序号说明在界面仍可查，模型最近 80 条正式消息不被挤出', async () => {
