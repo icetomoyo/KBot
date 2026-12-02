@@ -2294,6 +2294,19 @@ dialog header {
   padding: 16px;
   width: min(520px, 94vw);
 }
+.directory-tabs { margin-bottom: 12px; }
+.directory-tabs [aria-selected="true"] { border-bottom-color: var(--accent); color: var(--text); font-weight: 600; }
+#directoryBotField { display: flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: 12px; }
+#directoryBotField select { width: auto; max-width: 75%; margin: 0; }
+#archiveRows { overflow: auto; max-height: min(48vh,420px); }
+.archive-result { display: block; width: 100%; text-align: left; padding: 8px 10px; border-radius: 8px; overflow-wrap: anywhere; }
+.archive-result[aria-selected="true"] { background: var(--bg-active); }
+.archive-result small { display: block; color: var(--text-muted); font-size: 11px; margin-top: 3px; }
+.archive-result mark { color: var(--text-active); background: var(--accent-soft); }
+.archive-actions { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 5px; }
+.archive-actions button { border: 1px solid var(--border-strong); font-size: 12px; padding: 3px 7px; }
+#thread .search-target { background: var(--accent-soft); outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
+#archivedChatHint { padding: 12px 20px; text-align: center; color: var(--text-muted); background: var(--bg-subtle); }
 .directory-search {
   display: flex;
   align-items: center;

@@ -1,6 +1,6 @@
 import { directory, findTeam, resultLabel } from './team-search.mjs';
 import { $, esc, call, state, selected, recentChats, current, byId, action, notice, botFace, chart, botConnection, botEngine, field, option, select, area, controls, modeLabels } from "./view-elements.js";
-export function teamForms({refresh,switchChat,hideComposer}) {
+export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFile}) {
   let returnFromDialog;
   function closeModal() {
     $('modal').close();
@@ -107,6 +107,8 @@ export function teamForms({refresh,switchChat,hideComposer}) {
       ...g, name:g.title, role:g.members.length + ' 位成员 · ' + g.members.slice(0,3).map((id) => byId(id)?.name).filter(Boolean).join('、')
     }))],
     recent: () => recentChats,
+    peers:()=>[...state.bots,...state.archived],
+    call,openMessage,previewFile,notice,
     icon: (o) => o.kind === 'group' ? chart(o,36) : botFace(o.id,32),
     openChat: (id) => {
       if (!state.chats.some((c) => c.id === id)) { notice('这段对话已不可用'); return; }

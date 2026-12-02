@@ -11,7 +11,10 @@ import {contextControls} from './chat-context.js';
 import {teamCenter} from './team-center.js';
 let serial=0,timer,collapsed=false;
 const sending = new Set();
-const forms=teamForms({refresh,switchChat,hideComposer:()=>editor.hide()});
+let locate;
+const forms=teamForms({refresh,switchChat,hideComposer:()=>editor.hide(),
+  openMessage:(chat,seq)=>{locate=seq?{chat,seq,until:0}:null;switchChat(chat);},
+  previewFile:(chat,path)=>showDelivery(chat,path,true)});
 const {botEditor,groupEditor,directoryBots,providerOptions,bindBotModelFields,openDirectory,confirmAction,drawIntegrations}=forms;
 const drawer=profilePanel({forms,refresh,clearComposer:()=>editor.set(),openSettings:()=>settings.open()});
 const {panel,drawPanel,drawerFocus}=drawer;
@@ -32,6 +35,7 @@ const schedule = () => {
   timer = setTimeout(() => refresh().catch((e) => notice(e.message)), 35);
 };
 function switchChat(id) {
+  if(locate && locate.chat!==id) locate=null;
   center.close();
   if (settings.isOpen()) settings.close();
   if (id !== selected) panel('');
@@ -59,6 +63,8 @@ function render() {
   primary.classList.toggle('current', selected === 'kbot');
   $('restore').hidden = !state.archived.length;
   $('profile').textContent = c.kind === 'group' ? '群聊资料与设置' : 'Bot 资料与设置';
+  $('archivedChatHint').hidden=!c.archived;
+  $('composer').hidden=$('profile').hidden=$('contextGauge').hidden=document.querySelector('.keyhint').hidden=!!c.archived;
   const sidebarFocus = document.activeElement?.closest('.chat-row button')?.id;
   for (const id of ['pinnedChats', 'recentList', 'head']) $(id).replaceChildren();
   for (const g of state.chats) {
@@ -136,6 +142,22 @@ function render() {
   $('modelChip').hidden = c.kind === 'group' && !$('speaker').value;
   renderContext();
   renderChat(c);
+  if (locate?.chat===c.id) {
+    const hit=locate, seq=Number(hit.seq);
+    const row=$('thread').querySelector('[data-seq="'+seq+'"],[data-note-seq="'+seq+'"]');
+    if(row && (!hit.until || Date.now()<hit.until)) {
+      for(let ancestor=row.parentElement;ancestor && ancestor!==$('thread');ancestor=ancestor.parentElement)
+        if(ancestor.tagName==='DETAILS') ancestor.open=true;
+      row.classList.add('search-target');
+      if(!hit.until) {
+        hit.until=Date.now()+2200;
+        row.tabIndex=-1;row.focus({preventScroll:true});row.scrollIntoView({block:'center'});
+        setTimeout(()=>{
+          if(locate===hit) {locate=null;$('thread').querySelector('.search-target')?.classList.remove('search-target');}
+        },2200);
+      }
+    } else {if(!row && !hit.until) notice('这条消息已不在原会话中。');locate=null;}
+  }
   updateSendActions();
   renderQueue($('messageQueue'),state.queue || [],state.busyChats.includes(c.id),call,action,c.id);
   if (drawer.mode && !settings.isOpen() && !$('botForm')) drawPanel();
@@ -161,7 +183,7 @@ window.kbot.on((e) => {
   liveEvent(e);
 });
 const send = action(async () => {
-  if ($('workspace').hidden) return;
+  if ($('workspace').hidden || current()?.archived) return;
   const parts = editor.parts();
   if (!parts.some((p) => typeof p !== 'string' || p.trim()) || $('send').disabled || editor.pending)
     return;
@@ -313,7 +335,7 @@ const editor = composer({
 });
 
 const renderContext=contextControls({editor,refresh});
-const {renderChat, liveEvent, showActivity, streamContents, openImage}=conversationView({
+const {renderChat, liveEvent, showActivity, streamContents, openImage,showDelivery}=conversationView({
   editor,panel,openSettings:(...args)=>settings.open(...args),schedule,checkImageInput
 });
 function updateModelChip() {
@@ -358,6 +380,8 @@ const settings = softwareSettings({
   },
 });
 $('primaryBot').onclick = () => switchChat('kbot');
+$('teamDeliverables').onclick=()=>openDirectory('files');
+$('restoreCurrentBot').onclick=action(async()=>{await call('restoreBot',selected);await refresh();});
 const themeSelect = $('themeSelect');
 if (themeSelect) {
   themeSelect.value = getTheme();

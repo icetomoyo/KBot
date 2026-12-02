@@ -1,9 +1,9 @@
-import { win32, join } from 'node:path';
+import { win32, join, isAbsolute } from 'node:path';
 import { mkdir, mkdtemp, copyFile, unlink, rmdir } from 'node:fs/promises';
 import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
 
 const prefixBytes = 16 * 1024;
-function fileOutline(path, guard, redact) {
+export function fileOutline(path, guard, redact) {
   const ext = win32.extname(path).toLowerCase();
   if (!['.md','.markdown','.txt'].includes(ext)) return '';
   let fd;
@@ -36,6 +36,16 @@ function fileOutline(path, guard, redact) {
     return lines.join(' · ').slice(0,markdown ? 240 : 160);
   } catch { return ''; }
   finally { if (fd !== undefined) closeSync(fd); }
+}
+
+export function deliveryInfo(path,guard,redact) {
+  try {
+    if (typeof path!=='string' || !isAbsolute(path) || redact(path)!==path) return null;
+    const canonical=guard(path);
+    if (redact(canonical)!==canonical) return null;
+    const stat=statSync(canonical);
+    return stat.isFile() ? {canonical,size:stat.size} : null;
+  } catch { return null; }
 }
 
 // One entry per named participant, independent of model turns, tools and engines.
@@ -150,7 +160,7 @@ export function botWork(store, clock, redact, guard) {
     return recent;
   }
   function available(path) {
-    try {return redact(path)===path && statSync(guard(path)).isFile();} catch {return false;}
+    return !!deliveryInfo(path,guard,redact);
   }
   function describeFiles(paths) {
     return paths.slice(0,10).filter(available).map(path=>({name:win32.basename(path),outline:fileOutline(path,guard,redact)}));

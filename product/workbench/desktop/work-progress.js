@@ -89,10 +89,12 @@ export function appendProgressNotes(container, progress, messages, renderMarkdow
     if (progress.legacy && Number.isInteger(note)) {
       const body = container.ownerDocument.createElement('section');
       body.className = 'legacy-note';
+      body.dataset.noteSeq = note;
       body.append(renderMarkdown(text));
       container.append(body);
     } else {
       const p = container.ownerDocument.createElement('p');
+      if (Number.isInteger(note)) p.dataset.noteSeq=note;
       p.textContent = text;
       container.append(p);
     }

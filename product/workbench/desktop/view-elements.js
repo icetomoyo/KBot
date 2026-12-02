@@ -81,7 +81,7 @@ function action(fn) {
   };
 }
 const byId = (id) => state.bots.find((b) => b.id === id) ?? state.archived.find((b) => b.id === id);
-const current = () => state.chats.find((c) => c.id === selected);
+const current = () => state.chats.find((c) => c.id === selected) || (state.archivedChat?.id === selected ? state.archivedChat : undefined);
 function botFace(id, size, status = 'idle', still = true) {
   const a = createBotAvatar({
     identity: id,

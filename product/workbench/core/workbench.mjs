@@ -20,6 +20,7 @@ import { chatManagement } from './chat-management.mjs';
 import { chatCheckpoints } from './chat-checkpoints.mjs';
 import { tokenUsage } from './token-usage.mjs';
 import { teamOverview } from './team-overview.mjs';
+import { desktopSearch } from './search.mjs';
 import { skillPackages } from './skill-packages.mjs';
 import { integrationSettings } from './integration-settings.mjs';
 import { messageParts } from './message-parts.mjs';
@@ -107,6 +108,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
   const usage = tokenUsage(s,clock,auth.redact);
   const modelSettings = modelConnections({ s, auth, engines, root, changed, usageEvents:usage.events });
   const work = botWork(s,clock,auth.redact,readablePathGuard(root,privatePaths));
+  const search = desktopSearch(s,readablePathGuard(root,privatePaths),auth.redact);
   const { judge, choices, connection, publicBot } = modelSettings;
   const assignments=teamAssignments({s,work,queue,bot,publicBot,parts,drain,changed,redact:auth.redact,guard:readablePathGuard(root,privatePaths)});
   const teamOperations=createTeamOperations({s,bot,active,queue,assignments,stop,drain,changed});
@@ -575,7 +577,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
       changed();
   }
   function snapshot(id = 'kbot') {
-
+    const archivedChat=s.one('SELECT c.* FROM chats c JOIN archived_bots a ON a.id=c.id WHERE c.id=?',id);
     return {
       checkpoints:checkpoints.list(id), contextUsage:contextUsage.get(id) ?? null,
       overviewBadge:overview.badge(),
@@ -583,6 +585,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
         'SELECT id,name,role,connection,model,mode,engine,effort FROM bots WHERE id NOT IN (SELECT id FROM archived_bots)'
       ),pending,false),
       archived: s.all('SELECT id,name FROM bots WHERE id IN (SELECT id FROM archived_bots)'),
+      archivedChat:archivedChat ? {...archivedChat,members:JSON.parse(archivedChat.members),archived:true} : null,
       chats: s
         .all(`SELECT c.*, p.chat IS NOT NULL AS pinned, m.stamp AS lastMessageAt FROM chats c
           LEFT JOIN pinned_chats p ON p.chat=c.id
@@ -742,6 +745,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
   return {
     ...backupData(root,readablePathGuard(root,privatePaths)),
     ...management,
+    ...search,
     usageSummary:usage.summary,
     teamOverview:overview.read,
     startNewTopic:checkpoints.startNewTopic, compactChat:checkpoints.compactChat,
@@ -764,10 +768,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     imageInputIssue,
     snapshot,
     async previewDelivery({ chat, path }) {
-      if (
-        !s.one('SELECT 1 FROM files WHERE chat=? AND path=?', chat, path) ||
-        !/\.(md|txt|html?)$/i.test(path)
-      )
+      path = search.validateDelivery({chat,path});
+      if (!/\.(md|txt|html?)$/i.test(path))
         throw Error('请选择当前会话的文本交付文件');
       const data = await readPreview({ workspace: root, privatePaths }, path);
       return { text: auth.redact(data.text), more: data.next !== null };

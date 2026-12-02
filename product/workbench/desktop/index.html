@@ -101,6 +101,7 @@
       </header>
       <div id="chatFind" role="search" hidden><input id="chatQuery" type="search" aria-label="查找当前对话" placeholder="查找当前对话"><output id="findCount"></output><button id="prevMatch" aria-label="上一处">↑</button><button id="nextMatch" aria-label="下一处">↓</button><button id="closeFind" aria-label="关闭查找">×</button></div>
       <section id="thread" aria-live="polite"></section>
+      <div id="archivedChatHint" hidden>已归档会话 · 只读 <button id="restoreCurrentBot" class="soft">恢复同事</button></div>
       <div class="latest-slot"><button id="goLatest" hidden>↓ 回到最新</button></div>
       <section id="decisions"></section>
       <section id="composer">
@@ -124,7 +125,7 @@
       <small class="keyhint">Enter 发送 · Shift + Enter 换行</small>
     </main>
     <main id="teamCenter" hidden aria-label="团队总控">
-      <header><h1>团队总控</h1><button id="returnFromTeam" class="soft">返回当前会话</button></header>
+      <header><h1>团队总控</h1><div><button id="teamDeliverables" class="soft">交付文件</button> <button id="returnFromTeam" class="soft">返回当前会话</button></div></header>
       <div id="teamCenterContent"></div>
     </main>
     <aside hidden>
@@ -175,10 +176,13 @@
     <dialog id="delivery"><header><strong id="deliveryName"></strong><button id="closeDelivery" class="icon-btn" aria-label="关闭文件"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></header>
       <article id="deliveryBody" class="message-body"></article><footer><button id="openOriginal">用系统应用打开</button></footer></dialog>
     <dialog id="imageViewer" aria-labelledby="imageName"><header><b id="imageName"></b><button id="closeImage" class="icon-btn" aria-label="关闭图片"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></header><img id="fullImage" alt=""></dialog>
-    <dialog id="directory" aria-label="找同事或群聊">
+    <dialog id="directory" aria-label="搜索工作台">
+      <div class="tabs directory-tabs" role="tablist" aria-label="搜索范围"><button role="tab" data-pane="team">同事与群聊</button><button role="tab" data-pane="messages">历史消息</button><button role="tab" data-pane="files">交付文件</button></div>
       <div class="directory-search"><input aria-label="搜索同事或群聊" placeholder="搜名称、拼音或职责" autocomplete="off" role="combobox" aria-controls="directoryRows" aria-expanded="true"><button type="button" class="close-directory" aria-label="关闭搜索">Esc</button></div>
       <div class="team-tabs"><button data-filter="">全部</button><button data-filter="direct">同事</button><button data-filter="group">群聊</button></div>
+      <label id="directoryBotField" hidden>同事 <select id="directoryBotFilter"></select></label>
       <p></p><div role="listbox" id="directoryRows" aria-label="搜索结果"></div><button class="more-results" hidden>更多结果</button>
+      <div id="archiveRows" role="listbox" aria-label="搜索结果" hidden></div>
       <footer>↑ ↓ 选择 · Enter 打开对话 · Esc 返回</footer>
     </dialog>
     <dialog id="modal">

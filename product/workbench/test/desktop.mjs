@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdir, mkdtemp, readFile, realpath, writeFile, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, writeFile, stat, link, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1668,6 +1668,72 @@ async function verifyOffline(ev) {
     },entry+'未读回原交付');
   }
   await until(()=>ev('document.querySelector("#thread .message:last-child .message-body")?.textContent.includes("核实 23")'),'原群未显示最后一份答复');
+  const originalChat = 'kbot', docPath = join(root,'entry-report.md');
+  const originalMessage=(await snapshot()).messages.find(m=>m.author==='user' && m.body==='保存路径验收报告');
+  await ev.findChat();
+  await until(()=>ev('document.querySelector("#directory").open && document.querySelectorAll("#directory [data-pane]").length===3'), 'Ctrl+K 未打开三页搜索');
+  const choosePane=pane=>ev('document.querySelector('+JSON.stringify('#directory [data-pane="'+pane+'"]')+').click()');
+  const queryArchive=text=>ev('{const search=document.querySelector("#directory input");search.value='+JSON.stringify(text)+';search.dispatchEvent(new Event("input",{bubbles:true}));search.focus()}');
+  await choosePane('messages');
+  await queryArchive('保存路径验收报告');
+  const hit = '[data-seq="'+originalMessage.seq+'"]';
+  await until(()=>ev('!!document.querySelector('+JSON.stringify('#archiveRows '+hit)+')'),'全局搜索未找到私聊中的原始任务');
+  await ev.press('Enter');
+  await until(()=>ev('document.querySelector("#speaker").dataset.chat==="kbot" && !!document.querySelector('+JSON.stringify('#thread .search-target'+hit)+')'),'回车没有定位到原私聊目标消息');
+  assert.ok(await ev(`(() => {
+    const message=document.querySelector('${'#thread .search-target'+hit}'), viewport=document.querySelector('#thread');
+    return message.getBoundingClientRect().top < viewport.getBoundingClientRect().bottom &&
+      message.getBoundingClientRect().bottom > viewport.getBoundingClientRect().top;
+  })()`),'命中气泡没有滚动到可见区域');
+  // A note from a pre-progress desktop archive has its own message ID but renders inside its reply.
+  const oldProfile = new DatabaseSync(join(root,'workbench.sqlite'));
+  let noteId;
+  try {
+    const add = oldProfile.prepare('INSERT INTO messages(chat,author,body,stamp) VALUES(?,?,?,?)');
+    noteId = Number(add.run(ids.writer,ids.writer,'旧档折叠的批次核对记录',Date.now()).lastInsertRowid);
+    const reply = add.run(ids.writer,ids.writer,'批次已核实',Date.now());
+    oldProfile.prepare("INSERT INTO reply_links VALUES(?,'progress',?)").run(reply.lastInsertRowid,
+      JSON.stringify({notes:[noteId],legacy:true,thinking:false}));
+  } finally { oldProfile.close(); }
+  await ev.findChat();
+  await choosePane('messages');
+  await queryArchive('旧档折叠的批次');
+  await until(()=>ev('!!document.querySelector('+JSON.stringify('#archiveRows [data-seq="'+noteId+'"]')+')'),'遗漏旧档折叠消息');
+  await ev.press('Enter');
+  await until(()=>ev('document.querySelector('+JSON.stringify('#thread .search-target[data-note-seq="'+noteId+'"]')+')?.closest("details")?.open'),
+    '定位没有展开历史折叠的目标说明');
+  const openAssets=async()=>{
+    if(!await ev('document.querySelector("#directory").open')) {
+      await click('openTeamCenter');
+      await click('teamDeliverables');
+    }
+    await choosePane('files');
+    await queryArchive('entry-report');
+    await ev('{const filter=document.querySelector("#directoryBotFilter");filter.value="kbot";filter.dispatchEvent(new Event("change",{bubbles:true}))}');
+  };
+  const assetAction=async name=>{
+    const selector='#archiveRows [data-path]';
+    await until(()=>ev('(()=>{const row=[...document.querySelectorAll('+JSON.stringify(selector)+')].find(r=>r.dataset.path==='+JSON.stringify(docPath)+');if(!row)return false;row.querySelector('+JSON.stringify('[data-action="'+name+'"]')+').click();return true})()'),
+      '没有在交付原件行找到操作 '+name);
+  };
+  await openAssets();
+  await assetAction('preview');
+  await until(()=>ev('document.querySelector("#delivery").open && document.querySelector("#deliveryBody").textContent.includes("已核实 23")'),'交付库未预览所选文件');
+  await click('closeDelivery');
+  await openAssets();
+  await assetAction('open-chat');
+  await until(()=>ev('!document.querySelector("#directory").open && document.querySelector("#speaker").dataset.chat==="kbot"'),'交付文件未跳转至原会话');
+  const content=await readFile(docPath);
+  await unlink(docPath);
+  try {
+    await assert.rejects(invoke('revealFile',{chat:originalChat,path:docPath}));
+    await link(join(root,'auth.json'),docPath);
+    await assert.rejects(invoke('revealFile',{chat:originalChat,path:docPath}));
+    assert.ok(!(await invoke('listDeliverables',{query:'entry-report'})).some(d=>d.path===docPath));
+  } finally {
+    await unlink(docPath).catch(error=>{if(error.code!=='ENOENT')throw error;});
+    await writeFile(docPath,content);
+  }
   // Compare real groups in the same sidebar and confirm every surface keeps member order.
   const portraitMembers=(await snapshot()).bots.slice(0,4).map(b=>b.id);
   assert.equal(portraitMembers.length,4);

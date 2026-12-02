@@ -7,7 +7,7 @@ import { enhanceReport } from './report-preview.js';
 import { createRichRenderer } from './markdown.mjs';
 import { $, esc, call, state, selected, avatars, action, notice, byId, botFace, avatar, chart, modeLabels, botEngine, botConnection, avatarState } from "./view-elements.js";
 export function conversationView({editor, panel, openSettings, schedule, checkImageInput}) {
-  let delivery;
+  let delivery, previewRevision=0;
   const expandedLogs = new Set();
   const liveChoices = new Map(), closedErrors = new Set();
   const planChoices = new Map();
@@ -432,25 +432,27 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     const hint = document.createElement('small');
     hint.textContent = '本机文件　↗ 打开';
     btn.append(name, hint);
-    btn.onclick = action(async () => {
-      if (!/\.(md|txt|html?)$/i.test(path)) {
-        await call('openFile', { chat, path });
-        return;
-      }
-      const data = await call('previewDelivery', { chat, path });
+    btn.onclick = action(() => showDelivery(chat,path));
+    return btn;
+  }
+  async function showDelivery(chat,path,previewOnly=false) {
+      const request=++previewRevision;
+      const supported=/\.(md|txt|html?)$/i.test(path);
+      if (!supported && !previewOnly) return call('openFile', { chat, path });
+      const data = supported ? await call('previewDelivery', { chat, path }) : null;
+      if(request!==previewRevision || (previewOnly && !$('directory').open)) return;
       delivery = { chat, path };
-      $('deliveryName').textContent = name.textContent;
+      $('deliveryName').textContent = path.split(/[\\/]/).pop();
       const plainText = /\.txt$/i.test(path);
       $('deliveryBody').classList.toggle('plain-text', plainText);
-      if (plainText) $('deliveryBody').textContent = data.text;
+      if (!data) $('deliveryBody').textContent='此格式暂无工作台预览。';
+      else if (plainText) $('deliveryBody').textContent = data.text;
       else $('deliveryBody').replaceChildren(renderMarkdown(data.text, { html: /\.html?$/i.test(path), report: /\.md$/i.test(path) }));
       $('openOriginal').textContent = /\.html?$/i.test(path) ? '在文件夹中显示' : '用系统应用打开';
-      if (data.more)
+      if (data?.more)
         $('deliveryBody').append(document.createTextNode('… 文件较长，可用系统应用查看全文。'));
       $('delivery').showModal();
       if (/\.md$/i.test(path)) void enhanceReport($('deliveryBody'));
-    });
-    return btn;
   }
   $('closeDelivery').onclick = () => $('delivery').close();
   $('openOriginal').onclick = action(() => call('openFile', delivery));
@@ -550,5 +552,5 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
   }
   $('closeImage').onclick = () => $('imageViewer').close();
   $('imageViewer').onclose = () => $('fullImage').removeAttribute('src');
-  return { renderChat, liveEvent, showActivity, streamContents, openImage };
+  return { renderChat, liveEvent, showActivity, streamContents, openImage, showDelivery };
 }

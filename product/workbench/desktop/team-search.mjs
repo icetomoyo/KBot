@@ -1,4 +1,5 @@
 import { pinyin } from './vendor/pinyin/index.mjs';
+import { archiveSearch } from './archive-search.mjs';
 
 const normalize = (s) => (s || '').normalize('NFKC').toLowerCase().trim();
 const pronunciations = new Map();
@@ -37,11 +38,43 @@ export function resultLabel(name, role) {
   return line;
 }
 
-export function directory({ entries, recent, icon, openChat }) {
+export function directory({ entries, recent, icon, openChat, ...archiveOptions }) {
   const dialog = document.getElementById('directory'), input = dialog.querySelector('input');
   const list = dialog.querySelector('[role=listbox]'), caption = dialog.querySelector('p');
   let filter, cursor, limit, items;
   const tabs = [...dialog.querySelectorAll('[data-filter]')];
+  const panes=[...dialog.querySelectorAll('[data-pane]')], archive=archiveSearch({dialog,input,caption,...archiveOptions});
+  const searches={team:'',messages:'',files:''};
+  let pane='team';
+  function changePane(next) {
+    searches[pane]=input.value; pane=next;
+    for(const tab of panes) {
+      const active=tab.dataset.pane===next;
+      tab.setAttribute('aria-selected',active);tab.tabIndex=active?0:-1;
+    }
+    input.value=searches[next] || '';
+    input.placeholder={team:'搜名称、拼音或职责',messages:'搜历史消息，至少两个字符',files:'搜文件名或交付关键词'}[next];
+    input.setAttribute('aria-label',{team:'搜索同事或群聊',messages:'搜索历史消息',files:'搜索交付文件'}[next]);
+    input.setAttribute('aria-controls',next==='team'?'directoryRows':'archiveRows');
+    input.setAttribute('aria-haspopup',next==='files'?'grid':'listbox');
+    list.hidden=dialog.querySelector('.team-tabs').hidden=next!=='team';
+    const other=dialog.querySelector('#archiveRows');
+    other.hidden=next==='team';other.setAttribute('role',next==='files'?'grid':'listbox');
+    dialog.querySelector('#directoryBotField').hidden=next!=='files';
+    dialog.querySelector('.more-results').hidden=true;
+    dialog.querySelector('footer').textContent='↑ ↓ 选择 · Enter '+(next==='files'?'预览文件':next==='messages'?'定位消息':'打开对话')+' · Esc 返回';
+    archive.activate(next);
+    if(next==='team')reset(filter);else {archive.search();input.focus();}
+  }
+  for(const [i,tab] of panes.entries()) {
+    tab.onclick=()=>changePane(tab.dataset.pane);
+    tab.onkeydown=e=>{
+      if(!['ArrowLeft','ArrowRight'].includes(e.key))return;
+      e.preventDefault();
+      const target=panes[(i+panes.length+(e.key==='ArrowRight'?1:-1))%panes.length];
+      changePane(target.dataset.pane);target.focus();
+    };
+  }
   function paint() {
     const q = input.value.trim();
     items = findTeam(entries().filter((o) => !filter || o.kind === filter), q, recent());
@@ -73,9 +106,13 @@ export function directory({ entries, recent, icon, openChat }) {
     paint(); list.scrollTop = 0; input.focus();
   }
   function select(o) { dialog.close(); openChat(o.id); }
-  input.oninput = () => reset(filter);
+  input.oninput = () => pane==='team'?reset(filter):archive.search(true);
   input.onkeydown = (e) => {
     if (e.isComposing || e.keyCode === 229) return;
+    if ((e.altKey || !input.value) && ['ArrowLeft','ArrowRight'].includes(e.key)) {
+      e.preventDefault();changePane(panes[(panes.findIndex(t=>t.dataset.pane===pane)+panes.length+(e.key==='ArrowRight'?1:-1))%panes.length].dataset.pane);return;
+    }
+    if(pane!=='team') {archive.key(e);return;}
     if (e.key === 'Enter') { e.preventDefault(); if (items[cursor]) select(items[cursor]); }
     if (['ArrowUp','ArrowDown'].includes(e.key)) {
       e.preventDefault(); cursor = Math.max(0, Math.min(items.length - 1, cursor + (e.key === 'ArrowUp' ? -1 : 1)));
@@ -86,5 +123,11 @@ export function directory({ entries, recent, icon, openChat }) {
   for (const b of tabs) b.onclick = () => reset(b.dataset.filter);
   dialog.querySelector('.more-results').onclick = () => { cursor = limit; limit += 20; paint(); highlight(true); input.focus(); };
   dialog.querySelector('.close-directory').onclick = () => dialog.close();
-  return (f='') => { if (!dialog.open) dialog.showModal(); input.value = ''; reset(f); };
+  dialog.addEventListener('close',()=>archive.invalidate());
+  return (f='') => {
+    if (!dialog.open) dialog.showModal();
+    for(const key of Object.keys(searches)) searches[key]='';
+    input.value=''; filter=['direct','group'].includes(f)?f:'';
+    changePane(f==='files'?'files':'team');
+  };
 }

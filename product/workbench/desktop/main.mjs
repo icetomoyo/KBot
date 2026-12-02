@@ -179,15 +179,14 @@ async function start() {
     if (op === 'pickFiles')
       return (await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'] }))
         .filePaths;
-    if (op === 'openFile') {
-      const state = await invoke('snapshot', args.chat);
-      if (!state.files.some((x) => x.path === args.path)) throw Error('这份文件不在当前交付列表');
-      const ext = extname(args.path).toLowerCase();
-      if (!['.txt', '.md', '.pdf', '.csv', '.xlsx', '.docx', '.json', '.tsv'].includes(ext)) {
-        shell.showItemInFolder(args.path);
+    if (op === 'openFile' || op === 'revealFile') {
+      const path = await invoke('validateDelivery', args);
+      const ext = extname(path).toLowerCase();
+      if (op === 'revealFile' || !['.txt', '.md', '.pdf', '.csv', '.xlsx', '.docx', '.json', '.tsv'].includes(ext)) {
+        shell.showItemInFolder(path);
         return;
       }
-      const error = await shell.openPath(args.path);
+      const error = await shell.openPath(path);
       if (error) throw Error('无法打开此文件');
       return;
     }
