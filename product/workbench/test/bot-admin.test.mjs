@@ -78,3 +78,23 @@ test('自动唤醒、受托、派单、职责、群聊及汇总回合不具备�
   for(const patch of [{userInitiated:false},{nested:true},{assignment:{}},{duty:'d'},{group:true},{synthesis:{}},{chat:'other'}])
     assert.equal(isDirectUserTurn({...ctx,...patch},b),false);
 });
+
+test('改资料保留原审批，实际修改权限才取消挂起的写入',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'kbot-pending-profile-'));
+  let approval;
+  const ready=new Promise(resolve=>{approval=resolve;});
+  const app=workbench({root,engine:{runTurn:turn=>turn.tools.find(t=>t.name==='memory')
+    .execute({action:'save',topic:'交接',content:'待确认'})},emit:e=>{if(e.type==='approval_needed') approval(e);}});
+  t.after(async()=>{app.close();await rm(root,{recursive:true,force:true,maxRetries:4});});
+  const connection=app.saveConnection({name:'测试',model:'local',protocol:'openai',baseUrl:'http://localhost:1',apiKey:'fixture'});
+  const profile={id:'kbot',name:'KBot',role:'助理',connection,mode:'ask-on-write'};
+  app.saveBot(profile);
+  const turn=app.run({chat:'kbot',text:'请记下来'});
+  const {id}=await ready;
+  app.saveBot({...profile,name:'新名字',role:'新职责'});
+  assert.equal(app.snapshot().pending[0]?.id,id);
+  app.saveBot({...profile,mode:'full-access'});
+  await turn;
+  assert.equal(app.snapshot().pending.length,0);
+  assert.equal(app.listMemories('kbot').length,0);
+});

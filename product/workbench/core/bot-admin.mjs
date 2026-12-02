@@ -55,6 +55,8 @@ export function botAdministration({s,bot,work,modelSettings,pending,management,d
       const changes=items.map(item=>{
         const old=bot(item?.botId??null);
         if (!old) throw adminError('找不到该具名同事');
+        if (action==='batch_update' && Object.keys(item).some(k=>k!=='botId' && !own(fields,k)))
+          throw adminError('批量更新包含不支持的字段');
         const patch=patchOf(item);
         if (!Object.keys(patch).length) throw adminError('请指定要修改的设置');
         if (own(patch,'connection') && patch.connection!==old.connection && !own(patch,'model')) patch.model=null;
@@ -89,7 +91,7 @@ export function botAdministration({s,bot,work,modelSettings,pending,management,d
     if (!canManage()) return [list];
     return [list,{...mk('manage_bot','write','管理同事与默认权限。update 只传改动项；batch_update 用 items 批量更新。',
       {action:{type:'string',enum:actions},botId:{type:'string'},...fields,
-        items:{type:'array',items:{type:'object',properties:{botId:{type:'string'},...fields},required:['botId'],additionalProperties:false}},
+        items:{type:'array',items:{type:'object',description:'{botId,...update 字段}',properties:{botId:{type:'string'}},required:['botId']}},
         defaultNewBotMode:fields.mode},execute,['action']),prepare,defer:true}];
   }
   return {tools};

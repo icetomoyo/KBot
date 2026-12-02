@@ -115,8 +115,9 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
     function assertPath(input,write=false) {
       const path = guard(input);
       if (ctx.synthesis && (write || !assignments.summaryFiles(ctx.synthesis,ctx.chat,b.id).includes(path)))
-        throw Error('汇总只能读取本派单已交回原会话的附件');
-      if (write && ctx.assignment?.files?.includes(path)) throw Error('随单材料只读，请另存结果。');
+        throw Object.assign(Error('汇总只能读取本派单已交回原会话的附件'), {code:'E_PATH_AUDIENCE'});
+      if (write && ctx.assignment?.files?.includes(path))
+        throw Object.assign(Error('随单材料只读，请另存结果。'), {code:'E_READONLY_PATH'});
       if (write || !assignedRead(path)) work.assertAudience(path,ctx);
       return path;
     }
@@ -137,9 +138,9 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
       mk(
         'delegate_to_bot',
         'internal',
-        '向同事求助并取得答复；如缺资料会直接返回问题。可并行委托不同同事。',
-        { botId: '同事 ID', goal: '子任务与必须遵守的限制', material: '只提供完成此事所需的材料',
-          imageRefs: { type: 'array', items: { type: 'string' }, description: '本会话交给你的原图引用，按需传给能看图的同事' } },
+        '同步咨询同事，可并行；缺资料会返回问题。',
+        { botId: '同事 ID', goal: '目标与限制', material: '所需材料',
+          imageRefs: { type: 'array', items: { type: 'string' }, description: '本会话原图引用' } },
         async (a) => {
           const h = bot(a.botId);
           if (!h) throw Object.assign(Error('同事不存在'), { code: 'E_BOT_UNKNOWN' });
@@ -340,7 +341,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
           ['list_mcp_tools', 'call_mcp', 'read_skill'].includes(t.name) &&
           toolVersion !== toolsVersion()
         )
-          throw Error('工具配置已变更，请重新发起请求');
+          throw Object.assign(Error('工具配置已变更，请重新发起请求'), {code:'E_TOOL_CONFIG_CHANGED'});
         if (decision !== 'read' && !['read', 'internal'].includes(t.effect)) {
           if (ctx.duty)
             s.run("UPDATE duties SET state='执行中' WHERE id=? AND state='巡查中'", ctx.duty);
@@ -414,7 +415,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
       b.role,
       '执行有多个步骤的工作时，可用当前引擎提供的待办跟踪进度，实际办完再标记完成。用户只要方案或说先别开工时，给出拟议步骤并等待。',
       '核算交付应按原始条款的单位、数量和适用范围计算；额外安全余量等假设另列为建议。汇总时核对不等式边界和各项实际出处。',
-      '只用本轮可见的工具和动作。manage_group 修改原群 ID，遇到同名群先查成员。私聊交付仅在用户明确指定时用 group_post 共享。群内发言自动回群。',
+      '只用本轮可见的工具和动作。manage_group 修改原群 ID，遇到同名群先查成员。私聊交付仅在用户明确指定时用 group_post 共享。notifyMembers 只邀请群成员做只读评审或讨论；需要写文件、检索代码库或执行命令时用 manage_task(action="assign")。群内发言自动回群。',
       'inspect_work 用 topic、summary 和 outline 概述近期工作。空记录只代表可见范围。有细节再查原文或请同事核实。',
       '同步咨询用 delegate_to_bot；后台派单用 manage_task，需收齐再汇总时设 summarize=true。专员缺资料用 request_assignment_input，接单人收到补件用 resume_assignment。',
       'manage_duty 在原职责 ID 上调整或试跑。指派职责或需写文件、执行命令的后台任务前，查 team_roster；负责人为 ask-on-write 时提醒用户哪些动作可能等待批准，按用户已表达的偏好改权限。',

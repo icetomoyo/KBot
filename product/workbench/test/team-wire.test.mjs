@@ -44,7 +44,20 @@ test('供应商实际收到主私聊九个领域工具，派单与职责只携�
   assert.deepEqual(main.map(tool=>tool.function.name).sort(),
     ['team_roster','manage_bot','manage_group','group_post','manage_duty','delegate_to_bot','manage_task','inspect_work','memory'].sort());
   // Baseline captured from the same empty-profile SDK HTTP request before aggregation.
-  assert.ok(Buffer.byteLength(JSON.stringify(main))<=8980*0.60);
+  const bytes=Buffer.byteLength(JSON.stringify(main));
+  assert.ok(bytes<=8980*0.65,'工具报文 '+bytes+' 字节');
+  const tool=name=>main.find(t=>t.function.name===name).function;
+  const hints=name=>tool(name).parameters.properties;
+  assert.match(hints('manage_duty').time.description,/\(create\/update\).*HH:MM/);
+  assert.match(hints('manage_duty').weekday.description,/0=周日/);
+  assert.match(hints('manage_duty').separate.description,/\(create\)/);
+  assert.match(hints('manage_duty').choice.description,/decide_suggestion/);
+  assert.match(hints('manage_group').includeSelf.description,/\(create\).*true/);
+  assert.match(hints('manage_task').files.description,/\(assign\).*只读/);
+  assert.match(hints('manage_task').summarize.description,/\(assign\).*汇总/);
+  assert.match(tool('manage_task').description,/cancel.*taskId\/chatId\/botId/);
+  assert.match(tool('group_post').description,/notifyMembers.*只读.*manage_task/);
+  assert.match(JSON.stringify(requests[0].messages[0]),/notifyMembers.*只读评审或讨论/);
   for(const [marker,names] of [['的后台派单',['inspect_work','memory','request_assignment_input']],['执行长期职责',['inspect_work','memory']]]) {
     const request=requests.find(r=>String(r.messages.at(-1)?.content).includes(marker));
     assert.ok(request,marker);

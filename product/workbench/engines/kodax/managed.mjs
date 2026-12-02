@@ -284,7 +284,9 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
             admission = t.admit ? await t.admit(args, name === 'undo' ? [...writePaths].join('、') : undefined, pagedRead)
               : { perform: () => t.execute(args) };
           } catch (error) {
-            if (['E_GROUP_ACTION','E_DUTY_ACTION','E_TEAM_ACTION','E_BOT_ACTION'].includes(error.code)) return redact(toolFailure(error, name));
+            signal?.throwIfAborted();
+            const feedback = toolFailure(error, name, null);
+            if (feedback !== null) return redact(feedback);
             throw error;
           }
           if (!admission) {

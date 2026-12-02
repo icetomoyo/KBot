@@ -1,17 +1,17 @@
 // Each action keeps its own admission, validation and receipt. Only the public
 // tool and its allowed actions are advertised to an engine.
 const domains = {
-  manage_group: ['action', '群目录、近期消息与成员管理；改动现有群请使用原 ID。', {
+  manage_group: ['action', '群目录、消息与成员。', {
     list:'list_groups', read_recent:'read_group_recent', create:'create_group', update:'update_group', delete:'delete_group',
   }],
-  manage_duty: ['action', '查职责、在原 ID 上调整、试跑或处理建议；新职责可指定负责人。', {
+  manage_duty: ['action', '长期职责及建议。', {
     list:'list_duties', create:'schedule_task', update:'manage_duty', pause:'manage_duty', resume:'manage_duty',
     delete:'manage_duty', run_now:'run_duty_now', decide_suggestion:'decide_duty_suggestion',
   }],
-  manage_task: ['action', '后台派单、查状态、停止或撤回。随单 files 为本会话交付或用户选中的文件。', {
+  manage_task: ['action', '后台派单。cancel 仅传 taskId/chatId/botId 之一。', {
     assign:'assign_task', status:'task_status', cancel:'cancel_task',
   }],
-  inspect_work: ['scope', '按可见范围查工作；概览优先用 topic、summary、outline，追问时再查原文。', {
+  inspect_work: ['scope', '可见工作与交付概览。', {
     self:'read_my_work', bot:'get_bot_work', deliverables:'list_team_deliverables',
   }],
   memory: ['action', '按主题管理本人记忆。', {list:'list_memories',save:'save_memory',delete:'delete_memory'}],
@@ -27,17 +27,38 @@ const specialist = {team_roster:true, inspect_work:true, delegate_to_bot:true, m
 const group = {team_roster:true,inspect_work:true,delegate_to_bot:true,manage_task:['assign','status'],
   manage_group:['update','read_recent'],memory:true};
 const invalid = message => Object.assign(Error(message),{code:'E_TEAM_ACTION'});
+// Keep semantic hints next to their fields. Group the remaining fields by
+// action once in the tool description instead of repeating a JSON description per field.
+const fieldHints={
+  manage_group:{scope:'默认 joined',includeSelf:'默认 true',addMembers:'加入的 ID',removeMembers:'移出的 ID'},
+  manage_duty:{time:'本机 HH:MM',weekday:'0=周日',separate:'另建同时间职责',topic:'建议主题',choice:'决定'},
+  manage_task:{files:'随单只读文件路径',summarize:'收齐后汇总',taskId:'撤回派单',chatId:'停止会话'},
+};
 
 function aggregate(name, available, selection) {
   const [key,description,handlers]=domains[name];
   const actions=Object.keys(handlers).filter(action=>available.has(handlers[action]) && (selection===true || selection.includes(action)));
   if (!actions.length) return;
   const properties = { [key]:{type:'string',enum:actions} };
-  for(const action of actions){
-    for(const [field,{description:hint,...type}] of Object.entries(available.get(handlers[action]).inputSchema.properties)){
-      if(field===key) continue;
-      properties[field]=type;
+  const fields = new Map();
+  for (const action of actions) {
+    for (const [field,schema] of Object.entries(available.get(handlers[action]).inputSchema.properties)) {
+      if (field === key || (name==='manage_duty' && handlers[action]==='manage_duty' && action!=='update' && field!=='id')) continue;
+      if (!fields.has(field)) fields.set(field,{schema,owners:[]});
+      fields.get(field).owners.push(action);
     }
+  }
+  const groups=new Map();
+  for (const [field,{schema,owners}] of fields) {
+    const subset=owners.length<actions.length ? owners.join('/') : '';
+    const {description:original,...type}=schema;
+    const hint=fieldHints[name]?.[field];
+    if (hint) type.description=subset?'('+subset+') '+hint:hint;
+    else if (subset) {
+      if(!groups.has(subset)) groups.set(subset,[]);
+      groups.get(subset).push(field);
+    }
+    properties[field]=type;
   }
   // list_groups calls its optional directory filter scope; inspect_work owns
   // that discriminator only within its own domain.
@@ -51,7 +72,8 @@ function aggregate(name, available, selection) {
     return {handler,args};
   }
   const readonlyActions=actions.filter(a=>['read','internal'].includes(available.get(handlers[a]).effect));
-  return {name,description,readonlyActions,effect:readonlyActions.length===actions.length?'read':'write',
+  const usage=[...groups].map(([subset,items])=>subset+'('+items.join(',')+')').join(' ');
+  return {name,description:usage?description+' '+usage:description,readonlyActions,effect:readonlyActions.length===actions.length?'read':'write',
     defer:deferred.has(name),inputSchema:{type:'object',properties,required:[key],additionalProperties:false},
     admit(input){const {handler,args}=resolve(input);return handler.admit(args);},
     execute(input){const {handler,args}=resolve(input);return handler.execute(args);},

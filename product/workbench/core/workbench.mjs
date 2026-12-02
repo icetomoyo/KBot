@@ -136,7 +136,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     return s.one("SELECT v FROM settings WHERE k='defaultNewBotMode'")?.v || 'ask-on-write';
   }
   function setDefaultNewBotMode(mode) {
-    if (!Object.hasOwn(MODE_RANK,mode)) throw Error('请选择有效的默认工具权限');
+    if (!Object.hasOwn(MODE_RANK,mode)) throw Object.assign(Error('请选择有效的默认工具权限'), {code:'E_BOT_ACTION'});
     s.run("INSERT OR REPLACE INTO settings VALUES('defaultNewBotMode',?)", mode);
     changed();
     return mode;
@@ -156,21 +156,18 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     };
   }
   function prepareProfile(v, previous = v.id && bot(v.id)) {
-    if (v.id && !previous) throw Error('找不到同事');
+    if (v.id && !previous) throw Object.assign(Error('找不到同事'), {code:'E_BOT_UNKNOWN'});
     const mode = v.mode ?? previous?.mode ?? defaultNewBotMode();
-    if (
-      !clean(v.name) ||
-      !Object.hasOwn(MODE_RANK,mode) ||
-      (v.connection && !s.one('SELECT id FROM connections WHERE id=?', v.connection))
-    )
-      throw Error('请检查姓名、模型和权限');
+    if (!clean(v.name) || !Object.hasOwn(MODE_RANK,mode))
+      throw Object.assign(Error('请检查姓名和权限'), {code:'E_BOT_ACTION'});
     const adapter = engineFor({ id: v.id, engine: v.engine || previous?.engine });
     const engineChanged = previous && (previous.engine || 'kodax') !== adapter.id;
     const effort = v.effort ?? (engineChanged ? 'default' : previous?.effort ?? 'default');
-    if (effort !== 'default' && !adapter.capabilities.reasoningEfforts?.includes(effort)) throw Error('此引擎不支持所选思考强度');
+    if (effort !== 'default' && !adapter.capabilities.reasoningEfforts?.includes(effort))
+      throw Object.assign(Error('此引擎不支持所选思考强度'), {code:'E_BOT_ACTION'});
     if (v.connection && (!adapter.capabilities.providerManaged ||
         !s.one('SELECT id FROM connections WHERE id=? AND engine=?', v.connection, adapter.id)))
-      throw Error('连接不属于所选引擎');
+      throw Object.assign(Error('连接不可用或不属于所选引擎'), {code:'E_BOT_CONNECTION'});
     const model =
       !engineChanged && v.model === undefined && previous?.connection === v.connection ? previous?.model : v.model;
     if (
@@ -180,10 +177,11 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
           model
         ))
     )
-      throw Error('请选择该供应商提供的模型');
+      throw Object.assign(Error('请选择该供应商提供的模型'), {code:'E_BOT_CONNECTION'});
     return {id:v.id,name:v.name.trim(),role:v.role ?? '',mode,engine:adapter.id,effort,model:model || null,connection:v.connection || null};
   }
   function writeProfiles(profiles) {
+    const changedModes = new Set(profiles.filter(p => bot(p.id)?.mode !== p.mode).map(p => p.id));
     s.atomic(() => {
       for (const p of profiles) {
         s.run('UPDATE bots SET name=?,role=?,connection=?,model=?,mode=?,engine=?,effort=? WHERE id=?',
@@ -191,8 +189,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
         s.run('UPDATE chats SET title=? WHERE id=?', p.name, p.id);
       }
     });
-    const ids = new Set(profiles.map(p=>p.id));
-    for (const p of pending.values()) if (p.chain.some(id=>ids.has(id))) p.settle(false);
+    for (const p of pending.values()) if (p.chain.some(id=>changedModes.has(id))) p.settle(false);
     changed();
   }
   function saveBot(v) {

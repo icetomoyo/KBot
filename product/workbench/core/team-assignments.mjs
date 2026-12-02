@@ -10,8 +10,9 @@ export function teamAssignments({s,work,queue,bot,publicBot,parts,drain,changed,
     s.db.exec('ALTER TABLE work_assignments ADD COLUMN waiting TEXT');
   s.run("UPDATE queued_inputs SET payload=json_remove(payload,'$.text') WHERE json_type(payload,'$.synthesis')='text' AND json_type(payload,'$.text') IS NOT NULL");
   function target(id) {
-    const member=bot(id);
-    if (!member || !publicBot(member).configured) throw Error('接单同事不存在、已归档或连接尚未就绪');
+    const member=typeof id==='string' && bot(id);
+    if (!member) throw Object.assign(Error('接单同事不存在或已归档'), {code:'E_BOT_UNKNOWN'});
+    if (!publicBot(member).configured) throw Object.assign(Error('接单同事连接尚未就绪'), {code:'E_BOT_CONNECTION'});
     return member;
   }
   function images(job) {

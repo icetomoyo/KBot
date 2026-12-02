@@ -177,7 +177,7 @@ export function botWork(store, clock, redact, guard) {
     const registered=ctx.discussion || store.one('SELECT 1 FROM files WHERE path=? LIMIT 1',path)
       || store.one("SELECT 1 FROM reply_links WHERE kind='files' AND ref=? LIMIT 1",path);
     if (registered && !output(path,ctx))
-      throw Error('该文件不属于本会话的共享交付。请在原会话选择交付并转发。');
+      throw Object.assign(Error('该文件不属于本会话的共享交付。请在原会话选择交付并转发。'), {code:'E_PATH_AUDIENCE'});
   }
   // A forwarded attachment keeps the version the user shared.
   async function postFile(ctx,author,group,body,input,recheck,onPosted) {

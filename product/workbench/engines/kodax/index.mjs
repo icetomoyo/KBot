@@ -163,7 +163,7 @@ function modelFailure(error) {
   return new Error(`${prefix}。${reason}。`);
 }
 
-function toolFailure(error, name) {
+function toolFailure(error, name, fallback = '工具执行失败。请检查参数和操作前提，需要补充信息时向用户说明。') {
   // Tool errors can contain paths, commands, remote responses and credentials.
   const code = error?.code;
   if (name === 'run_command' && Number.isSafeInteger(code) && code !== 0) {
@@ -184,6 +184,9 @@ function toolFailure(error, name) {
     case 'E_PRIVATE_PATH': return '该路径属于工作台私有设置。请选择用户提供的资料或工作文件。';
     case 'E_WORKSPACE_PATH': return '相对路径只能访问当前工作目录。请核对相对路径，或请用户明确指定外部文件。';
     case 'E_PATH_ALIAS': return '无法安全解析此路径。请使用目标文件或目录的普通路径。';
+    case 'E_READONLY_PATH': return '随单材料只读，请在自己的工作目录另存结果。';
+    case 'E_PATH_AUDIENCE': return '请仅使用本会话已共享的交付或本派单可读的附件。';
+    case 'E_TOOL_CONFIG_CHANGED': return '工具配置已变更，请核对设置后重新发起请求。';
     case 'E_TEXT_UTF8': return '文件不是有效的 UTF-8 文本。请选择 UTF-8 文本文件。';
     case 'E_EDIT_NOT_FOUND': return '文件中找不到指定原文。请重新读取文件并核对要替换的文字。';
     case 'E_EDIT_AMBIGUOUS': return '原文出现多次。请加入足够上下文来唯一定位要修改的位置。';
@@ -200,7 +203,7 @@ function toolFailure(error, name) {
     case 'ERR_INVALID_ARG_VALUE':
     case 'ERR_OUT_OF_RANGE': return '参数无效。请按工具定义检查参数类型和取值。';
     case 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER': return '命令输出过长。请缩小读取范围或限制输出。';
-    default: return '工具执行失败。请检查参数和操作前提，需要补充信息时向用户说明。';
+    default: return fallback;
   }
 }
 

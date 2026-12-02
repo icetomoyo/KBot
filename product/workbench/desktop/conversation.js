@@ -266,7 +266,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         drawSteps(list, rows, details.open, el.dataset.actor);
         details.ontoggle = () => {
           if (details.isConnected) {
-            drawSteps(list, rows, details.open);
+            drawSteps(list, rows, details.open, el.dataset.actor);
             if (details.open) expandedLogs.add(seq);
             else { expandedLogs.delete(seq); if (interrupted) closedErrors.add(seq); }
           }
