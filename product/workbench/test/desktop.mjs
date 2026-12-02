@@ -21,6 +21,7 @@ const notes = join(root, 'notes.txt'),
   minutes = join(root, 'actions.md'),
   release = join(root, 'release.md');
 await writeFile(notes, '负责人：图文专员；交付日：周五。');
+let verifyCheckpoint = false;
 const ids = {},
   requests = [];
 const handoffs=handoffFixture(root);
@@ -130,7 +131,9 @@ const server = createServer(async (req, res) => {
     chunk('', 'stop'); res.end('data: [DONE]\n\n'); return;
   }
   const groupRequest = history.findLast(m=>m.role==='user')?.content;
-  if ((out=debate.reply(body,history) ?? handoffs.reply(body,history,tool))) {
+  if (verifyCheckpoint && !body.tools?.length) {
+    out = {content:'当前目标：核对桌面步骤。\n已确认结论与约束：保留历史。\n涉及文件与交付路径：无。\n未完成待办：核实新话题。'};
+  } else if ((out=debate.reply(body,history) ?? handoffs.reply(body,history,tool))) {
     // Focused desktop cases use the same streaming endpoint and Host.
   } else if(history.some(m=>m.role==='system' && JSON.stringify(m.content).includes('为当前群'))) {
     const {fixed,messages}=JSON.parse(latest.content);
@@ -316,7 +319,8 @@ const server = createServer(async (req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   const chunk = (delta, finish_reason) =>
     res.write(
-      'data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + '\n\n'
+      'data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }],
+        ...(finish_reason ? {usage:{prompt_tokens:1200,completion_tokens:40,total_tokens:1240}} : {}) }) + '\n\n'
     );
   if (body.model === 'writer' && firstWriter && body.tools?.length && out.tool_calls?.[0]?.function.name === 'read') {
     firstWriter = false;
@@ -1644,6 +1648,34 @@ async function verifyOffline(ev) {
     assert.deepEqual(await ev('[...document.querySelectorAll('+faces+')].map(x=>x.dataset.bot)'),portraitMembers.slice(0,3));
   }
   await ev.escape();
+  await click('primaryBot');
+  await until(()=>ev('document.querySelector("#speaker").dataset.chat==="kbot"'), '未切回私聊');
+  await send('预算 $500');
+  await idle();
+  await until(()=>ev('document.querySelector("#contextGauge").dataset.level==="normal"'), '未显示当前模型上下文水位');
+  const previous = (await snapshot()).messages.at(-1);
+  assert.equal(previous.body, '已收到预算金额。');
+  verifyCheckpoint = true;
+  try {
+    await click('contextGauge');
+    await click('compactChat');
+    await until(async () => (await snapshot()).checkpoints.some(c => c.kind === 'compact'), '桌面压缩未保存摘要');
+  } finally { verifyCheckpoint = false; }
+  await click('contextGauge');
+  await click('startNewTopic');
+  const divider = '.topic-divider[data-cutoff="' + previous.seq + '"]';
+  await until(()=>ev('document.querySelector('+JSON.stringify(divider)+')?.textContent.includes("新话题")'), '历史流缺少新话题分割线');
+  await send('请先处理新指令');
+  await idle();
+  const positioned = await ev(`(() => {
+    const divider = document.querySelector('${divider}');
+    const old = document.querySelector('.message[data-seq="${previous.seq}"]');
+    const latest = document.querySelector('#thread .message:last-child');
+    return old?.textContent.includes('已收到预算金额。') && latest?.textContent.includes('已单独处理新指令。')
+      && Boolean(old.compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING)
+      && Boolean(divider.compareDocumentPosition(latest) & Node.DOCUMENT_POSITION_FOLLOWING);
+  })()`);
+  assert.ok(positioned, '原话题消息、分割线、新话题回复应按原顺序显示');
   await click('settings');
   const desktop = child;
   await click('quitApp');

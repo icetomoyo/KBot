@@ -86,7 +86,7 @@ function withTurnContext(messages, time, memory, notes, recent, deliveries, scop
 
 export function turnRunner({ root, s, auth, active, live, parts, integrations, extras, privatePaths,
   engineFor, memories, work, pending, assignments, management, botAdmin, teamOperations, modelSettings: { connection, publicBot }, bot, chat,
-  permit, activity, event, changed, clock, dutyActions, toolsVersion }) {
+  permit, activity, event, changed, clock, dutyActions, toolsVersion, onContextUsage }) {
   const mk = (name, effect, description, fields, execute, required) => ({
     name,
     effect,
@@ -465,6 +465,11 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
       tools,
       signal: ctx.signal,
       onEvent: (e) => {
+        if (e.type === 'context_snapshot' && !ctx.nested && !ctx.signal.aborted) {
+          const { used, limit, ratio, overflow, source } = e;
+          onContextUsage?.(ctx.chat,{ used, limit, ratio, overflow, source });
+          return;
+        }
         const entry = live.get(ctx.chat);
         if (!progress || entry?.progress !== progress || ctx.signal.aborted) return;
         if (e.type === 'plan_update' && !ctx.nested && !ctx.silent && entry.bot===b.id) {

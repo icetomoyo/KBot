@@ -335,15 +335,29 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
       },
     };
     if (resolveWorkMode(options) !== 'agent') throw Error('KodaX 未进入托管 Agent 模式');
+    const reportContext = (snapshot, failure) => {
+      const overflow = failure?.errorName === 'KodaXContextOverflowError' ||
+        failure?.name === 'KodaXContextOverflowError' ||
+        (failure?.httpStatus ?? failure?.metadata?.httpStatus ?? failure?.status) === 413;
+      if (!Number.isFinite(snapshot?.currentTokens) && !overflow) return;
+      const used = snapshot?.currentTokens ?? failure?.capacity?.inputTokens ?? null;
+      const limit = snapshot?.capacityWindow || failure?.capacity?.contextWindow ||
+        getModelCapabilities(connection.provider, connection.model)?.contextWindow ||
+        provider.getContextWindow?.() || null;
+      onEvent?.({ type:'context_snapshot', used, limit,
+        ratio:used !== null && limit > 0 ? used / limit : null, source:snapshot?.source, overflow });
+    };
     const run = input => runWithProviderCredential(provider.name, connection.apiKey, () =>
       runManagedTask(options, input)
     ).catch(error => {
       signal.throwIfAborted();
+      reportContext(null,error);
       throw modelFailure(error);
     });
     let input = prompt;
     for (let attempt=0;;attempt++) {
       const result = await run(input);
+      reportContext(result.contextTokenSnapshot,result.failure);
       signal.throwIfAborted();
       const text = completedText(result, redact);
       output.finish();

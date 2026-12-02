@@ -56,6 +56,15 @@
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
         </button>
         <div id="head"></div>
+        <button id="contextGauge" class="soft" popovertarget="contextMenu" aria-label="对话上下文">上下文</button>
+        <div id="contextMenu" popover aria-label="对话上下文">
+          <strong>对话上下文</strong>
+          <p id="contextUsageDetail"></p>
+          <button id="compactChat">压缩历史</button>
+          <small>把较早的对话整理成摘要，保留最近原文。</small>
+          <button id="startNewTopic">开启新话题</button>
+          <small>从下一条消息重新开始，旧消息仍可翻阅。</small>
+        </div>
         <button id="readMenu" class="soft" popovertarget="readingMenu">
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
           阅读

@@ -5,7 +5,7 @@ export function chatManagement(s, active, changed, reset, beforeClear) {
   }
   function clear(id) {
     beforeClear(id);
-    for (const table of ['bot_work','messages', 'tool_notes', 'delegations', 'files', 'inflight','queued_inputs'])
+    for (const table of ['bot_work','messages','chat_checkpoints', 'tool_notes', 'delegations', 'files', 'inflight','queued_inputs'])
       s.run('DELETE FROM ' + table + ' WHERE chat=?', id);
   }
   function updateGroup({ id, title, members, expected }, {fromCurrentGroup = false} = {}) {

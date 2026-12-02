@@ -255,7 +255,7 @@ async function runSdk(turn) {
   }
   const result = await runWithProviderCredential(provider.name, apiKey, () => provider.stream(
     messages, [], instructions, undefined, {
-      modelOverride: model, maxOutputTokensOverride: singleRequest ? 128 : 512,
+      modelOverride: model, maxOutputTokensOverride: singleRequest ? 128 : turn.usageKind === 'compact' ? 3200 : 512,
       singleAttempt: true, env: {}, fetch: (url, init) => fetch(url, {...init, redirect:'error'}),
     }, signal
   )).catch(error => { signal?.throwIfAborted(); throw modelFailure(error); });

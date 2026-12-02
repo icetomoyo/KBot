@@ -638,7 +638,20 @@ aside > header {
   anchor-name: --read-menu;
   flex: none;
 }
-#readingMenu:popover-open {
+#contextGauge {
+  anchor-name: --context-gauge;
+  flex: none;
+  border-radius: 999px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+#contextGauge:is([data-level="warning"],[data-level="high"],[data-level="overflow"]) {
+  color: var(--status-warn-text);
+  background: var(--status-warn-bg);
+  border-color: var(--status-warn-border);
+}
+#contextMenu:popover-open, #readingMenu:popover-open {
   position: fixed;
   position-anchor: --read-menu;
   inset: auto;
@@ -654,6 +667,37 @@ aside > header {
   background: var(--bg-elevated);
   color: var(--text);
   box-shadow: var(--shadow-md);
+}
+#contextMenu:popover-open {
+  position-anchor: --context-gauge;
+  width: min(260px, 85vw);
+  gap: 4px;
+}
+#contextUsageDetail, #contextMenu small {
+  color: var(--text-muted);
+  font-size: 12px;
+  margin: 0;
+}
+#contextMenu button {
+  margin-top: 6px;
+  padding: 6px 8px;
+  text-align: left;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+}
+#contextMenu button:hover:enabled { background: var(--accent-soft); }
+.topic-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 24px 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.topic-divider::before, .topic-divider::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--border);
 }
 #readingMenu label {
   display: flex;

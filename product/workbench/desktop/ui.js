@@ -7,6 +7,7 @@ import { $, esc, call, state, selected, setSnapshot, selectChat, recentChats, dr
 import {teamForms} from './team-forms.js';
 import {profilePanel} from './profile-panel.js';
 import {conversationView} from './conversation.js';
+import {contextControls} from './chat-context.js';
 let serial=0,timer,collapsed=false;
 const sending = new Set();
 const forms=teamForms({refresh,switchChat,hideComposer:()=>editor.hide()});
@@ -128,6 +129,7 @@ function render() {
   $('input').dataset.placeholder =
     (c.kind === 'group' ? '发到' + c.title : '给' + c.title + '发消息') + '，@ 同事 · $ 文件、目录或 MCP · / 技能';
   $('modelChip').hidden = c.kind === 'group' && !$('speaker').value;
+  renderContext();
   renderChat(c);
   updateSendActions();
   renderQueue($('messageQueue'),state.queue || [],state.busyChats.includes(c.id),call,action,c.id);
@@ -300,6 +302,7 @@ const editor = composer({
   },
 });
 
+const renderContext=contextControls({editor,refresh});
 const {renderChat, liveEvent, showActivity, streamContents, openImage}=conversationView({
   editor,panel,openSettings:(...args)=>settings.open(...args),schedule,checkImageInput
 });

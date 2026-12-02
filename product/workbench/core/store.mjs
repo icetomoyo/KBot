@@ -15,6 +15,11 @@ export function openStore(root) {
     CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY,title TEXT,kind TEXT,members TEXT);
     CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY,chat TEXT REFERENCES chats(id),author TEXT,body TEXT,stamp INTEGER);
     CREATE INDEX IF NOT EXISTS messages_chat_latest ON messages(chat,stamp DESC,seq DESC);
+    CREATE TABLE IF NOT EXISTS chat_checkpoints(
+      id TEXT PRIMARY KEY,chat TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+      cutoffSeq INTEGER NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL DEFAULT '',
+      summary TEXT NOT NULL DEFAULT '',createdAt INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS chat_checkpoints_chat_latest ON chat_checkpoints(chat,cutoffSeq DESC,createdAt DESC);
     CREATE TABLE IF NOT EXISTS pinned_chats(chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE);
     CREATE TABLE IF NOT EXISTS delegations(id TEXT PRIMARY KEY,chat TEXT,owner TEXT,helper TEXT,goal TEXT,status TEXT,summary TEXT);
     CREATE TABLE IF NOT EXISTS duties(id TEXT PRIMARY KEY,chat TEXT,bot TEXT,goal TEXT,kind TEXT,period INTEGER,path TEXT,due INTEGER,marker TEXT,missed TEXT,enabled INTEGER,state TEXT,lastAdvice TEXT);

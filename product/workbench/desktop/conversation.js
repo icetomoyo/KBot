@@ -1,6 +1,7 @@
 import { appendProgressNotes, foldedNoteIds, liveWorkLog, parallelHeading, processSummary, progressForReplies, visibleSteps } from './work-progress.js';
 import { webLink } from './web-link.mjs';
 import { showPlan } from './work-plan.js';
+import { insertTopicDividers } from './chat-context.js';
 import { transcriptReader } from './transcript-reader.js';
 import { enhanceReport } from './report-preview.js';
 import { createRichRenderer } from './markdown.mjs';
@@ -155,6 +156,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         el.querySelector('small').append(copy);
       }
     });
+    insertTopicDividers(thread,state.checkpoints);
     const receiver = byId($('speaker').value || c.members[0]);
     const service = botConnection(receiver);
     const usable = b => {
