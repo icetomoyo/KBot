@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { containsToolEnvelope, replyText } from './reply-text.mjs';
+import { shellOutput } from './shell-output.mjs';
 import { KODAX_TOOLS, resolveWorkMode, runManagedTask, setAgentConfigHome, resolveToolOutputDir } from '@kodax-ai/kodax/coding';
 import { getModelCapabilities, isProviderQuotaError, registerModelProvider, runWithProviderCredential } from '@kodax-ai/kodax/llm';
 
@@ -138,6 +139,8 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
   const parent = turn.engineHome || tmpdir();
   if (turn.engineHome) await mkdir(parent, { recursive: true });
   const taskDir = await mkdtemp(join(parent, 'turn-'));
+  const logs = shellOutput(taskDir, resolveToolOutputDir(), redact, turn.redactStream, signal);
+  const shellResults = new Map();
   const maintenance = [];
   let detach;
   try {
@@ -178,8 +181,14 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
       guardrails: [{
         kind: 'tool', name: 'kbot-shell-output',
         async afterTool(call, result) {
+          if (call.name === 'read' && logs.allows(call.input.path) && typeof result.content === 'string')
+            return { action: 'rewrite', payload: { ...result, content: redact(result.content) } };
           if (call.name !== 'bash' || typeof result.content !== 'string') return { action: 'allow' };
-          return { action: 'rewrite', payload: { ...result, content: redact(result.content) } };
+          const { content, failed, detail, replacedRecovery } = await logs.describe(call, result);
+          shellResults.set(call.id, { failed, detail });
+          const payload = { ...result, content, isError: !!failed };
+          if (replacedRecovery) delete payload.metadata; // The SDK pointer refers to the raw private capture.
+          return { action: 'rewrite', payload };
         },
       }],
       abortSignal: signal,
@@ -214,7 +223,7 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
         inputArtifacts: artifacts,
         excludeTools: excluded,
         toolVisibilityPolicy: (t) => tools.has(t.name) && (!readOnlyContinuation || readable.has(t.name)),
-        assertReadablePath: turn.assertPath,
+        assertReadablePath: path => logs.allows(path) ? path : turn.assertPath?.(path),
       },
       extensionRuntime,
       events: {
@@ -251,7 +260,7 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
           }
           // SDK capacity recovery issues opaque, in-memory text capabilities. Its read tool
           // validates these itself and applies assertReadablePath to every filesystem fallback.
-          const pagedRead = name === 'read' && /^kodax-transient:\/\/text\/[a-f0-9]{64}$/.test(args.path);
+          const pagedRead = name === 'read' && (/^kodax-transient:\/\/text\/[a-f0-9]{64}$/.test(args.path) || logs.allows(args.path));
           const writesPath = t.native && t.effect === 'write' && name !== 'undo';
           if (t.native && !pagedRead && (writesPath || ['read', 'glob', 'grep'].includes(name))) {
             try {
@@ -304,15 +313,17 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
           const receipt = operations.get(id);
           if (!receipt) return;
           operations.delete(id);
+          const shell = result.name === 'bash' && shellResults.get(result.id);
+          shellResults.delete(result.id);
           // rc.7 can return an HTTP error page inside a successful retrieval envelope.
           const fetchSummary = result.name === 'web_fetch' && result.content.startsWith('Retrieval result for web_fetch\n')
             ? result.content.split('\n\n',1)[0].split('\n').find(line=>line.startsWith('Summary: ')) : '';
-          if (result.toolResult?.is_error || /^\[(?:Tool )?Error\]/i.test(result.content) || / with non-success status \d{3}\.$/.test(fetchSummary))
-            receipt.failed(Error('工具未完成'));
+          if (shell?.failed || result.toolResult?.is_error || /^\[(?:Tool )?Error\]/i.test(result.content) || / with non-success status \d{3}\.$/.test(fetchSummary))
+            receipt.failed(Error('工具未完成'), shell?.detail);
           else {
             const restored = result.name === 'undo' && /^Restored: (.+)$/.exec(result.content)?.[1];
             const source = fetchSummary && /Fetched (https?:\/\/\S+) \(2\d\d\)\.$/.exec(fetchSummary)?.[1];
-            receipt.completed(result.content, restored && writePaths.has(restored) ? restored : undefined,source);
+            receipt.completed(result.content, restored && writePaths.has(restored) ? restored : undefined,source,shell?.detail);
             rememberRead(result.name,result.content);
           }
         },

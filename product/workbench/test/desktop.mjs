@@ -184,6 +184,9 @@ const server = createServer(async (req, res) => {
   else if (latest.role === 'tool' && String(history.at(-2)?.tool_calls?.[0]?.function.arguments).includes('reading.html'))
     out = { content: '已生成 HTML 阅读样例。' };
   else if (latest.content === '检查命令审批') out = tool('bash', { command: 'echo approved>>shell-marker.txt && type shell-output.txt' });
+  else if (latest.content === '检查长日志诊断') out = tool('bash', { command: 'call .\\shell-diagnostic.cmd' });
+  else if (latest.role === 'tool' && latest.content.includes('desktop-diagnostic-summary'))
+    out = {content:'已收到命令的长日志回执。'};
   else if (latest.role === 'tool' && history.at(-2)?.tool_calls?.[0]?.function.name === 'bash')
     out = { content: latest.content.includes('拒绝') ? '命令未执行' : latest.content.trim() };
   else if (latest.content === 'OK?' && !body.tools?.length) out = { content: 'OK' };
@@ -831,6 +834,16 @@ async function verifyOffline(ev) {
       await until(() => ev('document.querySelector("#thread").innerText.includes(' + JSON.stringify(expected) + ') && !document.querySelector("#send").disabled'), '未显示命令结果');
     }
     assert.equal((await readFile(marker, 'utf8')).trim(), 'approved');
+    await writeFile(join(workspace, 'shell-long.txt'), 'sample warning\r\n'.repeat(700));
+    await writeFile(join(workspace, 'shell-diagnostic.cmd'),
+      '@echo off\r\necho desktop-diagnostic-summary\r\ntype shell-long.txt 1>&2\r\nexit /b 7\r\n');
+    await send('检查长日志诊断');
+    await until(() => ev('document.querySelector("#decisions").innerText.includes("执行命令")'), '缺少命令审批');
+    await btn('#decisions button', '允许一次');
+    await until(() => ev('document.querySelector("#thread").innerText.includes("已收到命令的长日志回执。")'), '缺少长日志摘要');
+    await ev('document.querySelector("#thread .message:last-child details").open = true');
+    await until(() => ev('document.querySelector(\'#thread .message:last-child [data-status="失败"]\')?.innerText.includes("退出码 7 · 有 stderr · 日志可分段读取")'),
+      '工作过程未显示非零退出与长日志状态');
   }
   ids.publisher = await addBot('发布专员', 'publisher', 'full-access');
   await ev.screen(true);

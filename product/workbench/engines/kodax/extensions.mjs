@@ -81,7 +81,7 @@ export function extensions() {
         void previous.dispose().catch(() => {});
       }
     },
-    async tools({ settings, signal, cacheDir }) {
+    async tools({ settings, signal, cacheDir, redact }) {
       const tools = [],
         servers = Object.keys(settings.servers ?? {});
       if (servers.length) {
@@ -112,6 +112,11 @@ export function extensions() {
               const r = await (
                 await get(settings, cacheDir)
               ).execute('mcp:' + a.server + ':tool:' + a.tool, a.args);
+              if (r.isError) {
+                const message = typeof r.content==='string' ? r.content : r.content?.find(item=>item.type==='text')?.text;
+                const detail = message && redact?.(message).trim().slice(0,240);
+                throw Error(detail ? 'MCP 工具失败：'+detail : 'MCP 工具返回失败');
+              }
               return JSON.stringify(r);
             },
           }

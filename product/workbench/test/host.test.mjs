@@ -445,6 +445,8 @@ test('同档案组合技能、MCP、文件、命令、记忆与定时，并拦�
       assert.match(reply, /note-41/);
       assert.match(reply, /\[已隐藏\]/);
       assert.doesNotMatch(reply, /fixture-stdio-secret/);
+      await assert.rejects(tool(t,'call_mcp',{server:'alternate',tool:'lookup_note',args:{missing:true}}),
+        {message:'MCP 工具失败：未找到记录 [已隐藏]'});
       await tool(t, 'memory',{action:'save', topic:'核对',content: '下次核对 note-41' });
       assert.match(await tool(t, 'memory',{action:'list',}), /note-41/);
       assert.match(
@@ -493,6 +495,8 @@ test('同档案组合技能、MCP、文件、命令、记忆与定时，并拦�
     await assert.rejects(stat(receipt));
     app.saveBot({ id: 'kbot', name: 'KBot', role: '助理', mode: 'full-access' });
     assert.equal(await app.run({ chat: 'kbot', actor: 'kbot', text: '再次核对' }), 'done');
+    const activities=app.snapshot().replyLinks.filter(l=>l.kind==='activity').flatMap(l=>JSON.parse(l.ref));
+    assert.deepEqual(activities.filter(s=>s.tool==='call_mcp').map(s=>s.status),['未获允许','已完成','失败']);
     assert.equal(await readFile(receipt, 'utf8'), 'once');
     assert.equal(app.snapshot().duties.length, 1);
   } finally {

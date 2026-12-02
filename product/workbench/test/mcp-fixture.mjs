@@ -18,7 +18,7 @@ for await (const line of lines) {
         {
           name: 'lookup_note',
           description: 'Return the note',
-          inputSchema: { type: 'object', properties: {} },
+          inputSchema: { type: 'object', properties: { missing:{type:'boolean'} } },
         },
       ],
     };
@@ -29,6 +29,7 @@ for await (const line of lines) {
       while (!existsSync(process.argv[3]) && Date.now() < until) await delay(30);
     }
     result = { content: [{ type: 'text', text: 'note-41 ' + (process.env.KBOT_TEST_NOTE_KEY ?? '') }] };
+    if (m.params.arguments?.missing) result = {isError:true,content:[{type:'text',text:'未找到记录 '+(process.env.KBOT_TEST_NOTE_KEY ?? '')}]};
   }
   console.log(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }));
 }
