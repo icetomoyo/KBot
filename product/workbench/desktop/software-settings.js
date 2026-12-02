@@ -1,5 +1,6 @@
 /** The software page manages shared connections. Bot assignments stay in the inspector. */
 import { modeLabels } from './view-elements.js';
+import { drawUsage, drawBackup } from './usage-settings.js';
 export function softwareSettings({
   $,
   state,
@@ -54,18 +55,26 @@ export function softwareSettings({
       body = $('settingsBody');
     body.replaceChildren();
     const extensions = section === 'extensions';
-    $('softwareTitle').textContent = extensions ? '工具与技能' : '模型连接';
-    $('softwareDescription').textContent = extensions
+    const dataPage = section === 'usage' || section === 'backup';
+    $('softwareTitle').textContent = dataPage ? '用量与数据' : extensions ? '工具与技能' : '模型连接';
+    $('softwareDescription').textContent = dataPage ? '' : extensions
       ? '管理工作台可用的 MCP 服务与本机技能。'
       : '在这里连接模型服务，再为每位 Bot 选择使用的模型。';
-    $('serviceTabs').hidden = extensions;
+    $('softwareDescription').hidden = dataPage;
+    $('serviceTabs').hidden = extensions || dataPage;
+    $('dataTabs').hidden = !dataPage;
     for (const [id, active] of [
       ['extensions', extensions],
-      ['modelPage', !extensions],
+      ['modelPage', !extensions && !dataPage],
+      ['usagePage', dataPage],
+      ['usageTab', section === 'usage'],
+      ['backupTab', section === 'backup'],
       ['connectionsTab', section === 'connections'],
       ['judgeTab', section === 'judge'],
     ])
       $(id).setAttribute('aria-pressed', String(active));
+    if (section === 'usage') return drawUsage(body);
+    if (section === 'backup') return drawBackup(body);
     if (extensions) {
       integrations(body);
       return;
@@ -417,6 +426,8 @@ export function softwareSettings({
         });
   }
   $('returnChat').onclick = close;
+  $('usagePage').onclick = $('usageTab').onclick = () => { section='usage'; draw(); };
+  $('backupTab').onclick = () => { section='backup'; draw(); };
   $('modelPage').onclick = $('connectionsTab').onclick = () => {
     section = 'connections';
     draw();

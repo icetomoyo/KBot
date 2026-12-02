@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { reportUsage } from './token-usage.mjs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname, isAbsolute, relative, sep } from 'node:path';
@@ -258,7 +259,8 @@ async function runSdk(turn) {
       modelOverride: model, maxOutputTokensOverride: singleRequest ? 128 : turn.usageKind === 'compact' ? 3200 : 512,
       singleAttempt: true, env: {}, fetch: (url, init) => fetch(url, {...init, redirect:'error'}),
     }, signal
-  )).catch(error => { signal?.throwIfAborted(); throw modelFailure(error); });
+  )).catch(error => { reportUsage(error?.usage,turn.onEvent); signal?.throwIfAborted(); throw modelFailure(error); });
+  reportUsage(result.usage,turn.onEvent);
   const stop = classifyStopReason(result.stopReason);
   if (singleRequest && stop === 'truncated') return '服务已响应，连接探测达到输出上限';
   if (result.toolBlocks.length) throw Error(singleRequest ? '连接测试收到意外的工具调用' : '模型返回意外的工具调用');

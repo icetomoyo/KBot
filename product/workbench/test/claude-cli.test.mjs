@@ -44,7 +44,8 @@ test('external Claude process streams, resumes per colleague, delegates both way
       writeFileSync('pids',process.pid+' '+child.pid);setInterval(()=>{},1000);
     } else {
       emit({type:'stream_event',event:{type:'content_block_delta',delta:{type:'text_delta',text:answer}}});
-      emit({type:'result',subtype:'success',result:answer,session_id:'00000000-0000-4000-8000-000000000001'});
+      emit({type:'result',subtype:'success',result:answer,session_id:'00000000-0000-4000-8000-000000000001',
+        usage:{input_tokens:7,output_tokens:5,cache_read_input_tokens:11,cache_creation_input_tokens:2}});
     }
   `);
   const engine=claudeEngine({ executable:process.execPath, prefix:[script] });
@@ -67,6 +68,10 @@ test('external Claude process streams, resumes per colleague, delegates both way
   const id=app.saveBot({name:'CLI同事',role:'处理工作',engine:'claude-cli',mode:'full-access',model:'sonnet'});
   const run=(chat,text)=>app.run({chat,text});
   assert.equal(await run(id,'第一次'),'新办');
+  const usage = app.usageSummary({days:1});
+  assert.equal(usage.inputTokens,20);
+  assert.equal(usage.outputTokens,5);
+  assert.equal(usage.cacheReadTokens,11);
   assert.ok(events.some(e=>e.type==='text_delta' && e.bot===id));
   app.close(); app=workbench(opts);
   const lastInput = async () => JSON.parse(await readFile(join(root,'bots',id,'workspace','last-input.json'),'utf8'));

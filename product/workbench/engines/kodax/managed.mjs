@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { containsToolEnvelope, replyText } from './reply-text.mjs';
 import { shellOutput } from './shell-output.mjs';
+import { reportUsage } from './token-usage.mjs';
 import { KODAX_TOOLS, resolveWorkMode, runManagedTask, setAgentConfigHome, resolveToolOutputDir } from '@kodax-ai/kodax/coding';
 import { getModelCapabilities, isProviderQuotaError, registerModelProvider, runWithProviderCredential } from '@kodax-ai/kodax/llm';
 
@@ -102,6 +103,7 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
     operations = new Map();
   const key = (name, args) => JSON.stringify([name, args]);
   let attemptedTool = false, replayUnsafe = false, readOnlyContinuation = false;
+  let sawUsage = false;
   const readEvidence = [];
   const isRead = (t,args) => t?.effect === 'read' || t?.readOnly === true ||
     (typeof args?.action === 'string' && t?.readonlyActions?.includes(args.action));
@@ -227,6 +229,12 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
       },
       extensionRuntime,
       events: {
+        onIterationEnd(info) {
+          // Context rebasing can report the previous usage again without a provider request.
+          if (info.tokenSource !== 'api' || !info.usage || info.contextTokenSnapshot) return;
+          sawUsage = true;
+          reportUsage(info.usage,onEvent);
+        },
         onTodoUpdate(items) {
           onEvent?.({type:'plan_update', items:items.map(({subject,status})=>({subject,status}))});
         },
@@ -350,13 +358,16 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
     const run = input => runWithProviderCredential(provider.name, connection.apiKey, () =>
       runManagedTask(options, input)
     ).catch(error => {
+      if (!sawUsage) reportUsage(error?.usage,onEvent);
       signal.throwIfAborted();
       reportContext(null,error);
       throw modelFailure(error);
     });
     let input = prompt;
     for (let attempt=0;;attempt++) {
+      sawUsage = false;
       const result = await run(input);
+      if (!sawUsage) reportUsage(result.usage ?? result.contextTokenSnapshot?.usage,onEvent);
       reportContext(result.contextTokenSnapshot,result.failure);
       signal.throwIfAborted();
       const text = completedText(result, redact);

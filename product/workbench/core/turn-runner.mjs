@@ -86,7 +86,7 @@ function withTurnContext(messages, time, memory, notes, recent, deliveries, scop
 
 export function turnRunner({ root, s, auth, active, live, parts, integrations, extras, privatePaths,
   engineFor, memories, work, pending, assignments, management, botAdmin, teamOperations, modelSettings: { connection, publicBot }, bot, chat,
-  permit, activity, event, changed, clock, dutyActions, toolsVersion, onContextUsage }) {
+  permit, activity, event, changed, clock, dutyActions, toolsVersion, onContextUsage, usageEvents }) {
   const mk = (name, effect, description, fields, execute, required) => ({
     name,
     effect,
@@ -449,6 +449,9 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
       event({ type: 'text_delta', chat: ctx.chat, bot: b.id, text });
     });
     const progress = live.get(ctx.chat)?.progress;
+    const currentConnection = connection(b);
+    const kind = ctx.nested ? 'delegation' : ctx.assignment || ctx.synthesis ? 'assignment' : ctx.duty ? 'duty' : 'chat';
+    const recordUsage = usageEvents?.(ctx.chat,b,kind,currentConnection);
     const answer = await engine.runTurn({
       workspace, engineHome: join(root, 'engine-state', b.id),
       assertPath,
@@ -457,7 +460,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
       bot: { ...b, mode:leastPermission([...(ctx.policyChain || []),...ctx.chain].map(id=>bot(id).mode)),role:prompt },
       sessionKey: { chatId: ctx.chat, botId: b.id },
       delegated: !!ctx.nested || !!ctx.assignment || !!ctx.synthesis, group: !ctx.nested && chat(ctx.chat)?.kind === 'group',
-      connection: connection(b),
+      connection: currentConnection,
       messages: withTurnContext(messages, clock(), memories.summary(b.id), notes,
         work.selfIndex(ctx,b.id,protectedOutput.redact),
         work.deliverables({botId:b.id},3,ctx,false).map(({name,path})=>({name,path})),
@@ -465,6 +468,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
       tools,
       signal: ctx.signal,
       onEvent: (e) => {
+        if (e.type === 'usage') { recordUsage?.(e); return; }
         if (e.type === 'context_snapshot' && !ctx.nested && !ctx.signal.aborted) {
           const { used, limit, ratio, overflow, source } = e;
           onContextUsage?.(ctx.chat,{ used, limit, ratio, overflow, source });

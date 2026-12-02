@@ -132,6 +132,25 @@ async function start() {
   });
   ipcMain.handle('workbench', async (e, op, args) => {
     if (!win || e.senderFrame !== win.webContents.mainFrame) throw Error('无效窗口');
+    if (op === 'openDataDir') {
+      const {root} = await invoke('dataSummary');
+      if (await shell.openPath(root)) throw Error('无法打开工作台数据目录。');
+      return;
+    }
+    if (op === 'exportBackup') {
+      const includeCredentials = args?.includeCredentials === true;
+      if (includeCredentials) {
+        const choice = await dialog.showMessageBox(win,{type:'warning',title:'包含本机 API 密钥？',
+          message:'备份将包含明文 API 密钥和 MCP 凭据。持有这份 ZIP 的人可以使用它们。',
+          buttons:['取消','包含密钥并继续'],defaultId:0,cancelId:0,noLink:true});
+        if (choice.response !== 1) return null;
+      }
+      const file = await dialog.showSaveDialog(win,{title:'导出工作台备份',
+        defaultPath:'KBot-备份-'+new Date().toISOString().slice(0,10)+'.zip',
+        filters:[{name:'ZIP 备份',extensions:['zip']}],properties:['showOverwriteConfirmation']});
+      if (file.canceled || !file.filePath) return null;
+      return invoke('exportBackup',{destination:file.filePath,includeCredentials});
+    }
     if (op === 'describePath') return describePath(args);
     if (op === 'openWebLink') {
       const href = webLink(args);

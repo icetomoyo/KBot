@@ -185,7 +185,7 @@ for (const protocol of ['openai', 'anthropic']) {
       tools: names.map((name) => ({
         name, description: name, inputSchema,
         execute({ ref }) {
-          executed.push([name, ref, events.at(-1)?.type]);
+          executed.push([name, ref, events.findLast(e=>e.type!=='usage')?.type]);
           return `来源 ${ref}`;
         },
       })),
@@ -199,7 +199,7 @@ for (const protocol of ['openai', 'anthropic']) {
     const context = events.find(e=>e.type==='context_snapshot');
     assert.ok(context?.used > 0 && context.limit > 0);
     assert.equal(context.ratio,context.used / context.limit);
-    assert.deepEqual(events.filter(e=>e.type!=='context_snapshot'), [
+    assert.deepEqual(events.filter(e=>!['context_snapshot','usage'].includes(e.type)), [
       { type: 'text_delta', text: '先读取' },
       { type: 'text_delta', text: '两份材料。' },
       { type: 'tool_preamble', text: '先读取两份材料。' },
@@ -426,7 +426,7 @@ test('custom provider names are stable per connection and tool failures are safe
     } : {}),
   })));
   assert.deepEqual(outputs, ['处理 a', '处理 b']);
-  assert.deepEqual(events.filter(e=>e.type!=='context_snapshot'), [{ type: 'tool_preamble', text: '' }, { type: 'text_delta', text: '处理 a' }]);
+  assert.deepEqual(events.filter(e=>!['context_snapshot','usage'].includes(e.type)), [{ type: 'tool_preamble', text: '' }, { type: 'text_delta', text: '处理 a' }]);
   const [aFirst, aSecond] = observedNames.get('a');
   const [bFirst] = observedNames.get('b');
   assert.ok(aFirst && aSecond && bFirst);

@@ -28,6 +28,19 @@ function killTree(child) {
     ['/pid',String(child.pid),'/t','/f'],{windowsHide:true},()=>{child.kill();done();}));
   try { process.kill(-child.pid,'SIGKILL'); } catch { child.kill(); }
 }
+function reportUsage(turn, result) {
+  // modelUsage partitions the terminal receipt, including any CLI fallback model.
+  const models = Object.entries(result?.modelUsage || {});
+  if (!models.length && result?.usage) models.push([turn.bot.model || 'CLI 默认模型',result.usage]);
+  for (const [model,u] of models) {
+    const input = u.inputTokens ?? u.input_tokens, output = u.outputTokens ?? u.output_tokens;
+    if (!Number.isSafeInteger(input) || !Number.isSafeInteger(output)) continue;
+    const read = u.cacheReadInputTokens ?? u.cache_read_input_tokens ?? 0;
+    const write = u.cacheCreationInputTokens ?? u.cache_creation_input_tokens ?? 0;
+    turn.onEvent?.({type:'usage', provider:'claude-cli', model, inputTokens:input+read+write,
+      outputTokens:output, cacheReadTokens:read, cacheWriteTokens:write});
+  }
+}
 function runProcess(bin,args,input,cwd,turn) {
   return new Promise((resolve,reject)=>{
     const child=spawn(bin,args,{cwd,env:childEnv(),shell:false,windowsHide:true,detached:!windows,stdio:['pipe','pipe','pipe']});
@@ -56,6 +69,7 @@ function runProcess(bin,args,input,cwd,turn) {
     child.on('close',async code=>{
       turn.signal?.removeEventListener('abort',abort);
       await killing;
+      reportUsage(turn,result);
       if(turn.signal?.aborted) return reject(Error('已取消 Claude CLI 回合'));
       if(failure) return reject(failure);
       if(code!==0 || result?.is_error || result?.subtype!=='success' || typeof result.result!=='string')

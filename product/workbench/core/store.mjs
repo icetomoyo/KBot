@@ -20,6 +20,13 @@ export function openStore(root) {
       cutoffSeq INTEGER NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL DEFAULT '',
       summary TEXT NOT NULL DEFAULT '',createdAt INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS chat_checkpoints_chat_latest ON chat_checkpoints(chat,cutoffSeq DESC,createdAt DESC);
+    CREATE TABLE IF NOT EXISTS usage_ledger(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, stamp INTEGER NOT NULL, day TEXT NOT NULL,
+      chat TEXT,bot TEXT NOT NULL,provider TEXT,model TEXT,kind TEXT NOT NULL,
+      inputTokens INTEGER NOT NULL DEFAULT 0,outputTokens INTEGER NOT NULL DEFAULT 0,
+      cacheReadTokens INTEGER NOT NULL DEFAULT 0,cacheWriteTokens INTEGER NOT NULL DEFAULT 0);
+    CREATE INDEX IF NOT EXISTS usage_ledger_day ON usage_ledger(day);
+    CREATE INDEX IF NOT EXISTS usage_ledger_bot_day ON usage_ledger(bot,day);
     CREATE TABLE IF NOT EXISTS pinned_chats(chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE);
     CREATE TABLE IF NOT EXISTS delegations(id TEXT PRIMARY KEY,chat TEXT,owner TEXT,helper TEXT,goal TEXT,status TEXT,summary TEXT);
     CREATE TABLE IF NOT EXISTS duties(id TEXT PRIMARY KEY,chat TEXT,bot TEXT,goal TEXT,kind TEXT,period INTEGER,path TEXT,due INTEGER,marker TEXT,missed TEXT,enabled INTEGER,state TEXT,lastAdvice TEXT);

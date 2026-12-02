@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 const clean = (s) => typeof s === 'string' ? s.trim() : '';
 
-export function modelConnections({ s, auth, engines, root, changed }) {
+export function modelConnections({ s, auth, engines, root, changed, usageEvents }) {
   const judge = () => s.one("SELECT v FROM settings WHERE k='judge'")?.v || null;
   const defaultOrder =
     "ORDER BY (id=COALESCE((SELECT v FROM settings WHERE k=CASE WHEN connections.engine='kodax' THEN 'defaultConnection' ELSE 'defaultConnection:'||connections.engine END),'')) DESC, rowid";
@@ -227,7 +227,7 @@ export function modelConnections({ s, auth, engines, root, changed }) {
           messages: [{ role: 'user', content: 'OK?' }],
           tools: [],
           signal: AbortSignal.timeout(30000),
-          onEvent: () => {},
+          onEvent: usageEvents?.(null,{id:'连接检查'},'probe',c) ?? (()=>{}),
         });
       } catch (error) {
         throw Error(

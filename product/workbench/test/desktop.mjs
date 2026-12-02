@@ -1677,6 +1677,36 @@ async function verifyOffline(ev) {
   })()`);
   assert.ok(positioned, '原话题消息、分割线、新话题回复应按原顺序显示');
   await click('settings');
+  await click('usagePage');
+  for (const days of [7,1,30]) {
+    await ev('document.querySelector(".usage-range [data-days=\''+days+'\']").click()');
+    await until(()=>ev('document.querySelector("#usageReport")?.dataset.days==="'+days+'"'), '用量日期未切换');
+    const summary=await invoke('usageSummary',{days});
+    assert.ok(summary.inputTokens>0,'模型已上报输入用量');
+    const firstValue=await ev('document.querySelector("#usageReport .provider-stats b").textContent');
+    assert.equal(firstValue,summary.inputTokens.toLocaleString('zh-CN'));
+    assert.ok(await ev('document.querySelector("#usageReport").innerText.includes("按模型") && document.querySelector(".usage-trend")!==null'));
+  }
+  for (const theme of ['paper','obsidian','porcelain']) {
+    assert.ok(await ev(`(() => {
+      const select=document.querySelector('#themeSelect');
+      select.value=${JSON.stringify(theme)};select.dispatchEvent(new Event('change'));
+      const panel=document.querySelector('#usageReport');
+      return document.documentElement.dataset.theme===select.value &&
+        panel.clientWidth>0 && panel.scrollWidth<=panel.clientWidth+1 &&
+        [...panel.querySelectorAll('.provider-stats > div')].every(card=>card.offsetWidth>0);
+    })()`),'用量页主题布局异常 '+theme);
+  }
+  await click('backupTab');
+  await until(()=>ev('!!document.querySelector("#exportBackup")'), '数据备份入口未载入');
+  assert.equal(await ev('document.querySelector(".backup-path").textContent'),root);
+  assert.equal(await ev('document.querySelector("#backupCredentials").checked'),false);
+  assert.equal(await ev('document.querySelector("#backupCredentials").disabled'),false);
+  await click('backupCredentials');
+  assert.equal(await ev('document.querySelector("#backupCredentials").checked'),true);
+  await click('usageTab');
+  await click('backupTab');
+  await until(()=>ev('document.querySelector("#backupCredentials")?.checked===false'),'备份密钥选项应按次明确选择');
   const desktop = child;
   await click('quitApp');
   await until(() => desktop.exitCode === 0, '从软件设置退出后桌面仍在运行');

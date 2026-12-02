@@ -19,7 +19,7 @@ function decision(raw) {
   } catch { return 'ask'; }
 }
 
-export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, pending, event, changed, activity }) {
+export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, pending, event, changed, activity, usageEvents }) {
   function approve(ctx, b, label, detail) {
     return new Promise((resolve, reject) => {
       const id = randomUUID(),
@@ -70,6 +70,7 @@ export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, p
     if (!requireConfirmation && mode === 'auto[llm]' && ctx.review.denials < 3) {
       try {
         const judge = judgeBot() || b;
+        const judgeConnection = connection(judge);
         const verdict = await engineFor(judge).runTurn({
           lightweight: true, workspace: scope?.workspace,
           bot: {
@@ -77,7 +78,7 @@ export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, p
             ...judge,
             role: '你评估这项具体工具动作。遵照用户目标和明确限制；仅返回一个 JSON 对象，例如 {"decision":"ask","reason":"需要确认写入目标"}。decision 取 allow（允许）、deny（禁止）或 ask（询问本人）。',
           },
-          connection: connection(judge),
+          connection: judgeConnection,
           messages: [
             {
               role: 'user',
@@ -95,7 +96,7 @@ export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, p
           ],
           tools: [],
           signal: ctx.signal,
-          onEvent: () => {},
+          onEvent: usageEvents?.(ctx.chat,b,'judge',judgeConnection) ?? (()=>{}),
         });
         ctx.signal.throwIfAborted();
         if (chain.some((id, i) => bot(id)?.mode !== participants[i]))
