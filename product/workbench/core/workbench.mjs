@@ -15,7 +15,8 @@ import { authStore } from './auth-store.mjs';
 import { modelConnections } from './model-connections.mjs';
 import { MODE_RANK, toolPolicy } from './tool-policy.mjs';
 import { botAdministration } from './bot-admin.mjs';
-import { completeNames, readPreview } from './local-tools.mjs';
+import { previewFile } from './file-preview.mjs';
+import { completeNames } from './local-tools.mjs';
 import { duties } from './duties.mjs';
 import { chatManagement } from './chat-management.mjs';
 import { chatCheckpoints } from './chat-checkpoints.mjs';
@@ -615,7 +616,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
       live: [...live.values()].filter((l) => l.chat === id),
       duties: s.all('SELECT * FROM duties WHERE chat=?', id),
       suggestions: s.all("SELECT * FROM suggestions WHERE chat=? AND state='待决定'", id),
-      files: s.all('SELECT path FROM files WHERE chat=?', id),
+      files: s.all('SELECT path FROM files WHERE chat=? ORDER BY rowid DESC', id),
       integrations: integrations.visible(),
       judgeConnection: judge(),
       readingSize: s.one("SELECT v FROM settings WHERE k='readingSize'")?.v || '15',
@@ -771,15 +772,13 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     snapshot,
     validatedFile,
     async previewDelivery({ chat, path }) {
-      path = validatedFile({chat,path});
-      if (isOfficeDocument(path)) {
-        const preview=await extractDocument({path});
+      const validate=()=>validatedFile({chat,path});
+      const canonical=validate();
+      if (isOfficeDocument(canonical)) {
+        const preview=await extractDocument({path:canonical});
         return {text:auth.redact(preview.text),more:preview.more};
       }
-      if (!/\.(md|txt|html?)$/i.test(path))
-        throw Error('请选择当前会话的文本交付文件');
-      const data = await readPreview({ workspace: root, privatePaths }, path);
-      return { text: auth.redact(data.text), more: data.next !== null };
+      return previewFile(canonical,validate,auth.redact);
     },
     ...modelSettings.api,
     saveBot, setDefaultNewBotMode,

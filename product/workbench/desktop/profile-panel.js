@@ -1,6 +1,7 @@
+import { filePanel } from './file-views.js';
 import { $, esc, call, state, selected, narrow, motion, drafts, action, notice, byId, current, avatar, chart, disposeFaces, controls, field, area, select, option, modeLabels } from "./view-elements.js";
-export function profilePanel({forms,refresh,clearComposer,openSettings}) {
-  let panelMode='', inspecting, drawerOpener;
+export function profilePanel({forms,refresh,clearComposer,openSettings,previewFile,listFiles}) {
+  let panelMode='', inspecting, drawerOpener, refreshFiles, revealSupporting;
   const profileDrafts=new Map();
   const {modal,confirmAction,botModelFields,bindBotModelFields,groupEditor,dutyEditor,calendarLabel}=forms;
   function drawerFocus() {
@@ -12,7 +13,7 @@ export function profilePanel({forms,refresh,clearComposer,openSettings}) {
       overlay &&
       !document.querySelector('aside').contains(document.activeElement) &&
       !$('modal').open &&
-      !$('delivery').open
+      !$('delivery').open && !$('imageViewer').open
     )
       $('dismiss').focus();
   }
@@ -25,10 +26,13 @@ export function profilePanel({forms,refresh,clearComposer,openSettings}) {
     $('profileActions').hidden = true;
     $('panel').replaceChildren();
   }
-  function panel(mode, id) {
+  function panel(mode, id, reveal=false) {
     if (!panelMode && mode) drawerOpener = document.activeElement;
     panelMode = mode;
-    inspecting = id || (current()?.kind === 'direct' ? selected : undefined);
+    refreshFiles=undefined;
+    revealSupporting=reveal;
+    $('chatFiles').setAttribute('aria-pressed',String(mode==='files'));
+    inspecting = (mode!=='files' && id) || (current()?.kind === 'direct' ? selected : undefined);
     clearDrawer();
     document.querySelector('aside').hidden = !mode;
     drawerFocus();
@@ -39,6 +43,7 @@ export function profilePanel({forms,refresh,clearComposer,openSettings}) {
     else $('profile').focus();
   }
   function drawPanel() {
+    if(panelMode==='files' && refreshFiles) { refreshFiles(listFiles()); return; }
     clearDrawer();
     const p = $('panel'),
       c = current(),
@@ -69,9 +74,14 @@ export function profilePanel({forms,refresh,clearComposer,openSettings}) {
       ['profile', b ? '资料与模型' : '群聊与成员'],
       ...(b ? [['memories','记忆']] : []),
       ['jobs', '长期职责'],
-    ]) {
+      ['files','文件'],
+    ].filter(([mode])=>!c.archived || mode==='files')) {
       const tab = controls(tabs).button(label, () => panel(mode, inspecting));
       tab.setAttribute('aria-pressed', String(panelMode === mode));
+    }
+    if (panelMode === 'files') {
+      refreshFiles=filePanel(p,c.id,previewFile,revealSupporting);
+      refreshFiles(listFiles());
     }
     if (panelMode === 'profile') {
       if (b) {

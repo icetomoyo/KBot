@@ -928,7 +928,7 @@ aside > header {
   margin-left: 46px;
 }
 .message .worklog,
-.message .file,
+.message .reply-files,
 .research-sources {
   margin-left: 46px;
 }
@@ -1348,46 +1348,36 @@ aside > header {
   }
 }
 
-/* Deliverable File Card */
-.file {
-  display: block;
-  min-width: min(260px, 100%);
-  max-width: 100%;
-  padding: 11px 14px;
-  margin: 10px 0;
-  text-align: left;
-  overflow-wrap: anywhere;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--bg-elevated);
-  color: var(--text);
-  box-shadow: var(--shadow-sm);
+/* Files delivered with this reply and the conversation file drawer. */
+.reply-files { display: grid; gap: 4px; margin-block: 6px; max-width: 36rem; min-width: 0; }
+.file-card, .panel-file {
+  display: flex; align-items: center; min-width: 0; gap: 6px;
+  color: var(--text); background: var(--bg-elevated);
 }
-.file:hover {
-  border-color: var(--border-strong);
-  background: var(--worklog-bg);
+.file-card {
+  height: 42px; padding: 0 8px; border: 1px solid var(--border);
+  border-radius: 8px; cursor: pointer;
 }
-.file b,
-.file small {
-  display: block;
+.file-card:hover, .file-card:focus-within { background: var(--worklog-bg); border-color: var(--border-strong); }
+.file-glyph { display: inline-flex; flex: none; color: var(--chip-file-text); }
+.file-info { display: grid; min-width: 0; flex: 1; }
+.file-name, .file-folder, .more-files { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-name { font-size: 13px; font-weight: 600; }
+.file-folder, .file-type, .file-empty { font-size: 12px; color: var(--text-secondary); }
+.file-type { max-width: 5em; overflow: hidden; text-overflow: ellipsis; }
+.file-action, .more-files {
+  background: transparent; color: var(--text-secondary); font-size: 12px;
+  border: 1px solid transparent; padding: 4px; border-radius: 5px;
 }
-.file b {
-  font-size: 13.5px;
-  font-weight: 600;
-}
-.file small {
-  font-size: 12px;
-  color: var(--text-muted);
-  margin-top: 2px;
-}
-.older-files {
-  font-size: 12.5px;
-  color: var(--text-muted);
-  margin-top: 12px;
-}
-.older-files summary {
-  cursor: pointer;
-}
+.file-action { flex: none; }
+.file-action:hover:enabled, .more-files:hover { background: var(--bg-hover); color: var(--text-active); }
+.more-files { min-width: 0; max-width: 100%; justify-self: start; text-align: left; }
+#chatFiles { white-space: nowrap; }
+.file-filter { width: 100%; margin: 8px 0; }
+.file-group { padding: 4px 0; }
+.file-group > summary { cursor: pointer; padding: 7px 0; font-weight: 600; }
+.panel-file { padding: 6px 2px; border-bottom: 1px solid var(--border); gap: 3px; background: transparent; }
+.panel-file:hover { background: var(--bg-hover); }
 
 /* Back to Latest Floating Pill */
 .latest-slot {

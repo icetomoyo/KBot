@@ -15,7 +15,8 @@ import {
 } from 'electron';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { extname, join } from 'node:path';
+import { opensWithSystemApp } from './file-types.js';
+import { join } from 'node:path';
 import { describePath, clipboardPaths } from './file-references.mjs';
 import { webLink } from './web-link.mjs';
 const src = (p) => fileURLToPath(new URL(p, import.meta.url));
@@ -176,8 +177,7 @@ async function start() {
         .filePaths;
     if (op === 'openFile' || op === 'revealFile') {
       const path = await invoke(op==='revealFile' ? 'validateDelivery' : 'validatedFile', args);
-      const ext = extname(path).toLowerCase();
-      if (op === 'revealFile' || !['.txt', '.md', '.pdf', '.csv', '.xlsx', '.docx', '.pptx', '.json', '.tsv'].includes(ext)) {
+      if (op === 'revealFile' || !opensWithSystemApp(path)) {
         shell.showItemInFolder(path);
         return;
       }

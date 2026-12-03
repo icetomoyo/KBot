@@ -1,3 +1,4 @@
+import {chatFiles} from './chat-files.mjs';
 import { softwareSettings } from './software-settings.js';
 import { composer } from './composer.js';
 import { renderQueue } from './message-queue.js';
@@ -16,7 +17,8 @@ const forms=teamForms({refresh,switchChat,hideComposer:()=>editor.hide(),
   openMessage:(chat,seq)=>{locate=seq?{chat,seq,until:0}:null;switchChat(chat);},
   previewFile:(chat,path)=>showDelivery(chat,path,true)});
 const {botEditor,groupEditor,directoryBots,providerOptions,bindBotModelFields,openDirectory,confirmAction,drawIntegrations}=forms;
-const drawer=profilePanel({forms,refresh,clearComposer:()=>editor.set(),openSettings:()=>settings.open()});
+let currentFiles=[];
+const drawer=profilePanel({forms,refresh,listFiles:()=>currentFiles,previewFile:(chat,path)=>showDelivery(chat,path),clearComposer:()=>editor.set(),openSettings:()=>settings.open()});
 const {panel,drawPanel,drawerFocus}=drawer;
 const center=teamCenter({switchChat,hideInspector:()=>panel(''),refresh});
 async function refresh() {
@@ -62,6 +64,9 @@ function render() {
   primary.append(mainMeta);
   primary.classList.toggle('current', selected === 'kbot');
   $('restore').hidden = !state.archived.length;
+  currentFiles=chatFiles(state.files,state.replyLinks);
+  $('chatFiles').hidden=!currentFiles.length;
+  $('chatFiles').textContent='文件 · '+currentFiles.length;
   $('profile').textContent = c.kind === 'group' ? '群聊资料与设置' : 'Bot 资料与设置';
   $('archivedChatHint').hidden=!c.archived;
   $('composer').hidden=$('profile').hidden=$('contextGauge').hidden=document.querySelector('.keyhint').hidden=!!c.archived;
@@ -391,6 +396,7 @@ $('settings').onclick = $('services').onclick = () => settings.open();
 $('add').onclick = () => botEditor();
 $('addGroup').onclick = () => groupEditor();
 $('restore').onclick = () => {center.close();panel('restore');};
+$('chatFiles').onclick=()=>panel(drawer.mode==='files'?'':'files');
 $('profile').onclick = () => panel('profile');
 $('dismiss').onclick = () => panel('');
 $('speaker').onchange = render;
@@ -429,7 +435,7 @@ document.addEventListener('keydown', (e) => {
       stops[0]?.focus();
     }
   }
-  if (e.key !== 'Escape' || $('modal').open || $('delivery').open) return;
+  if (e.key !== 'Escape' || $('modal').open || $('delivery').open || $('imageViewer').open) return;
   if (settings.isOpen()) settings.close();
   else if (drawer.mode) panel('');
 });

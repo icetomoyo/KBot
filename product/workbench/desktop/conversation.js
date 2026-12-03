@@ -1,6 +1,8 @@
+import { replyFiles, previewKind } from './chat-files.mjs';
+import { replyFileRows } from './file-views.js';
 import { appendProgressNotes, foldedNoteIds, liveWorkLog, parallelHeading, processSummary, progressForReplies, visibleSteps } from './work-progress.js';
 import { webLink } from './web-link.mjs';
-import { officeType } from './file-types.js';
+import { opensWithSystemApp, officeType } from './file-types.js';
 import { showPlan } from './work-plan.js';
 import { insertTopicDividers } from './chat-context.js';
 import { transcriptReader } from './transcript-reader.js';
@@ -229,8 +231,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         el,
       ])
     );
-    const helpers = new Map(state.delegations.map((d) => [d.id, d])),
-      linkedFiles = new Set();
+    const helpers = new Map(state.delegations.map((d) => [d.id, d]));
     const byReply = new Map();
     for (const link of state.replyLinks) {
       if (!byReply.has(link.seq)) byReply.set(link.seq, []);
@@ -303,19 +304,13 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
           }
         }
       }
-      for (const link of links.filter((l) => l.kind === 'files')) {
-        el.insertBefore(fileCard(link.ref, c.id), progress ? null : el.querySelector('.worklog'));
-        linkedFiles.add(link.ref);
+      const paths=links.filter(l=>l.kind==='files').map(l=>l.ref);
+      if(paths.length) {
+        const body=el.querySelector('.message-body').messageSource;
+        const rows=replyFileRows(replyFiles(paths,body),c.id,showDelivery,
+          revealSupporting=>panel('files',undefined,revealSupporting));
+        el.insertBefore(rows,progress ? null : el.querySelector('.worklog'));
       }
-    }
-    const older = state.files.filter((f) => !linkedFiles.has(f.path));
-    if (older.length) {
-      const history = document.createElement('details');
-      history.className = 'older-files';
-      const title = document.createElement('summary');
-      title.textContent = '会话中的其他文件 · ' + older.length;
-      history.append(title, ...older.map((f) => fileCard(f.path, c.id)));
-      thread.append(history);
     }
     const waiting = state.pending.length > 0;
     if (live) showLiveActivity(live);
@@ -425,26 +420,17 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     layout.forEach((p, i) => { if (typeof p !== 'string' && !resolved.has(i)) fragment.append(chip(p, i)); });
     return fragment;
   }
-  function fileCard(path, chat) {
-    const btn = document.createElement('button');
-    btn.className = 'file';
-    btn.title = path;
-    const name = document.createElement('b');
-    name.textContent = path.split(/[\\/]/).pop();
-    const hint = document.createElement('small');
-    const format=officeType(path);
-    hint.textContent = format ? format+'　预览' : '本机文件　↗ 打开';
-    btn.append(name, hint);
-    btn.onclick = action(() => showDelivery(chat,path));
-    return btn;
-  }
-  async function showDelivery(chat,path,previewOnly=false) {
-    const request=++previewRevision, format=officeType(path);
-    const supported=format || /\.(md|txt|html?)$/i.test(path);
-    if (!supported && !previewOnly) return call('openFile', { chat, path });
+  async function showDelivery(chat,path,fromDirectory=false) {
+    const request=++previewRevision, kind=previewKind(path), format=officeType(path);
+    const stillHere=()=>request===previewRevision && (fromDirectory ? $('directory').open : selected===chat);
+    if(kind==='image') {
+      const {source}=await call('previewDelivery',{chat,path});
+      if(stillHere()) openImage(path.split(/[\\/]/).pop(),source);
+      return;
+    }
     const dialog=$('delivery'), body=$('deliveryBody'), original=$('openOriginal');
     $('deliveryName').textContent = path.split(/[\\/]/).pop();
-    original.textContent = /\.html?$/i.test(path) ? '在文件夹中显示' : '用系统应用打开';
+    original.textContent = opensWithSystemApp(path) ? '用系统应用打开' : '在文件夹中显示';
     if(format) {
       body.textContent='正在提取 '+format+' 内容…';
       original.disabled=true;
@@ -452,7 +438,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     }
     let data;
     try {
-      if(supported) data=await call('previewDelivery', { chat, path });
+      if(kind) data=await call('previewDelivery', { chat, path });
     } catch(error) {
       if(request!==previewRevision) return;
       if(!format) throw error;
@@ -462,19 +448,19 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       return;
     }
     if(request!==previewRevision) return;
-    if(previewOnly ? !$('directory').open : selected!==chat) {
+    if(!stillHere()) {
       if(format && dialog.open) dialog.close();
       return;
     }
     delivery = { chat, path }; original.disabled=false;
-    const plainText = /\.txt$/i.test(path);
+    const plainText = kind==='text';
     body.classList.toggle('plain-text', plainText);
     if (!data) body.textContent='此格式暂无工作台预览。';
     else if (plainText) body.textContent = data.text;
-    else body.replaceChildren(renderMarkdown(data.text, { html: /\.html?$/i.test(path), report: /\.md$/i.test(path) }));
+    else body.replaceChildren(renderMarkdown(data.text, { html: /\.html?$/i.test(path), report: /\.(?:md|markdown)$/i.test(path) }));
     if (data?.more) body.append(document.createTextNode('… 文件较长，可用系统应用查看全文。'));
     if(!dialog.open) dialog.showModal();
-    if (/\.md$/i.test(path)) void enhanceReport(body);
+    if (/\.(?:md|markdown)$/i.test(path)) void enhanceReport(body);
   }
   $('closeDelivery').onclick = () => $('delivery').close();
   $('openOriginal').onclick = action(() => call('openFile', delivery));
@@ -571,10 +557,16 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
   function openImage(name, data) {
     $('imageName').textContent = name;
     $('fullImage').alt = name;
-    $('fullImage').src = 'data:image/png;base64,' + data;
+    $('fullImage').src = data.startsWith('data:image/') ? data : 'data:image/png;base64,' + data;
     $('imageViewer').showModal();
   }
   $('closeImage').onclick = () => $('imageViewer').close();
+  $('fullImage').onerror = () => {
+    if ($('imageViewer').open) {
+      $('imageViewer').close();
+      notice('无法预览这张图片，请检查文件格式或打开原件。');
+    }
+  };
   $('imageViewer').onclose = () => $('fullImage').removeAttribute('src');
   return { renderChat, liveEvent, showActivity, streamContents, openImage, showDelivery };
 }

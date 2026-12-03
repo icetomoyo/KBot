@@ -134,6 +134,14 @@ const server = createServer(async (req, res) => {
   const groupRequest = history.findLast(m=>m.role==='user')?.content;
   if (verifyCheckpoint && !body.tools?.length) {
     out = {content:'当前目标：核对桌面步骤。\n已确认结论与约束：保留历史。\n涉及文件与交付路径：无。\n未完成待办：核实新话题。'};
+  } else if (groupRequest==='整理附件展示样本') {
+    const files=['batch.py','ctx.py','verify.py','collect.py','merge.py','count.py','check.py','附件日报.md'];
+    out=latest.role==='tool' ? {content:'已交付附件日报.md。'} : {tool_calls:files.map((name,index)=>({
+      ...tool('write',{path:join(root,name),content:name.endsWith('.md')?'# 附件验收日报':'# 辅助脚本'}).tool_calls[0],
+      index,id:'file_'+index
+    }))};
+  } else if (groupRequest==='绘制附件样图') {
+    out=latest.role==='tool' ? {content:'已交付样图。'} : tool('write',{path:join(root,'样图.svg'),content:'<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>'});
   } else if (typeof groupRequest==='string' && groupRequest.includes('核对表内的入库数量')) {
     out=latest.role==='tool' ? {content:latest.content.includes('734')?'清单实际入库 734。':'未读到入库数量。'} :
       tool('read_document',{path:join(root,'核对清单.csv')});
@@ -1823,6 +1831,47 @@ async function verifyOffline(ev) {
     })()`),'文档预览在主题 '+theme+' 下显示异常');
   }
   await click('closeDelivery');
+  await invoke('saveBot',{name:'附件验收员',role:'整理交付',connection:textId,mode:'full-access'});
+  await btn('#recentList .chat','附件验收员');
+  await until(()=>ev('document.querySelector("#head").innerText.includes("附件验收员") && document.querySelector("#chatFiles").hidden'),'空会话文件入口未隐藏');
+  await send('整理附件展示样本');
+  await until(()=>ev('document.querySelector("#thread .more-files")?.textContent.includes("另有 7 个过程文件")'),'交付与七份脚本没有正确分级');
+  assert.equal(await ev('document.querySelectorAll("#thread .file-card").length'),1);
+  assert.equal(await ev('document.querySelector("#thread .file-name").textContent'),'附件日报.md');
+  assert.ok(await ev('!document.querySelector("#thread .older-files")'));
+  await btn('#thread .more-files','在右侧栏查看');
+  await until(()=>ev('document.querySelector("#chatFiles").ariaPressed==="true" && document.querySelectorAll("#panel .panel-file").length===8'),'右侧栏文件不齐全');
+  assert.ok(await ev('document.querySelectorAll("#panel .file-group")[1].open'));
+  await click('chatFiles'); await click('chatFiles');
+  assert.deepEqual(await ev('[...document.querySelectorAll("#panel .file-group")].map(d=>[d.firstChild.textContent,d.open])'),[['交付成果 · 1',true],['过程与脚本 · 7',false]]);
+  assert.equal(await ev('document.querySelector("#chatFiles").textContent'),'文件 · 8');
+  for(const theme of ['paper','obsidian','porcelain']){
+    assert.ok(await ev(`(() => {
+      const select=document.querySelector('#themeSelect');select.value='${theme}';select.dispatchEvent(new Event('change'));
+      const card=document.querySelector('.file-card'), row=document.querySelector('.panel-file');
+      const lum=color=>color.match(/[0-9.]+/g).slice(0,3).map(x=>x/255).map(x=>x<=0.04045?x/12.92:((x+0.055)/1.055)**2.4).reduce((n,x,i)=>n+x*[0.2126,0.7152,0.0722][i],0);
+      const fg=lum(getComputedStyle(card.querySelector('.file-name')).color), bg=lum(getComputedStyle(card).backgroundColor);
+      return document.documentElement.dataset.theme===select.value && card.offsetHeight>=40 && card.offsetHeight<=44 &&
+        card.scrollWidth<=card.clientWidth+1 && row.scrollWidth<=row.clientWidth+1 && (Math.max(fg,bg)+.05)/(Math.min(fg,bg)+.05)>=4.5;
+    })()`),'文件行布局或对比度异常 '+theme);
+  }
+  await btn('#panel .file-group:first-of-type .file-action','预览');
+  await until(()=>ev('document.querySelector("#delivery").open && document.querySelector("#deliveryBody h1")?.textContent==="附件验收日报"'),'日报未打开 Markdown 预览');
+  await click('closeDelivery');
+  await ev('const q=document.querySelector(".file-filter");q.value="ctx";q.dispatchEvent(new Event("input"))');
+  assert.deepEqual(await ev('[...document.querySelectorAll("#panel .file-name")].map(n=>n.textContent)'),['ctx.py']);
+  await btn('#panel .file-action','预览');
+  await until(()=>ev('document.querySelector("#delivery").open && document.querySelector("#deliveryBody").textContent.includes("辅助脚本")'),'脚本无法预览');
+  await click('closeDelivery'); await click('dismiss');
+  await send('绘制附件样图');
+  await until(()=>ev('document.querySelector("#thread .message:last-child .file-name")?.textContent==="样图.svg"'),'样图没有登记');
+  await click('chatFiles');
+  await btn('#panel .panel-file:first-child .file-action','预览');
+  await until(()=>ev('document.querySelector("#imageViewer").open && document.querySelector("#fullImage").naturalWidth===16'),'图片未在图片查看器中预览');
+  await ev.escape();
+  await until(()=>ev('!document.querySelector("#imageViewer").open && !document.querySelector("aside").hidden'),'关闭图片时文件面板也被关闭');
+  await click('dismiss');
+  await click('primaryBot');
   await click('settings');
   await click('usagePage');
   for (const days of [7,1,30]) {
