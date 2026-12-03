@@ -1,4 +1,6 @@
 import { $, action, call, notice, state, modeLabels } from './view-elements.js';
+import {showPlan} from './work-plan.js';
+import {visibleSteps} from './work-progress.js';
 
 const labels={pending:'待确认',suggestion:'建议',running:'运行中'};
 const time=value=>value ? new Date(value).toLocaleString([], {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}) : '';
@@ -8,7 +10,7 @@ const element=(tag,text)=>{const e=document.createElement(tag);if(text!=null)e.t
 export function teamCenter({switchChat,hideInspector,refresh}) {
   const center=$('teamCenter'), content=$('teamCenterContent'), launcher=$('openTeamCenter');
   let revision=0, timer, ticker;
-  const busy=new Set(), sections=[];
+  const busy=new Set(), sections=[], choices=new Map();
   function badges(counts={}) {
     for(const [key,id] of [['pending','teamPendingCount'],['running','teamRunningCount'],['suggestion','teamSuggestionCount']]) {
       const count=counts[key+'Count'] || 0, badge=$(id);
@@ -23,6 +25,7 @@ export function teamCenter({switchChat,hideInspector,refresh}) {
     revision++;
     clearTimeout(timer); timer=null;
     clearInterval(ticker);
+    choices.clear();
     center.hidden=true;
     launcher.setAttribute('aria-pressed','false');
     $('workspace').hidden=false;
@@ -100,6 +103,19 @@ export function teamCenter({switchChat,hideInspector,refresh}) {
     if(chat) button('open','打开会话',()=>switchChat(chat));
     body.append(element('strong',title),element('small',[...new Set([row.botName,row.chatTitle,...meta].filter(Boolean))].join(' · ')));
     if(extra) body.append(extra);
+    if(kind==='running' && row.steps) {
+      const details=element('details');
+      details.open=choices.get(id) || false;
+      details.ontoggle=()=>{if(details.isConnected) choices.set(id,details.open);};
+      details.append(element('summary','工具步骤 · '+row.steps.length));
+      const list=element('ol');
+      for(const step of visibleSteps(row.steps))
+        list.append(element('li',[step.label,step.target,step.status].filter(Boolean).join(' · ')));
+      details.append(list);
+      details.hidden=!row.steps.length;
+      body.append(details);
+      showPlan(details,{id,plan:row.plan},choices,{live:true});
+    }
     el.append(body,buttons);
     return el;
   }

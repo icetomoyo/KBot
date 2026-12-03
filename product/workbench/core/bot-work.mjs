@@ -56,6 +56,8 @@ export function botWork(store, clock, redact, guard) {
     started INTEGER NOT NULL, ended INTEGER, replySeq INTEGER REFERENCES messages(seq) ON DELETE SET NULL,
     topic TEXT NOT NULL DEFAULT '',summary TEXT NOT NULL DEFAULT '',outputs TEXT NOT NULL DEFAULT '[]');
     CREATE INDEX IF NOT EXISTS bot_work_actor ON bot_work(bot,started);
+    CREATE INDEX IF NOT EXISTS bot_work_duty_outputs ON bot_work(duty,ended DESC)
+      WHERE outputs<>'[]' AND duty IS NOT NULL;
     CREATE INDEX IF NOT EXISTS bot_work_reply ON bot_work(replySeq) WHERE replySeq IS NOT NULL;
     CREATE INDEX IF NOT EXISTS messages_author_seq ON messages(author,seq);
     CREATE INDEX IF NOT EXISTS files_path ON files(path);
@@ -80,7 +82,6 @@ export function botWork(store, clock, redact, guard) {
     return id;
   }
   function finish(id,state,seq=null,reply='') {
-    if (state==='静默结束') store.run("DELETE FROM bot_work WHERE id=? AND outputs='[]' AND NOT EXISTS(SELECT 1 FROM bot_work WHERE parent=?)",id,id);
     store.run("UPDATE bot_work SET state=?,ended=?,replySeq=?,summary=? WHERE id=? AND state IN ('进行中','排队中')",
       state,clock(),seq,redact(reply).trim().split(/\r?\n/,1)[0].slice(0,300),id);
   }
@@ -164,6 +165,13 @@ export function botWork(store, clock, redact, guard) {
   }
   function describeFiles(paths) {
     return paths.slice(0,10).filter(available).map(path=>({name:win32.basename(path),outline:fileOutline(path,guard,redact)}));
+  }
+  function dutyIndex({id,chat,bot}) {
+    const rows=store.all(`SELECT ended,topic,summary,outputs FROM bot_work WHERE duty=? AND bot=? AND chat=?
+      AND state IN ('已回复','静默结束') AND outputs<>'[]' ORDER BY ended DESC,rowid DESC LIMIT 5`,id,bot,chat);
+    return rows.map(({ended,topic,summary,outputs})=>({ended,topic:topic.slice(0,120),summary:summary.slice(0,160),
+      files:JSON.parse(outputs).filter(path=>path.length<=512 && available(path)).slice(0,2)
+        .map(path=>({name:win32.basename(path),path,outline:fileOutline(path,guard,redact)}))}));
   }
   function brief(ctx,row,files) {
     // Stored goals and reply excerpts belong to their conversation. Across rooms,
@@ -264,7 +272,7 @@ export function botWork(store, clock, redact, guard) {
       return result;
     });
   }
-  return {start,finish,file,assertAudience,postFile,audience,
+  return {start,finish,file,assertAudience,postFile,audience,dutyIndex,
     inspect:(ctx,viewer,target)=>inspect(audience(ctx),viewer,target),
     selfIndex:(ctx,id,redact)=>selfIndex(audience(ctx),id,redact),
     roster:(bots,pending,details,ctx={})=>roster(bots,pending,details,audience(ctx)),

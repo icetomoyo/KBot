@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, readdir, writeFile, rm } from 'node:fs/promises';
+import { link, mkdtemp, mkdir, readdir, readFile, unlink, writeFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +8,25 @@ import test from 'node:test';
 import { workbench } from '../../core/workbench.mjs';
 import * as engine from './index.mjs';
 import { shellOutput } from './shell-output.mjs';
+
+test('大回执只授权本轮的脱敏副本，硬链接或替换后的同名文件不再可读',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'kbot-spill-'));
+  t.after(()=>rm(root,{recursive:true,force:true,maxRetries:4}));
+  const logs=shellOutput(root,root,s=>s.replaceAll('fixture-key','[已隐藏]'));
+  const data='fixture-key\n'+'x'.repeat(20000)+'fixture-key';
+  const receipt=await logs.boundedResult('call_mcp',data);
+  const copy=join(root,'mcp-1.txt');
+  assert.ok(receipt.includes(copy) && logs.allows(copy));
+  assert.ok(!(await readFile(copy,'utf8')).includes('fixture-key'));
+  assert.ok(!shellOutput(root,root,s=>s).allows(copy));
+  const alias=join(root,'alias.txt');
+  await link(copy,alias);
+  assert.equal(logs.allows(copy),false);
+  assert.equal(logs.allows(alias),false);
+  await unlink(copy);
+  await writeFile(copy,'其他内容');
+  assert.equal(logs.allows(copy),false);
+});
 
 test('无法验证的长日志明确标为不完整，普通 stdout 里的退出码不改变命令状态', async () => {
   const root = tmpdir();

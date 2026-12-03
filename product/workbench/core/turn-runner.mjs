@@ -1,3 +1,4 @@
+import { dutyControls, dutyReply, recordSuggestion } from './duty-turn.mjs';
 import {selectTeamTools,teamToolName} from './team-tools.mjs';
 import {isDirectUserTurn,leastPermission} from './tool-policy.mjs';
 import {closeDebate,closingFormat} from './close-debate.mjs';
@@ -142,8 +143,10 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
       bot:b,settings,cacheDir:join(root,'mcp-cache'),workspace,signal:ctx.signal,redact:protectedOutput.redact,
     }));
     const built = [...engineTools];
-    const waiting=assignments.waiting(ctx,b.id);
+    const waiting=ctx.duty ? [] : assignments.waiting(ctx,b.id);
+    const submit=item=>recordSuggestion(s,ctx,b.id,item,protectedOutput.redact,changed);
     built.push(
+      ...dutyControls(mk,ctx,submit,protectedOutput.redact),
       ...teamWorkTools({mk,s,work,pending,publicBot,ctx,b,bot,assignments,waiting,dutyActions,active,teamOperations}),
       ...botAdmin.tools(mk,b,ctx),
       ...groupTools({mk,s,b,ctx,management,bot,work,changed,teamOperations}),
@@ -210,13 +213,14 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
 
     );
     const owner = ctx.assignment?.id || ctx.chain.at(-2) || b.id;
-    const notes = s.all(
+    const notes = ctx.duty ? [] : s.all(
       'SELECT note FROM (SELECT seq,note FROM tool_notes WHERE chat=? AND bot=? AND owner=? ORDER BY seq DESC LIMIT 12) ORDER BY seq',
       ctx.chat,
       b.id,
       owner
     );
     function remember(note) {
+      if (ctx.duty) return;
       s.run(
         'INSERT INTO tool_notes(chat,bot,owner,note) VALUES(?,?,?,?)',
         ctx.chat,
@@ -273,7 +277,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
           delegate_to_bot: '请教同事',
           read_skill: '读取技能',
           list_mcp_tools: '查询 MCP 工具',
-          list_memories:'查看记忆',save_memory:'保存记忆',delete_memory:'删除记忆',
+          duty_mark_quiet:'标记静默结束',duty_submit_suggestion:'登记职责建议',list_memories:'查看记忆',save_memory:'保存记忆',delete_memory:'删除记忆',
           get_bot_work: '查看同事工作记录',
           read_my_work:'回顾本人工作',assign_task:'派发后台工作',list_team_deliverables:'查找团队交付',
           request_assignment_input:'请用户补件',resume_assignment:'原派单补件续办',
@@ -324,7 +328,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
           if (subject) step.target = subject;
           if (subject && t.name === 'delegate_to_bot') step.peerId = args.botId;
         }
-        const steps = !ctx.silent && live.get(ctx.chat)?.steps;
+        const steps = !ctx.signal.aborted && live.get(ctx.chat)?.steps;
         if (steps) {
           steps.push(step);
           if (steps.length > 100) steps.shift();
@@ -427,6 +431,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
     const prompt = [
       b.role,
       '执行有多个步骤的工作时，可用当前引擎提供的待办跟踪进度，实际办完再标记完成。用户只要方案或说先别开工时，给出拟议步骤并等待。',
+      '约 1500 字以上的长报告写入工作区 Markdown 文件，聊天仅汇报关键结论、亮点和路径（附预览卡片）；用户明确要求贴全文时除外。创建日报或调研职责时把此交付方式写入目标。',
       '核算交付应按原始条款的单位、数量和适用范围计算；额外安全余量等假设另列为建议。汇总时核对不等式边界和各项实际出处。',
       '只用本轮可见的工具和动作。manage_group 修改原群 ID，遇到同名群先查成员。私聊交付仅在用户明确指定时用 group_post 共享。notifyMembers 只邀请群成员做只读评审或讨论；需要写文件、检索代码库或执行命令时用 manage_task(action="assign")。群内发言自动回群。',
       'inspect_work 用 topic、summary 和 outline 概述近期工作。空记录只代表可见范围。有细节再查原文或请同事核实。',
@@ -450,8 +455,15 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
       .filter(Boolean)
       .join('\n');
     activity(ctx, b, '正在等待模型响应', 'connecting');
+    let possibleQuietMarker='';
     const stream = protectedOutput.stream((text) => {
-      if (ctx.nested || ctx.silent || ctx.signal.aborted) return;
+      if (ctx.nested || ctx.signal.aborted) return;
+      if (ctx.deferReplyStream) {
+        const candidate=(possibleQuietMarker+text).trim();
+        if ('[静默]'.startsWith(candidate)) possibleQuietMarker=candidate;
+        else if (!ctx.dutyQuiet && live.get(ctx.chat)?.phase!=='streaming') activity(ctx,b,'正在整理汇报','streaming');
+        return;
+      }
       const entry = live.get(ctx.chat);
       if (entry) {
         entry.text += text;
@@ -471,25 +483,26 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
       redact: protectedOutput.redact,
       redactStream: protectedOutput.stream,
       bot: { ...b, mode:leastPermission([...(ctx.policyChain || []),...ctx.chain].map(id=>bot(id).mode)),role:prompt },
-      sessionKey: { chatId: ctx.chat, botId: b.id },
+      sessionKey: ctx.duty ? null : { chatId: ctx.chat, botId: b.id },
+      finishWithoutReply: () => ctx.dutyQuiet === true && !ctx.links.files.size,
       delegated: !!ctx.nested || !!ctx.assignment || !!ctx.synthesis, group: !ctx.nested && chat(ctx.chat)?.kind === 'group',
       connection: currentConnection,
       messages: withTurnContext(messages, clock(), memories.summary(b.id), notes,
-        work.selfIndex(ctx,b.id,protectedOutput.redact),
-        work.deliverables({botId:b.id},3,ctx,false).map(({name,path})=>({name,path})),
+        ctx.duty ? [] : work.selfIndex(ctx,b.id,protectedOutput.redact),
+        ctx.duty ? [] : work.deliverables({botId:b.id},3,ctx,false).map(({name,path})=>({name,path})),
         summaryFiles?.length ? '只读本单已交付的附件，按需核对末页和异议' : ctx.noTools ? '仅交流' : ctx.discussion ? '只读共享交付，可先查索引再读取原文' : '',ctx.debate,waiting),
       tools,
       signal: ctx.signal,
       onEvent: (e) => {
         if (e.type === 'usage') { recordUsage?.(e); return; }
-        if (e.type === 'context_snapshot' && !ctx.nested && !ctx.signal.aborted) {
+        if (e.type === 'context_snapshot' && !ctx.nested && !ctx.duty && !ctx.assignment && !ctx.synthesis && !ctx.signal.aborted) {
           const { used, limit, ratio, overflow, source } = e;
           onContextUsage?.(ctx.chat,{ used, limit, ratio, overflow, source });
           return;
         }
         const entry = live.get(ctx.chat);
         if (!progress || entry?.progress !== progress || ctx.signal.aborted) return;
-        if (e.type === 'plan_update' && !ctx.nested && !ctx.silent && entry.bot===b.id) {
+        if (e.type === 'plan_update' && !ctx.nested && entry.bot===b.id) {
           const items=e.items.map(({subject,status})=>({subject:protectedOutput.redact(subject),status}));
           if (items.length) progress.plan={actor:b.id,items};
           else delete progress.plan;
@@ -497,11 +510,11 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
         }
         if (e.type === 'tool_activity') activity(ctx, b, '正在调用 ' + protectedOutput.redact(String(e.name)).slice(0,100));
         if (e.type === 'thinking') {
-          if (!ctx.nested && !ctx.silent) progress.thinking = true;
+          if (!ctx.nested) progress.thinking = true;
           activity(ctx, b, '正在思考', 'thinking');
         }
         if (e.type === 'text_delta' && !ctx.debate?.closing) stream.push(e.text);
-        if (e.type === 'tool_preamble' && !ctx.nested && !ctx.silent) {
+        if (e.type === 'tool_preamble' && !ctx.nested) {
           stream.finish();
           const preamble = protectedOutput.redact(e.text);
           if (preamble.trim()) progress.notes.push({text:preamble,stamp:clock()});
@@ -512,20 +525,11 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
     });
     stream.finish();
     ctx.signal.throwIfAborted();
-    if (!answer?.trim()) throw Error('模型没有返回正文');
+    const scheduled=ctx.duty && !ctx.nested;
+    const report=scheduled ? dutyReply(answer,ctx,submit) : answer;
+    if (scheduled && report===null) return null;
+    if (!report?.trim()) throw Error('模型没有返回正文');
     if(ctx.debate?.closing) return protectedOutput.redact(closeDebate(answer,ctx.debate.statements,ctx.debate.members));
-    if (ctx.duty && !ctx.nested) {
-      let response;
-      try { response=JSON.parse(answer.trim().replace(/^```(?:json)?\s*|\s*```$/gi,'')); } catch {}
-      const item=response?.suggestion;
-      if (typeof response?.report==='string' && typeof item?.topic==='string' && item.topic.trim() && item.topic.length<=200 &&
-          typeof item.body==='string' && item.body.trim() && item.body.length<=4000) {
-        s.run("INSERT OR IGNORE INTO suggestions VALUES(?,?,?,?,?,'待决定')",ctx.duty,protectedOutput.redact(item.topic.trim()),
-          ctx.chat,b.id,protectedOutput.redact(item.body));
-        changed();
-        return protectedOutput.redact(response.report.trim() || '[静默]');
-      }
-    }
-    return protectedOutput.redact(answer);
+    return protectedOutput.redact(report);
   };
 }

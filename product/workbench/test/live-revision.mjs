@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 
 export async function verifyLiveCase(ev,root,scenario,reopen) {
-  assert.ok(['closing','exhibit','duties','assignment-scope','activity-details','work-plan','team-operations','office-usage'].includes(scenario));
+  assert.ok(['closing','exhibit','duties','assignment-scope','activity-details','work-plan','team-operations','office-usage','research-duty'].includes(scenario));
   console.log(root);
   const call=(op,arg)=>ev('window.kbot.call('+JSON.stringify(op)+','+JSON.stringify(arg)+')');
   const snap=chat=>call('snapshot',chat);
@@ -26,6 +26,10 @@ export async function verifyLiveCase(ev,root,scenario,reopen) {
     await wait(async()=>{const s=await snap(chat);return s.messages.length>n+1&&!s.busyChats.includes(chat);},text.slice(0,20));
   }
   const connection=await call('saveConnection',{builtin:'deepseek',model:'deepseek-flash',useEnvironment:true});
+  if (scenario==='research-duty') {
+    const {verifyResearchDuty}=await import('./live-research-duty.mjs');
+    return verifyResearchDuty({ev,root,call,snap,into,wait,connection});
+  }
   if (scenario==='office-usage') {
     const {verifyOfficeUsage}=await import('./live-office-usage.mjs');
     return verifyOfficeUsage({ev,root,call,snap,into,wait,connection});

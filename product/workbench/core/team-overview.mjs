@@ -21,7 +21,9 @@ export function teamOverview({s,pending,active,live,redact}) {
       const label=phase==='stopping' ? '正在停止' : phase==='waiting' ? '等你确认' :
         current?.label || (task.kind==='compact' ? '正在压缩历史' : '正在开启新话题');
       return present({chat,turnId:task.turnId,bot:current ? current.bot : null,phase,label,
-        started:current?.started ?? task.started,participants},['label']);
+        started:current?.started ?? task.started,participants,...(task.duty && current && {
+          steps:current.steps, plan:current.progress?.plan
+        })},['label']);
     });
     const queued=s.all(`SELECT q.id,q.id AS queueId,q.chat,q.preview,q.paused,
       COALESCE(w.bot,json_extract(q.payload,'$.actor'),CASE WHEN c.kind='direct' THEN q.chat END) AS bot,

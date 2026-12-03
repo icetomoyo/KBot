@@ -63,6 +63,7 @@ if (packagedExe) {
 } else desktopEnv.KBOT_WORKBENCH_NODE = process.execPath;
 delete desktopEnv.ELECTRON_RUN_AS_NODE;
 let dutyChecks = 0;
+const finishDutyReport=Promise.withResolvers();
 let receivedImage;
 const swapQuestion = '请独立核对本条附件里的版本。';
 const swappedImages = [];
@@ -238,13 +239,18 @@ const server = createServer(async (req, res) => {
   ) {
     if (latest.role !== 'tool') {
       dutyChecks++;
-      out = tool('read', { path: notes });
+      out = dutyChecks===4 ? tool('todo_create',{subject:'核对职责试跑结果'}) : tool('read', { path: notes });
+    } else if (dutyChecks===4) {
+      await finishDutyReport.promise;
+      out={content:'试跑完成，已核对本次巡查记录。'};
     } else if (
       history.at(-2)?.tool_calls?.[0]?.function?.name === 'read' &&
       String(latest.content).includes('缺负责人')
     ) {
-      out = {content:JSON.stringify({report:'[静默]',suggestion:{topic:'missing-owner',body:'记录缺负责人，需要补查负责人吗？'}})};
-    } else out = { content: '[静默]' };
+      out = tool('duty_submit_suggestion',{topic:'missing-owner',body:'记录缺负责人，需要补查负责人吗？'});
+    } else if(history.at(-2)?.tool_calls?.[0]?.function?.name!=='duty_mark_quiet') {
+      out=tool('duty_mark_quiet',{reason:'没有其他变化'});
+    } else out = {content:'已静默结束。'};
   } else if (
     body.model === 'writer' &&
     history.some(
@@ -1287,9 +1293,13 @@ async function verifyOffline(ev) {
   assert.equal(dutyChecks, 3);
   await click('openTeamCenter');
   await centerAction('duty','run');
-  await until(()=>dutyChecks === 4,'总控试跑未交给职责负责人');
+  try {
+    await until(()=>ev('document.querySelector("#teamCenter [data-kind=running] .work-plan")?.textContent.includes("核对职责试跑结果")'),'总控未显示职责的实时计划');
+    assert.match(await ev('document.querySelector("#teamCenter [data-kind=running]").textContent'),/工具步骤/);
+  } finally {finishDutyReport.resolve();}
   await until(()=>ev('window.kbot.call("teamOverview").then(x=>!x.running.length)'), '试跑仍在执行');
   await centerAction('duty','open');
+  await until(()=>ev('document.querySelector("#thread .message:last-child")?.textContent.includes("试跑完成") && !!document.querySelector("#thread .message:last-child .worklog")'),'职责报告缺少工作过程');
   if (!await ev('document.querySelector("#panel").getClientRects().length && !document.querySelector("#panel").hidden'))
     await click('profile');
   await btn('#panel button','长期职责');

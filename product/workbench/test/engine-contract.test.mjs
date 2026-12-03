@@ -49,7 +49,7 @@ test('registered colleagues route private, delegated, group and scheduled turns 
   await app.clearChat(group);
   await app.archiveBot(helper);
   assert.deepEqual(resets, [{ chatId: group }, { botId: helper }]);
-  assert.deepEqual(calls.map(c => c[2]), [helper, 'kbot', group, helper].map(chatId => ({ chatId, botId: helper })));
+  assert.deepEqual(calls.map(c => c[2]), [helper,'kbot',group].map(chatId=>({chatId,botId:helper})).concat(null));
   app.restoreBot(helper);
   app.removeConnection(connection);
   app.close();

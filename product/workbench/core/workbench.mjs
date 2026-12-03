@@ -1,3 +1,4 @@
+import { dutyPrompt } from './duty-turn.mjs';
 import {numberedStatement} from './close-debate.mjs';
 import { groupPlan } from './group-plan.mjs';
 import { join } from 'node:path';
@@ -28,7 +29,6 @@ import { messageParts } from './message-parts.mjs';
 import { messageQueue } from './message-queue.mjs';
 import { randomUUID } from 'node:crypto';
 
-const quiet = '[静默]';
 const clean = (s) => (typeof s === 'string' ? s.trim() : '');
 function mentionedMembers(text, roster) {
   const names = [...new Set(roster.map((m) => m.name))].sort((a, b) => b.length - a.length);
@@ -253,7 +253,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
   }
   function activity(ctx, b, label, phase = 'tool', helper = null) {
     const entry = live.get(ctx.chat);
-    if (ctx.silent || ctx.signal.aborted || entry?.bot !== ctx.chain[0]) return;
+    if (ctx.signal.aborted || entry?.bot !== ctx.chain[0]) return;
     let helperPhase = phase, helperLabel = label;
     if (ctx.nested && (!helper || ctx.group)) helper = b.id;
     if (ctx.nested && phase !== 'waiting' && helper === b.id) {
@@ -319,7 +319,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     const turnId = randomUUID();
     active.set(id, { controller, turnId, duty: scheduled?.id, assignment:assignment?.id, participants: new Set([actor]) });
     const routing = route && !prepared?.mentions.length && !mentionedMembers(address, members.map(bot)).length;
-    live.set(id, { chat: id, turnId, bot: routing ? null : actor, label: routing ? '正在选择接单同事' : '正在等待模型响应',
+    live.set(id, { chat: id, turnId, bot: routing ? null : actor, label: scheduled ? '正在启动长期职责' : routing ? '正在选择接单同事' : '正在等待模型响应',
       phase: 'connecting', started: clock(), steps: [], text: '', progress:{notes:[],thinking:false} });
     let routeInfo;
     function saveActivity(seq, error) {
@@ -350,19 +350,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
         });
       if(assignment) currentWork=assignment.id;
       changed();
-      const messages = scheduled
-        ? [
-            ...transcript(id, actor),
-            {
-              role: 'user',
-              content:
-                '执行长期职责。正常只答 ' +
-                quiet +
-                '。如有需要用户决定的职责外新建议，输出 JSON {"report":"本次进展或[静默]","suggestion":{"topic":"稳定的主题","body":"建议和依据"}}。已登记的建议保持静默；仅有职责内进展时直接回复。\n' +
-                text,
-            },
-          ]
-        : transcript(id, actor);
+      const messages = scheduled ? [{role:'user',content:auth.redact(dutyPrompt(scheduled,work,s))}] : transcript(id, actor);
       let responders = [b], discussion = false, noTools = !!synthesis, dependencies = [], debateRounds = 1;
       if(groupReply) {
         responders=groupReply.targets.map(bot);
@@ -435,30 +423,29 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
         if (routeInfo) routeInfo = {...routeInfo, speaker:member.name,...(debate && {round,rounds:debateRounds})};
         currentWork = assignment?.id || work.start({id:speakerWork,chat:id,bot:member.id,
           origin:scheduled?'duty':c.kind,duty:scheduled?.id,goal:text});
+        const ctx = {
+          chat: id,
+          workId: currentWork,
+          assignment,synthesis,groupReply:!!groupReply,userInitiated:!(scheduled||assignment||synthesis||fromSuggestion||groupReply),
+          policyChain:assignment?.chain,policyGoal:assignment?.policyGoal,
+          group: c.kind === 'group',
+          selectedFiles:prepared?.layout.filter(part=>part?.kind==='file').map(part=>part.value),
+          goal: text,
+          links,
+          chain: [member.id],
+          denied: new Set(), review: { denials: 0 },
+          signal: controller.signal,
+          deferReplyStream: Boolean(scheduled),
+          duty: scheduled?.id,
+          discussion, noTools, debate,
+        };
         try {
-          reply = await execute(
-          {
-            chat: id,
-            workId: currentWork,
-            assignment,synthesis,groupReply:!!groupReply,userInitiated:!(scheduled||assignment||synthesis||fromSuggestion||groupReply),
-            policyChain:assignment?.chain,policyGoal:assignment?.policyGoal,
-            group: c.kind === 'group',
-            selectedFiles:prepared?.layout.filter(part=>part?.kind==='file').map(part=>part.value),
-            goal: text,
-            links,
-            chain: [member.id],
-            denied: new Set(), review: { denials: 0 },
-            signal: controller.signal,
-            silent: !!scheduled,
-            duty: scheduled?.id,
-            discussion, noTools, debate,
-          },
-          member,
-          synthesis ? [{role:'user',content:text}] : assignment ? [{role:'user',content:assignedImages.length?[{type:'text',text},...assignedImages]:text}] : scheduled
-            ? messages
-            : [...transcript(id, member.id, publicBot(member).capabilities.imageInput, debate && userSeq, debate?.closing),
-              ...(groupReply?[{role:'user',content:'请以本人身份在本群回应同事的第 '+groupReply.seq+' 条消息：\n'+text}]:[])]
-        );
+          reply = await execute(ctx, member,
+            synthesis ? [{role:'user',content:text}] : assignment ? [{role:'user',content:assignedImages.length?[{type:'text',text},...assignedImages]:text}] : scheduled
+              ? messages
+              : [...transcript(id, member.id, publicBot(member).capabilities.imageInput, debate && userSeq, debate?.closing),
+                ...(groupReply?[{role:'user',content:'请以本人身份在本群回应同事的第 '+groupReply.seq+' 条消息：\n'+text}]:[])]
+          );
         } catch (error) {
           if ((!groupInput && !groupReply) || controller.signal.aborted || responders.length === 1) throw error;
           failed.add(member.id);
@@ -475,7 +462,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
           continue;
         }
         controller.signal.throwIfAborted();
-        if (!scheduled || reply.trim() !== quiet)
+        if (!scheduled || reply!==null)
           s.atomic(() => {
             const seq = s.append(id, member.id, reply).lastInsertRowid;
             if(debate) statements.push({seq,author:member.id,name:member.name,body:reply});
@@ -495,7 +482,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
                 s.run('INSERT INTO reply_links VALUES(?,?,?)', seq, kind, ref);
           });
         else s.atomic(()=>{
-          work.finish(currentWork,'静默结束');
+          work.finish(currentWork,'静默结束',null,ctx.quietReason);
           assignments.queueSummary(currentWork);
         });
         currentWork = null;
@@ -529,7 +516,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
         if (currentWork) work.finish(currentWork,controller.signal.aborted?'已取消':'未完成',message.lastInsertRowid);
         if (currentWork && assignment) assignments.report(assignment,controller.signal.aborted?'已取消':'未完成','请在接单同事的私聊核对');
       });
-      else if (currentWork) work.finish(currentWork,controller.signal.aborted?'已取消':'未完成');
+      else if (currentWork) work.finish(currentWork,controller.signal.aborted?'已取消':'未完成',null,auth.redact(e.message));
       throw e;
     } finally {
       if (!controller.signal.aborted && !turnFailed) lastCompleted.set(id,turnId);

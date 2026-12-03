@@ -177,7 +177,7 @@ window.kbot.on((e) => {
     return;
   }
   if (center.visible()) {
-    if (e.type==='activity') center.schedule();
+    if (e.type==='activity' || e.type==='plan_update') center.schedule();
     return;
   }
   liveEvent(e);

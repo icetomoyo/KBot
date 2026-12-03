@@ -1,6 +1,6 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 const seal = Buffer.from('\n[KODAX_CAPTURE_COMPLETE]\n');
 
@@ -66,13 +66,37 @@ async function copyStream(path, outputDir, copy, redactStream, signal) {
 
 export function shellOutput(taskDir, outputDir, redact, redactStream, signal) {
   const copies = new Map();
+  const directory = realpathSync.native(taskDir);
   let sequence = 0;
+  function inDirectory(path) {
+    if (typeof path !== 'string' || !isAbsolute(path)) return false;
+    const part = relative(taskDir,path);
+    return !isAbsolute(part) && part !== '..' && !part.startsWith('..'+sep);
+  }
   function allows(path) {
     const expected = copies.get(path);
     if (!expected) return false;
-    const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-    return info?.isFile() && info.nlink === 1n && info.dev === expected.dev && info.ino === expected.ino &&
-      info.ctimeNs === expected.ctimeNs && realpathSync.native(path) === join(realpathSync.native(taskDir), basename(path));
+    try {
+      const info = lstatSync(path, { bigint: true });
+      return info.isFile() && info.nlink === 1n && info.dev === expected.dev && info.ino === expected.ino &&
+        info.ctimeNs === expected.ctimeNs && realpathSync.native(path) === join(directory, basename(path));
+    } catch { return false; }
+  }
+  async function boundedResult(name, raw) {
+    const content=redact(raw);
+    if(content.length<=20000) return content;
+    signal?.throwIfAborted();
+    const path=join(taskDir,(name==='web_fetch'?'web':'mcp')+'-'+(++sequence)+'.txt');
+    const file=await open(path,'wx',0o600);
+    try {
+      await file.writeFile(content);
+      copies.set(path,await file.stat({bigint:true}));
+    } finally {await file.close();}
+    let lines=1;
+    for(let i=0;i<content.length;i++) if(content.charCodeAt(i)===10) lines++;
+    // Keep the SDK retrieval status header at the beginning for source and failure attribution.
+    return content.slice(0,2500)+'\n\n…（摘录）\n完整脱敏结果：'+path+'（'+content.length+' 字符，'+lines+' 行）。'+
+      '用 grep 按关键词筛选，或用 read(offset, limit) 分段读取。勿重复抓取同一地址。';
   }
   async function describe(call, result) {
     const prefix = 'Command: ' + call.input.command + '\n';
@@ -115,5 +139,5 @@ export function shellOutput(taskDir, outputDir, redact, redactStream, signal) {
     return { content: redact(content), failed, detail: details.filter(Boolean).join(' · '),
       replacedRecovery: recovery && content !== result.content };
   }
-  return { allows, describe };
+  return { allows, inDirectory, describe, boundedResult };
 }

@@ -60,14 +60,15 @@ test('只读零次策略推理，重开后只有原同事取回拒写的目标�
   app.close();
 });
 
-test('重开补查中断的只读轮次，保留会话新要求；可能有副作用的轮次停下', async () => {
+test('重开时按职责目标补查中断的只读轮次；可能有副作用的轮次停下', async () => {
   const root = await profile();
   let dispatched = 0;
   const engine = { nativeTools: fixtureTools,
     listProviders: () => [],
     async runTurn(t) {
       dispatched++;
-      assert.ok(t.messages.some((m) => m.content.includes('只看本月')));
+      assert.match(t.messages.at(-1).content,/职责目标：巡查/);
+      assert.ok(!t.messages.some(m=>m.content.includes('只看本月')));
       return '[静默]';
     },
   };
