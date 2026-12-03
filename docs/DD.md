@@ -50,7 +50,7 @@ Bot 资料保存思考强度，默认继承模型配置。rc.7 用 `edit({edits}
 
 ### 后续嵌入式引擎对接
 
-当前 SDK 使用 `KodaX-next-dev@3c00658c4` 的本地构建，含 Issue 458。生产回合继续通过进程内 `runManagedTask` 执行。KodaX 适配器排除原生 Session 消息、唤醒和调度工具；工作台的条目化记忆在 KodaX 报文中使用 `bot_memory`，归属与权限仍由 Core 控制。
+当前 SDK 使用 `KodaX-next-dev@5a1d3d6c4` 的本地构建，含 Issue 458。生产回合继续通过进程内 `runManagedTask` 执行。KodaX 适配器排除原生 Session 消息、唤醒和调度工具；工作台的条目化记忆在 KodaX 报文中使用 `bot_memory`，归属与权限仍由 Core 控制。
 
 v2 契约探针覆盖隔离 home、注册本机自定义供应商、创建会话和关闭后释放锁。生产迁移仍需对齐 `ask-on-write`、`readableRoots/denyReadPaths`、`host_tool.isError/defer` 和 `afterTool` 输出脱敏；届时还需验证并行凭据隔离及自定义 baseUrl 的实际模型请求。
 
@@ -75,4 +75,6 @@ v2 契约探针覆盖隔离 home、注册本机自定义供应商、创建会话
 
 接单时的明确限制随委托传递，不能借权限更宽的专员绕过。暂停、拒绝、修改参数或撤权后，过时的工具确认不能执行。进程中断后先查文件、外部系统结果或已保存状态；无法核实时显示待核对，不自动重做有副作用的动作。此处只保存继续工作需要的决定和结果。
 
-官方发布包含 `3c00658c4` 能力与修复的正式 SDK 后，切回 npm 版本依赖，更新锁文件，删除 `product/workbench/vendor/kodax-0.7.97-rc.7-3c00658c4.tgz`，清理对应的 Git 忽略例外及二进制属性规则。
+本地构建使用指定提交的 JavaScript 和 Windows 原生产物。生成声明时需将 `@kodax-ai/repl/headless` 解析到 `packages/repl/src/headless.ts`。该提交的浏览器专用类型夹具仍会引入 Node 类型；KBot 的 Node/Electron 消费路径由回环 Host 探针和桌面回归覆盖。
+
+官方发布包含 `5a1d3d6c4` 能力与修复的正式 SDK 后，切回 npm 版本依赖，更新锁文件，删除 `product/workbench/vendor/kodax-0.7.97-rc.7-5a1d3d6c4.tgz`，清理对应的 Git 忽略例外及二进制属性规则。
