@@ -31,7 +31,7 @@ test('SDK HTTP 回包逐次核对用量，覆盖协作、职责、路由、独�
     } else if(last.role!=='tool' && body.model==='manager') {
       if(input.startsWith('同步核对')) tool=['delegate_to_bot',{botId:peer,goal:'核对附注'}];
       if(input.startsWith('异步核对')) tool=['manage_task',{action:'assign',botId:peer,goal:'核对表格'}];
-      if(input.startsWith('试判操作')) tool=['memory',{action:'save',topic:'核对',content:'完成'}];
+      if(input.startsWith('试判操作')) tool=['bot_memory',{action:'save',topic:'核对',content:'完成'}];
       if(input.startsWith('纠正回合') && !retried) {
         retried=true;
         text='<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="read">ignored</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>';

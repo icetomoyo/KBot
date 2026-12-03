@@ -1841,6 +1841,11 @@ async function verifyOffline(ev) {
   assert.equal(await ev('document.querySelector("#backupCredentials").disabled'),false);
   await click('backupCredentials');
   assert.equal(await ev('document.querySelector("#backupCredentials").checked'),true);
+  await click('exportBackup');
+  assert.ok(await ev('document.querySelector("#modal").open && document.querySelector("#fields").textContent.includes("明文 API 密钥")'));
+  await click('closeDialog');
+  assert.equal(await ev('document.querySelector(".backup-result").textContent'),'');
+  assert.ok(await ev('document.querySelector(".backup-settings").textContent.includes("从托盘退出 KBot")'));
   await click('usageTab');
   await click('backupTab');
   await until(()=>ev('document.querySelector("#backupCredentials")?.checked===false'),'备份密钥选项应按次明确选择');

@@ -49,6 +49,8 @@ const excluded = [
   'list_agents',
   'interrupt_agent',
   'agent_output',
+  'schedule', 'schedules', 'list_sessions', 'send_session_message', 'background_shells',
+  'memory', // The workbench owns each named colleague's memory.
 ];
 const registrations = new Map();
 function attachProvider(provider) {
@@ -81,7 +83,11 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
   // A capped reply is incomplete. Stop before the SDK's optional paid continuation.
   const limit = new AbortController();
   const signal = turn.signal ? AbortSignal.any([turn.signal, limit.signal]) : limit.signal;
-  const tools = new Map((turn.tools || []).map((t) => [t.name, t]));
+  const tools = new Map((turn.tools || []).map(t => {
+    // The SDK's native registry wins name collisions with run-scoped tools.
+    const tool = t.name === 'memory' ? {...t, name:'bot_memory'} : t;
+    return [tool.name, tool];
+  }));
   const scoped = [...tools.values()]
     .filter((t) => !t.native)
     .map((t) => ({
@@ -260,6 +266,7 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
           attemptedTool = true;
           const t = tools.get(name);
           if (!t) return false;
+          if (name === 'bash' && args.monitor) return '工作台不支持跨回合监听命令，请在当前回合执行。';
           if (readOnlyContinuation && !isRead(t,args)) return false;
           if (!isRead(t,args)) replayUnsafe = true;
           if (!sawTool) {

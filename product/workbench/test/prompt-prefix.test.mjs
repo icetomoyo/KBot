@@ -18,14 +18,14 @@ function respond(response, protocol, call) {
   response.writeHead(200, { 'content-type': 'text/event-stream' });
   if (protocol === 'openai') {
     const delta = call ? { tool_calls: [{ index: 0, id: 'remember', type: 'function',
-      function: { name: 'memory', arguments: JSON.stringify({action:'save',...memory}) } }] } : { content: answer };
+      function: { name: 'bot_memory', arguments: JSON.stringify({action:'save',...memory}) } }] } : { content: answer };
     const frame = (delta, finish_reason) => 'data: ' + JSON.stringify({choices:[{index:0, delta, finish_reason}]}) + '\n\n';
     response.end(frame(delta, null) + frame({}, call ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n');
     return;
   }
   const send = (type, data = {}) => response.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...data }) + '\n\n');
   send('message_start', {message:{id:'msg', role:'assistant', type:'message', model:'fixture', content:[], usage:{input_tokens:1,output_tokens:0}}});
-  send('content_block_start', {index:0, content_block:call ? {type:'tool_use',id:'remember',name:'memory',input:{}} : {type:'text',text:''}});
+  send('content_block_start', {index:0, content_block:call ? {type:'tool_use',id:'remember',name:'bot_memory',input:{}} : {type:'text',text:''}});
   send('content_block_delta', {index:0, delta:call ? {type:'input_json_delta',partial_json:JSON.stringify({action:'save',...memory})} : {type:'text_delta',text:answer}});
   send('content_block_stop', {index:0});
   send('message_delta', {delta:{stop_reason:call ? 'tool_use' : 'end_turn'},usage:{output_tokens:1}});

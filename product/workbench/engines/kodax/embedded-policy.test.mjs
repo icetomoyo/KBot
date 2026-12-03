@@ -14,10 +14,13 @@ test('嵌入式团队使用真实权限提示、单次命令审批及跨工作�
   const workspace = join(root, 'workspace');
   await mkdir(workspace);
   let request, headers, result, approved;
+  const requests=[];
+  const hidden=/\b(?:schedule|schedules|list_sessions|send_session_message|background_shells)\b|Delegation is unavailable/i;
   const provider = createServer(async (req,res) => {
     const bytes = [];
     for await (const chunk of req) bytes.push(chunk);
     const body = JSON.parse(Buffer.concat(bytes));
+    requests.push(body);
     const message = body.messages.at(-1);
     const done = message.role === 'tool';
     if (done) result = message.content;
@@ -36,14 +39,18 @@ test('嵌入式团队使用真实权限提示、单次命令审批及跨工作�
   });
   const connection = {id:'embedded-policy',protocol:'openai',baseUrl:'http://127.0.0.1:'+provider.address().port,
     model:'fixture',apiKey:'fixture-only'};
-  const run = async (mode,name,args,allow) => {
-    request={name,args}; approved=0;
+  const run = async (mode,name,args,allow,admissions=1) => {
+    request={name,args}; approved=0;requests.length=0;
     await runTurn({bot:{id:'writer',name:'专员',mode},workspace,engineHome:join(root,'state'),connection,
       tools:nativeTools().map(tool=>({...tool,admit:async()=>{
         approved++;
         return allow?{completed(){},failed(){}}:null;
       }})),messages:[{role:'user',content:'检查授权样例'}],signal:AbortSignal.timeout(20000)});
-    assert.equal(approved,1);
+    assert.equal(approved,admissions);
+    for (const body of requests) {
+      assert.doesNotMatch(JSON.stringify(body.messages.filter(m=>m.role==='system')),hidden);
+      assert.doesNotMatch(JSON.stringify(body.tools),hidden);
+    }
     assert.ok(headers.length);
     assert.doesNotMatch(headers,/Delegation is unavailable|AGENT COLLABORATION|REPO INTELLIGENCE TOOLS/);
     if(mode!=='full-access') assert.doesNotMatch(headers,/Current permission mode:\s*full-access/i);
@@ -60,6 +67,7 @@ test('嵌入式团队使用真实权限提示、单次命令审批及跨工作�
     const output=await run(mode,'bash',{command:'echo shell-approved'},true);
     assert.match(output,/Exit: 0\s+shell-approved/i);
   }
+  assert.match(await run('full-access','bash',{command:'echo monitor-probe',monitor:true},true,0),/不支持跨回合监听/);
 });
 
 test('格式纠正只重放已核实的读动作，聚合工具的写动作不能随读动作获准', async t => {
@@ -71,7 +79,7 @@ test('格式纠正只重放已核实的读动作，聚合工具的写动作不�
     requests.push(JSON.parse(Buffer.concat(chunks)));
     const n=requests.length;
     const call=action=>({tool_calls:[{index:0,id:'op'+n,type:'function',
-      function:{name:'memory',arguments:JSON.stringify({action})}}]});
+      function:{name:'bot_memory',arguments:JSON.stringify({action})}}]});
     const delta=n===1?call('list'):n===2?{content:'<｜｜DSML｜｜ calls>broken</｜｜DSML｜｜ calls>'}
       :n===3?call('save'):{content:'已根据原有记忆核实。'};
     const frame=(delta,finish_reason=null)=>'data: '+JSON.stringify({choices:[{delta,finish_reason,index:0}]})+'\n\n';
@@ -92,8 +100,8 @@ test('格式纠正只重放已核实的读动作，聚合工具的写动作不�
     provider,'使用团队工具',e=>e.message,e=>e,()=>provider);
   assert.deepEqual(executions,['list']);
   assert.equal(requests.length,4);
-  assert.deepEqual(requests[0].tools.find(t=>t.function.name==='memory').function.parameters.properties.action.enum,['list','save','delete']);
-  assert.deepEqual(requests[2].tools.find(t=>t.function.name==='memory').function.parameters.properties.action.enum,['list']);
+  assert.deepEqual(requests[0].tools.find(t=>t.function.name==='bot_memory').function.parameters.properties.action.enum,['list','save','delete']);
+  assert.deepEqual(requests[2].tools.find(t=>t.function.name==='bot_memory').function.parameters.properties.action.enum,['list']);
   assert.match(requests[2].messages.at(-1).content,/已核实的记忆/);
   assert.match(answer,/已根据原有记忆核实/);
 });

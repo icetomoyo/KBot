@@ -62,7 +62,7 @@ export function drawUsage(body) {
   load(7);
 }
 
-export function drawBackup(body) {
+export function drawBackup(body,confirmAction) {
   const panel=document.createElement('section');
   panel.className='backup-settings';
   panel.textContent='正在读取本地数据目录…';
@@ -75,20 +75,24 @@ export function drawBackup(body) {
       '<button id="openDataDir" class="soft">打开数据目录</button></div></section>'+
       '<section class="settingrow"><h3>导出备份</h3><div><p>ZIP 包含对话数据库和同事工作区。</p>'+
       '<label class="backup-credentials"><input type="checkbox" id="backupCredentials">包含本机 API 密钥</label>'+
-      '<button id="exportBackup" class="soft">导出 ZIP…</button><p class="backup-result" role="status"></p></div></section>';
+      '<button id="exportBackup" class="soft">导出 ZIP…</button><p class="backup-result" role="status"></p></div></section>'+
+      '<details><summary>如何在本机恢复备份</summary><p>先从托盘退出 KBot。将当前数据目录改名留存，再在原位置创建空目录。解压备份，将 workbench.sqlite 和 bots/ 放入新目录。若备份包含 auth.json，一并放入；否则启动后可重新填写密钥。使用原来的数据目录路径重新启动 KBot。</p></details>';
     const credentials=panel.querySelector('#backupCredentials');
     credentials.disabled=!info.hasCredentials;
     if(!info.hasCredentials) credentials.parentElement.title='本机未保存 API 密钥';
     panel.querySelector('#openDataDir').onclick=action(()=>call('openDataDir'));
     const button=panel.querySelector('#exportBackup'), result=panel.querySelector('.backup-result');
-    button.onclick=action(async()=>{
+    async function save(includeCredentials) {
       button.disabled=true;
       result.textContent='正在准备备份…';
       try {
-        const path=await call('exportBackup',{includeCredentials:credentials.checked});
+        const path=await call('exportBackup',{includeCredentials});
         result.textContent=path?'已导出到 '+path:'已取消导出。';
       } catch(error) {result.textContent=error.message;}
       finally {button.disabled=false;}
-    });
+    }
+    button.onclick=action(()=>credentials.checked
+      ? confirmAction('导出含密钥的备份？','备份文件将包含明文 API 密钥和 MCP 凭据，请妥善保管，勿分享给他人。',()=>save(true))
+      : save(false));
   })().catch(error=>{panel.textContent=error.message;});
 }

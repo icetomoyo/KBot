@@ -76,7 +76,7 @@ export function softwareSettings({
     ])
       $(id).setAttribute('aria-pressed', String(active));
     if (section === 'usage') return drawUsage(body);
-    if (section === 'backup') return drawBackup(body);
+    if (section === 'backup') return drawBackup(body,confirmAction);
     if (extensions) {
       integrations(body);
       return;

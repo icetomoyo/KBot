@@ -42,7 +42,7 @@ test('供应商实际收到主私聊九个领域工具，派单与职责只携�
   const custom=request=>request.tools.filter(tool=>!native.has(tool.function.name));
   const main=custom(requests[0]);
   assert.deepEqual(main.map(tool=>tool.function.name).sort(),
-    ['team_roster','manage_bot','manage_group','group_post','manage_duty','delegate_to_bot','manage_task','inspect_work','memory'].sort());
+    ['team_roster','manage_bot','manage_group','group_post','manage_duty','delegate_to_bot','manage_task','inspect_work','bot_memory'].sort());
   // Baseline captured from the same empty-profile SDK HTTP request before aggregation.
   const bytes=Buffer.byteLength(JSON.stringify(main));
   assert.ok(bytes<=8980*0.65,'工具报文 '+bytes+' 字节');
@@ -58,13 +58,13 @@ test('供应商实际收到主私聊九个领域工具，派单与职责只携�
   assert.match(tool('manage_task').description,/cancel.*taskId\/chatId\/botId/);
   assert.match(tool('group_post').description,/notifyMembers.*只读.*manage_task/);
   assert.match(JSON.stringify(requests[0].messages[0]),/notifyMembers.*只读评审或讨论/);
-  for(const [marker,names] of [['的后台派单',['inspect_work','memory','request_assignment_input']],['执行长期职责',['inspect_work','memory']]]) {
+  for(const [marker,names] of [['的后台派单',['inspect_work','bot_memory','request_assignment_input']],['执行长期职责',['inspect_work','bot_memory']]]) {
     const request=requests.find(r=>String(r.messages.at(-1)?.content).includes(marker));
     assert.ok(request,marker);
     const fields=custom(request).map(t=>t.function);
     assert.deepEqual(fields.map(f=>f.name).sort(),names.sort());
     assert.deepEqual(fields.find(f=>f.name==='inspect_work').parameters.properties.scope.enum,['self']);
-    assert.deepEqual(fields.find(f=>f.name==='memory').parameters.properties.action.enum,['list']);
+    assert.deepEqual(fields.find(f=>f.name==='bot_memory').parameters.properties.action.enum,['list']);
     t.diagnostic(marker+' '+fields.length+' 项，'+Buffer.byteLength(JSON.stringify(custom(request)))+' 字节');
   }
   t.diagnostic('主 Bot '+main.length+' 项，'+Buffer.byteLength(JSON.stringify(main))+' 字节');
