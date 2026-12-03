@@ -21,7 +21,7 @@ export function progressForReplies(chat, messages, links) {
 const categories = {
   搜索:['web_search'], 读网页:['web_fetch'],
   文件操作:['read_file','read_document','write_file','edit_file','list_files','search_files','multi_edit','insert_after_anchor','undo'],
-  命令执行:['run_command'], 请教同事:['delegate_to_bot'], 扩展与技能:['list_mcp_tools','call_mcp','read_skill'],
+  命令执行:['run_command'], 请教同事:['delegate_to_bot'], 扩展与技能:['list_mcp_tools','call_mcp','skill','read_skill'],
   团队操作:['team_roster','inspect_work','manage_task','manage_bot','manage_group','list_bots','get_bot_work','read_my_work','assign_task','list_team_deliverables','list_model_connections','create_bot','rename_bot','create_group','update_group','delete_group','list_groups','group_post'],
   记忆:['memory','list_memories','save_memory','delete_memory'], 待办:['todo_create','todo_update','todo_list','todo_get'],
   长期职责:['schedule_task','manage_duty','list_duties','suggest','duty_submit_suggestion','duty_mark_quiet'],

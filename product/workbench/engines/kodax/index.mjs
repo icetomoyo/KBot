@@ -187,6 +187,7 @@ function toolFailure(error, name, fallback = '工具执行失败。请检查参�
     case 'E_PRIVATE_PATH': return '该路径属于工作台私有设置。请选择用户提供的资料或工作文件。';
     case 'E_WORKSPACE_PATH': return '相对路径只能访问当前工作目录。请核对相对路径，或请用户明确指定外部文件。';
     case 'E_PATH_ALIAS': return '无法安全解析此路径。请使用目标文件或目录的普通路径。';
+    case 'E_SKILL_PATH': return '技能资源只读，且须位于已登记的技能目录内。';
     case 'E_READONLY_PATH': return '随单材料只读，请在自己的工作目录另存结果。';
     case 'E_PATH_AUDIENCE': return '请仅使用本会话已共享的交付或本派单可读的附件。';
     case 'E_TOOL_CONFIG_CHANGED': return '工具配置已变更，请核对设置后重新发起请求。';
@@ -269,4 +270,5 @@ async function runSdk(turn) {
   if (stop !== 'end') throw Error('模型未返回完整回复');
   return result.textBlocks.map(b => b.text).join('');
 }
+export { discoverSkillCatalog, listSkills, prepareSkillManifest } from './skills.mjs';
 export { nativeTools, initializeHost } from './managed.mjs';

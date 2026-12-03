@@ -23,7 +23,7 @@ const {panel,drawPanel,drawerFocus}=drawer;
 const center=teamCenter({switchChat,hideInspector:()=>panel(''),refresh});
 async function refresh() {
   const token = ++serial;
-  const v = await call('snapshot', selected);
+  const v = await call('snapshot', {chat:selected,actor:$('speaker').dataset.chat===selected ? $('speaker').value : undefined});
   if (token !== serial) return;
   setSnapshot(v);
   if (!current() && selected !== 'kbot') {
@@ -309,7 +309,7 @@ const editor = composer({
   keepDraft: (id, items) => {
     if (state.chats.some((c) => c.id === id)) drafts.set(id, [...(drafts.get(id) || []), ...items]);
   },
-  skills: () => Object.keys(state.integrations.skills || {}),
+  skills: () => (state.skills || []).filter(s=>!s.disableModelInvocation),
   servers: () => Object.keys(state.integrations.servers || {}),
   colleagues: (q) => findTeam(directoryBots().filter((b) => current()?.kind === 'group' ? current().members.includes(b.id) : b.id !== current()?.members[0]), q, recentChats),
   memberRow: (b) => [botFace(b.id, 29), resultLabel('@' + b.name, b.role)],
@@ -399,7 +399,7 @@ $('restore').onclick = () => {center.close();panel('restore');};
 $('chatFiles').onclick=()=>panel(drawer.mode==='files'?'':'files');
 $('profile').onclick = () => panel('profile');
 $('dismiss').onclick = () => panel('');
-$('speaker').onchange = render;
+$('speaker').onchange = () => {render(); refresh().catch(e=>notice(e.message));};
 $('modelChip').onclick = () => {
   const id = current().kind === 'group' ? $('speaker').value : current().id;
   panel('profile', id);

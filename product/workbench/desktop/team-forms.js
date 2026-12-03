@@ -271,7 +271,7 @@ export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFi
   function drawIntegrations(container) {
     for (const [section, title] of [
       ['servers', 'MCP 服务'],
-      ['skills', '技能'],
+      ['skills', '工作台已安装'],
     ]) {
       const block = document.createElement('section');
       block.className = 'integration-section';
@@ -283,14 +283,15 @@ export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFi
       block.append(header);
       container.append(block);
       const {button}=controls(actions);
-      const entries=Object.entries(state.integrations[section] ?? {});
+      const entries=section==='skills' ? (state.skills || []).filter(s=>['workbench','legacy'].includes(s.source)).map(s=>[s.name,s]) :
+        Object.entries(state.integrations.servers ?? {});
       if (!entries.length) controls(block).line(section==='skills' ? '可安装含 SKILL.md 的文件夹或 ZIP 压缩包。' : '可填写服务参数，或粘贴服务提供方的 MCP JSON 配置。');
       for (const [name, config] of entries) {
         const row=document.createElement('div'), info=document.createElement('div');
         row.className='integration-item';
         const label=document.createElement('strong'), detail=document.createElement('small');
         label.textContent=name;
-        detail.textContent=section==='skills' ? config : config.url || config.command;
+        detail.textContent=section==='skills' ? config.description+' · '+config.entryPath : config.url || config.command;
         info.append(label,detail);
         row.append(info);
         const buttons=document.createElement('div');
@@ -318,6 +319,22 @@ export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFi
         };
         button('从文件夹安装技能',()=>install(false));
         button('从 ZIP 安装技能',()=>install(true));
+        for(const [source,title] of [['shared','本机共享技能'],['project','项目技能']]) {
+          const skills=(state.skills || []).filter(s=>s.source===source);
+          if(source==='project' && !skills.length) continue;
+          const group=document.createElement('section'), titleEl=document.createElement('h3');
+          group.className='integration-section'; titleEl.textContent=title; group.append(titleEl); container.append(group);
+          if(source==='shared') {
+            controls(group).line(state.sharedSkillsExist ? state.sharedSkillsDir : '尚未创建本机共享技能目录 ~/.agents/skills');
+            controls(group).button('刷新',()=>call('refreshSkills'));
+            if(state.sharedSkillsExist) controls(group).button('打开目录',()=>call('openSharedSkillsDir'));
+          }
+          for(const skill of skills) {
+            const row=document.createElement('div'),name=document.createElement('strong'),detail=document.createElement('small');
+            row.className='skill-setting';name.textContent=skill.name;detail.textContent=skill.description+' · '+skill.path;
+            row.append(name,detail);group.append(row);
+          }
+        }
       } else {
         button('＋ 添加' + title, () => editIntegration(section));
         button('导入 MCP JSON',()=>modal('导入 MCP 服务',

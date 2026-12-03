@@ -56,7 +56,7 @@ export function messageParts(store) {
         typeof p === 'string'
           ? p
           : p.kind === 'skill'
-            ? '\n[使用技能 ' + p.value + '，请用 read_skill 读取]\n'
+            ? '\n/' + p.value + ' '
             : p.kind === 'mcp'
               ? '\n[引用 MCP 服务 ' + p.value + '，可用 list_mcp_tools 查询工具，按任务需要调用]\n'
             : p.kind === 'bot'

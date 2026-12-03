@@ -133,6 +133,11 @@ async function start() {
   });
   ipcMain.handle('workbench', async (e, op, args) => {
     if (!win || e.senderFrame !== win.webContents.mainFrame) throw Error('无效窗口');
+    if(op==='openSharedSkillsDir') {
+      const dir=await invoke('sharedSkillsPath');
+      if(!dir || await shell.openPath(dir)) throw Error('无法打开本机共享技能目录');
+      return;
+    }
     if (op === 'openDataDir') {
       const {root} = await invoke('dataSummary');
       if (await shell.openPath(root)) throw Error('无法打开工作台数据目录。');

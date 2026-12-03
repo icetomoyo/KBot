@@ -46,7 +46,7 @@ test('文件引用保留真实路径，图片快照只进入原接收人的历�
       { 校对: 'SKILL.md' }
     );
     assert.equal(input.address, '@绘图员 核对 ');
-    assert.match(input.text, /read_skill/);
+    assert.match(input.text, /\/校对/);
     assert.throws(() => refs.prepare([{ kind: 'skill', value: '已移除' }], {}), /已移除/);
     const seq = Number(s.append('kbot', 'user', input.text).lastInsertRowid);
     s.atomic(() => {

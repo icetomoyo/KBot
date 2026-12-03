@@ -17,6 +17,20 @@ function canonical(path) {
   }
   return join(realpathSync.native(dir), ...tail);
 }
+export function workbenchPrivatePaths(root) {
+  return [
+    'auth.json',
+    'auth.json.tmp',
+    'workbench.sqlite',
+    'workbench.sqlite-journal',
+    'workbench.sqlite-wal',
+    'workbench.sqlite-shm',
+    'mcp-cache',
+    'doc-cache',
+    'engine-state',
+  ].map((f) => join(root, f));
+}
+
 // Consult live identities only for multiply-linked files; the store may rotate files.
 function containsIdentity(path, target) {
   const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });

@@ -15,12 +15,12 @@ const extras = extensions();
 const send = (m) => {
   if (process.connected) process.send(m);
 };
-const app = workbench({ root, engines, extras, enginePrivatePaths, emit: (e) => send({ event: e }) });
+const app = workbench({ root, sharedSkillsDir:process.env.KBOT_SHARED_SKILLS_DIR || undefined, engines, extras, enginePrivatePaths, emit: (e) => send({ event: e }) });
 engines.ready.then(() => send({ event: { type:'changed' } }));
 const allowed = new Set([
   'teamOverview',
   'searchMessages','listDeliverables','validateDelivery','validatedFile',
-  'snapshot','setReadingSize','setDefaultNewBotMode','usageSummary',
+  'snapshot','sharedSkillsPath','refreshSkills','setReadingSize','setDefaultNewBotMode','usageSummary',
   'dataSummary','exportBackup',
   'previewDelivery',
   'messageImage',
@@ -59,7 +59,7 @@ process.on('message', async (m) => {
       return;
     }
     if (!allowed.has(m.op)) throw Error('未知操作');
-    send({ id: m.id, value: await app[m.op](m.args) });
+    send({ id: m.id, value: await app[m.op==='snapshot'?'desktopSnapshot':m.op](m.args) });
   } catch (e) {
     send({ id: m.id, error: app.redact(e.message).slice(0, 600) });
   }

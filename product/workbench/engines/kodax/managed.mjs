@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { containsToolEnvelope, replyText } from './reply-text.mjs';
 import { shellOutput } from './shell-output.mjs';
+import { RunSkillRegistry } from './skills.mjs';
 import { reportUsage } from './token-usage.mjs';
 import { KODAX_TOOLS, resolveWorkMode, runManagedTask, setAgentConfigHome, resolveToolOutputDir } from '@kodax-ai/kodax/coding';
 import { getModelCapabilities, isProviderQuotaError, registerModelProvider, runWithProviderCredential } from '@kodax-ai/kodax/llm';
@@ -14,6 +15,7 @@ export function initializeHost(root) {
 }
 
 const native = {
+  skill: ['skill', 'read'],
   bash: ['run_command', 'exec'],
   read: ['read_file', 'read'],
   write: ['write_file', 'write'],
@@ -50,8 +52,22 @@ const excluded = [
   'interrupt_agent',
   'agent_output',
   'schedule', 'schedules', 'list_sessions', 'send_session_message', 'background_shells',
-  'memory', // The workbench owns each named colleague's memory.
+  'memory', 'memory_recall', 'memory_intent', // The workbench owns each named colleague's memory.
 ];
+
+function shellEnvironment() {
+  const set = {};
+  const windows = process.platform === 'win32';
+  if (windows && process.env.APPDATA?.trim()) set.APPDATA = process.env.APPDATA;
+  for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY']) {
+    // Windows environment names are case-insensitive; POSIX clients may read either spelling.
+    for (const name of windows ? [key] : [key, key.toLowerCase()]) {
+      const value = process.env[name];
+      if (value?.trim() && (key === 'NO_PROXY' || !value.includes('@'))) set[name] = value;
+    }
+  }
+  return { inherit: 'none', set };
+}
 const registrations = new Map();
 function attachProvider(provider) {
   if (!provider.name.startsWith('kbot-workbench-')) return () => {};
@@ -172,6 +188,9 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
           .filter((b) => b.type === 'image')
           .map((b) => ({ kind: 'image', path: b.path, mediaType: b.mediaType, source: 'user-inline' }))
       : [];
+    const skillRegistry=new RunSkillRegistry(tools.has('skill') ? turn.skills || [] : [],turn.assertPath);
+    // The SDK's omitted guidance also omits its catalog section in Agent mode.
+    const skillCatalog=skillRegistry.getSystemPromptSnippet();
     const profile =
       provider.name === connection.provider
         ? getModelCapabilities(connection.provider, connection.model)?.reasoningProfile
@@ -208,15 +227,20 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
           return { action: 'rewrite', payload };
         },
       }],
+      skillDynamicContext: {disable:true},
       abortSignal: signal,
       session: { initialMessages: messages.slice(0, -1).map(m =>
         m.role === 'assistant' && typeof m.content === 'string' && containsToolEnvelope(m.content)
           ? {...m,content:'上一轮工具调用格式有误，未形成答复。'} : m) },
       context: {
         workModePolicy: 'intersect',
-        agentProfile: { id: bot.id, name: bot.name, instructions },
+        agentProfile: { id: bot.id, name: bot.name, instructions:[instructions,redact(skillCatalog)].filter(Boolean).join('\n\n') },
         prompt: { kodaxGuidance: 'omit' },
         hostMemory: 'off',
+        skillRegistry, skillsPrompt:'',
+        shellExecution: {version:1,shell:{kind:process.platform==='win32'?'cmd':'bash',profile:'none'},
+          environment:shellEnvironment()},
+
         executionCwd: cwd,
         resolveShellPermissionMode: () => shellMode,
         ...(shellCalls && { authorizeShellHostExecution(request) {
@@ -306,14 +330,14 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
             return '本轮临时结果仅允许按原路径只读访问。';
           if (t.native && !pagedRead && (writesPath || ['read', 'glob', 'grep'].includes(name))) {
             try {
-              turn.assertPath?.(args.path || '.');
-            } catch {
-              return '工作台路径未获允许';
+              turn.assertPath?.(args.path || '.',writesPath);
+            } catch (error) {
+              return redact(['工作台路径未获允许',toolFailure(error,name,null)].filter(Boolean).join('。'));
             }
           }
           // SDK undo chooses its own canonical backup. Recheck every possible target of this run.
           if (name === 'undo' && t.native) {
-            try { for (const path of writePaths) turn.assertPath?.(path); }
+            try { for (const path of writePaths) turn.assertPath?.(path,true); }
             catch { return '撤销目标已不在允许范围'; }
           }
           if (['todo_create','todo_update'].includes(name) && (args.evaluator || args.items?.some?.(item => item.evaluator)))
@@ -334,12 +358,12 @@ export async function managedTurn(turn, provider, instructions, toolFailure, mod
           }
           if (t.native) {
             if (name === 'undo') {
-              try { for (const path of writePaths) turn.assertPath?.(path); }
+              try { for (const path of writePaths) turn.assertPath?.(path,true); }
               catch { admission.failed(Error('撤销目标已变化')); return '撤销目标已不在允许范围'; }
             }
             if (name === 'bash' && meta?.toolId) shellCalls?.set(meta.toolId, { input: JSON.stringify(args), recheck: admission.recheck });
             if (writesPath) {
-              const target = turn.assertPath?.(args.path) || resolve(cwd, args.path);
+              const target = turn.assertPath?.(args.path,true) || resolve(cwd, args.path);
               writeRoots.add(dirname(target));
               writePaths.add(target);
             }

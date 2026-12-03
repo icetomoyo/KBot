@@ -7,7 +7,8 @@ import {dutyListProgress,teamWorkTools} from './team-work-tools.mjs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
-import { skillTools, schema } from './local-tools.mjs';
+import { skillResource } from './skill-resources.mjs';
+import { schema } from './local-tools.mjs';
 import { readablePathGuard } from './path-policy.mjs';
 import { documentTool } from './document-tools.mjs';
 import { isOfficeDocument } from './document-extract.mjs';
@@ -61,7 +62,7 @@ function toolTarget(name, args, bot, plan, native) {
   if (name === 'call_mcp' || name === 'list_mcp_tools') return [args.server,args.tool].filter(Boolean).join(' / ');
   if (name==='manage_bot' || ['cancel_task','run_duty_now','decide_duty_suggestion'].includes(name)) return plan?.label;
   if (name==='read_group_recent') return args.group;
-  if (name==='read_skill') return args.name;
+  if (name==='skill') return args.skill || args.name;
   return '';
 }
 
@@ -88,7 +89,15 @@ function withTurnContext(messages, time, memory, notes, recent, deliveries, scop
     : [...message.content, { type: 'text', text: tail }] });
 }
 
-export function turnRunner({ root, s, auth, active, live, parts, integrations, extras, privatePaths,
+function withSkillReferences(messages,skills) {
+  const i=messages.findLastIndex(m=>m.role==='user');
+  if(i<0 || !skills.length) return messages;
+  const text='\n所选技能说明（可用文件读取工具加载）：'+JSON.stringify(skills.map(({name,entryPath})=>({name,entryPath})));
+  const m=messages[i];
+  return messages.with(i,{...m,content:typeof m.content==='string'?m.content+text:[...m.content,{type:'text',text}]});
+}
+
+export function turnRunner({ root, s, auth, active, live, parts, integrations, skillsFor, extras, privatePaths,
   engineFor, memories, work, pending, assignments, management, botAdmin, teamOperations, modelSettings: { connection, publicBot }, bot, chat,
   permit, activity, event, changed, clock, dutyActions, toolsVersion, onContextUsage, usageEvents, extractDocument }) {
   const mk = (name, effect, description, fields, execute, required) => ({
@@ -116,24 +125,28 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
       return job?.botId===b.id && job.files?.includes(path) &&
         (job.selected?.includes(path) || work.sharedPath(path,{chat:job.origin,group:chat(job.origin)?.kind==='group'}));
     }
+    const catalog=await skillsFor(b.id);
     function assertPath(input,write=false) {
       const path = guard(input);
       if (ctx.synthesis && (write || !assignments.summaryFiles(ctx.synthesis,ctx.chat,b.id).includes(path)))
         throw Object.assign(Error('汇总只能读取本派单已交回原会话的附件'), {code:'E_PATH_AUDIENCE'});
       if (write && ctx.assignment?.files?.includes(path))
         throw Object.assign(Error('随单材料只读，请另存结果。'), {code:'E_READONLY_PATH'});
+      if(skillResource(catalog,workspace,input,path,write)) return path;
       if (write || !assignedRead(path)) work.assertAudience(path,ctx);
       return path;
     }
     const toolContext = {
-      assertPath,sharedPath:path=>work.sharedPath(path,ctx) || assignedRead(path),
-      workspace, skills: settings.skills, privatePaths, signal:ctx.signal, redact:protectedOutput.redact,
+      assertPath,sharedPath:path=>skillResource(catalog,workspace,path,guard(path)) || work.sharedPath(path,ctx) || assignedRead(path),
+      workspace, privatePaths, signal:ctx.signal, redact:protectedOutput.redact,
     };
-    const engineTools = [...(engine.nativeTools?.(toolContext) || []), ...skillTools(toolContext)];
+    const engineTools = [...(engine.nativeTools?.(toolContext) || [])];
     const summaryFiles=ctx.synthesis && assignments.summaryFiles(ctx.synthesis,ctx.chat,b.id);
     if (!ctx.noTools) {
       const paths=summaryFiles || [
         ...(!ctx.nested && ctx.selectedFiles || []), ...(!ctx.nested && ctx.assignment?.files || []),
+        ...(!ctx.nested && !ctx.duty && !ctx.assignment ? s.all(`SELECT DISTINCT j.value->>'value' AS path FROM message_parts p
+          JOIN messages m ON p.seq=m.seq,json_each(p.layout) j WHERE m.chat=? AND j.type='object' AND j.value->>'kind'='file'`,ctx.chat).map(f=>f.path) : []),
         ...s.all('SELECT path FROM files WHERE chat=?',ctx.chat).map(f=>f.path),
       ];
       const doc=documentTool(paths,assertPath,extractDocument);
@@ -239,7 +252,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
       );
     }
     const offered = summaryFiles ? built.filter(t=>summaryFiles.length && ['read_file','read_document'].includes(t.kind || t.name)) : ctx.noTools ? [] : ctx.discussion ? built.filter(t =>
-      ['team_roster','get_bot_work','list_team_deliverables','read_my_work','read_file','read_document','resume_assignment'].includes(t.kind || t.name)) : built;
+      ['team_roster','get_bot_work','list_team_deliverables','read_my_work','read_file','read_document','skill','resume_assignment'].includes(t.kind || t.name)) : built;
     const admittedTools = offered.map((entry) => {
       async function admit(args, targetHint, engineTextPage = false) {
         // rc.7 advertises native batch edit and todo lookup through their canonical schemas.
@@ -275,7 +288,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
           write_file: '写入文件',
           run_command: '执行命令',
           delegate_to_bot: '请教同事',
-          read_skill: '读取技能',
+          skill: '加载技能',
           list_mcp_tools: '查询 MCP 工具',
           duty_mark_quiet:'标记静默结束',duty_submit_suggestion:'登记职责建议',list_memories:'查看记忆',save_memory:'保存记忆',delete_memory:'删除记忆',
           get_bot_work: '查看同事工作记录',
@@ -355,7 +368,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
         }
         ctx.signal.throwIfAborted();
         if (
-          ['list_mcp_tools', 'call_mcp', 'read_skill'].includes(t.name) &&
+          ['list_mcp_tools', 'call_mcp', 'skill'].includes(t.name) &&
           toolVersion !== toolsVersion()
         )
           throw Object.assign(Error('工具配置已变更，请重新发起请求'), {code:'E_TOOL_CONFIG_CHANGED'});
@@ -474,12 +487,16 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, e
       event({ type: 'text_delta', chat: ctx.chat, bot: b.id, text });
     });
     const progress = live.get(ctx.chat)?.progress;
+    if(!engineTools.some(t=>t.name==='skill') && ctx.selectedSkills?.length) {
+      const selected=catalog.skills.filter(s=>ctx.selectedSkills.includes(s.name));
+      messages=withSkillReferences(messages,selected);
+    }
     const currentConnection = connection(b);
     const kind = ctx.nested ? 'delegation' : ctx.assignment || ctx.synthesis ? 'assignment' : ctx.duty ? 'duty' : 'chat';
     const recordUsage = usageEvents?.(ctx.chat,b,kind,currentConnection);
     const answer = await engine.runTurn({
       workspace, engineHome: join(root, 'engine-state', b.id),
-      assertPath,
+      assertPath,skills:catalog.skills,
       redact: protectedOutput.redact,
       redactStream: protectedOutput.stream,
       bot: { ...b, mode:leastPermission([...(ctx.policyChain || []),...ctx.chain].map(id=>bot(id).mode)),role:prompt },

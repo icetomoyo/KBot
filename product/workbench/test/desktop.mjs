@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdir, mkdtemp, readFile, realpath, writeFile, stat, link, unlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, writeFile, stat, link, unlink, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,6 +30,11 @@ const packagedExe = process.argv.slice(2).find(a=>!['--handoffs','--debate','--l
 const executable = packagedExe || await sourceRuntime();
 const appArgs = packagedExe ? [] : [fileURLToPath(new URL('..', import.meta.url))];
 const desktopEnv = { ...process.env, KBOT_WORKBENCH_HOME: root };
+const fixtureSkills=!liveTeam && process.env.KBOT_MANAGED_LIVE!=='1' ? await mkdtemp(join(tmpdir(),'kbot-desktop-skills-')) : null;
+if(fixtureSkills) {
+  desktopEnv.KBOT_SHARED_SKILLS_DIR=fixtureSkills;
+
+}
 if(liveTeam) {
   const guard=new URL('./live-team-meter.mjs',import.meta.url).href;
   desktopEnv.NODE_OPTIONS=[desktopEnv.NODE_OPTIONS,'--import='+guard].filter(Boolean).join(' ');
@@ -276,8 +281,8 @@ const server = createServer(async (req, res) => {
         reviewImages++;
         receivedImage = image.image_url.url;
       }
-      out = tool('read_skill', { name: '会议速记' });
-    } else if (history.at(-2)?.tool_calls?.[0]?.function?.name === 'read_skill') {
+      out = tool('skill', { skill: '会议速记' });
+    } else if (history.at(-2)?.tool_calls?.[0]?.function?.name === 'skill') {
       if (String(latest.content).includes('交付日')) skillReads++;
       out = tool('read', {
         path: prompt
@@ -687,6 +692,20 @@ async function verifyOffline(ev) {
   await click('judgeTab');
   await setDefaultPermission('ask-on-write');
   await click('extensions');
+  await mkdir(join(fixtureSkills,'shared-summary'));
+  await writeFile(join(fixtureSkills,'shared-summary','SKILL.md'),'---\nname: shared-summary\ndescription: 筛选合成样本\n---\n核对样本');
+  await btn('#settingsBody button','刷新');
+  await until(()=>ev('document.querySelector("#settingsBody").textContent.includes("本机共享技能") && document.querySelector("#settingsBody .skill-setting")?.textContent.includes("筛选合成样本")'),'本机共享技能没有显示描述');
+  assert.ok(await ev('[...document.querySelectorAll("#settingsBody button")].some(b=>b.textContent==="打开目录") && !document.querySelector("#settingsBody").textContent.includes("移除 shared-summary")'));
+  for(const theme of ['paper','obsidian','porcelain']) {
+    assert.ok(await ev(`(()=>{
+      const select=document.querySelector('#themeSelect');
+      select.value='${theme}';select.dispatchEvent(new Event('change'));
+      const row=document.querySelector('#settingsBody .skill-setting');
+      return document.documentElement.dataset.theme===select.value && row.offsetHeight>0 &&
+        row.scrollWidth<=row.clientWidth+1 && getComputedStyle(row.querySelector('small')).color!==getComputedStyle(document.body).backgroundColor;
+    })()`),theme+' 主题下的共享技能列表显示异常');
+  }
   const skillFolder=join(root,'速记来源');
   await mkdir(skillFolder);
   await writeFile(join(skillFolder,'SKILL.md'),'---\nname: 会议速记\n---\n核对交付日，使用 templates/note.md');
@@ -695,7 +714,7 @@ async function verifyOffline(ev) {
   await btn('#settingsBody button','从文件夹安装技能');
   assert.ok(await ev('!!document.querySelector("#pick-skill")'));
   await save({source:skillFolder});
-  const installed=(await snapshot()).integrations.skills['会议速记'];
+  const installed=(await snapshot()).skills.find(s=>s.name==='会议速记').entryPath;
   assert.equal(await readFile(join(installed,'..','templates','note.md'),'utf8'),'交付日：周五');
   const archive=new JSZip();
   archive.file('release/SKILL.md','---\nname: 交付复核\n---\n读取样表');
@@ -704,7 +723,7 @@ async function verifyOffline(ev) {
   await writeFile(zipPath,await archive.generateAsync({type:'nodebuffer'}));
   await btn('#settingsBody button','从 ZIP 安装技能');
   await save({source:zipPath});
-  assert.equal(await readFile(join((await snapshot()).integrations.skills['交付复核'],'..','sample.txt'),'utf8'),'样表');
+  assert.equal(await readFile(join((await snapshot()).skills.find(s=>s.name==='交付复核').entryPath,'..','sample.txt'),'utf8'),'样表');
   await btn('#settingsBody button','移除 交付复核');
   await save({});
   await btn('#settingsBody button','导入 MCP JSON');
@@ -1086,6 +1105,10 @@ async function verifyOffline(ev) {
         ))
     );
   });
+  await ev.typeText(' ／筛选合成');
+  await until(()=>ev('document.querySelector("#attachMenu .skill-description")?.textContent.includes("共享 · 筛选合成样本")'),'按描述搜索共享技能失败');
+  await ev.escape();
+  for(let i=0;i<'／筛选合成'.length;i++) await ev.press('Backspace');
   await ev.typeText(' ／会');
   await until(() => ev('!document.querySelector("#attachMenu").hidden'), '斜杠没有打开技能列表');
   await btn('#attachMenu button', '会议速记');
@@ -1956,4 +1979,5 @@ try {
   await close();
   server.closeAllConnections();
   if (server.listening) server.close();
+  if(fixtureSkills) await rm(fixtureSkills,{recursive:true,force:true});
 }

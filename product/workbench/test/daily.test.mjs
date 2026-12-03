@@ -1,3 +1,4 @@
+import {discoverSkillCatalog,prepareSkillManifest} from '../engines/kodax/skills.mjs';
 import { fixtureTools } from './fixture-tools.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,7 +17,8 @@ import { webLink } from '../desktop/web-link.mjs';
 
 async function fixture(t, runTurn, options = {}) {
   const root = await mkdtemp(join(tmpdir(), 'kbot-daily-'));
-  const app = workbench({ root, engine: { nativeTools: fixtureTools, runTurn, listProviders: () => [] }, ...options });
+  const {skillAdapter,...hostOptions}=options;
+  const app = workbench({ root, engine: { nativeTools: fixtureTools, runTurn, listProviders: () => [], ...skillAdapter }, ...hostOptions });
   t.after(async () => {
     app.close();
     await rm(root, { recursive: true, force: true });
@@ -382,11 +384,10 @@ test('远端 MCP 的已存请求头随 SDK 请求送达，返回内容里的凭�
 
 test('技能文件夹与套一层目录的 ZIP 安装完整资源，重名与无入口保留原安装，移除只清理副本',async t=>{
   const {root,app,connect}=await fixture(t,async turn=>{
-    const instructions=await turn.tools.find(t=>t.name==='read_skill').execute({name:'review'});
-    const folder=instructions.split('\n')[0].split('：').at(-1);
+    const folder=turn.skills.find(s=>s.name==='review').path;
     const doc=await turn.tools.find(t=>t.name==='read_file').execute({path:join(folder,'references','guide.md')});
     return JSON.parse(doc).text;
-  },{extras:extensions()});
+  },{extras:extensions(),skillAdapter:{discoverSkillCatalog,prepareSkillManifest}});
   connect('local');
   const dir=join(root,'review');
   await mkdir(dir);
@@ -395,7 +396,7 @@ test('技能文件夹与套一层目录的 ZIP 安装完整资源，重名与无
   await mkdir(join(dir,'references'));
   await writeFile(join(dir,'references','guide.md'),'第一版指南');
   assert.equal(await app.installSkill(dir),'review');
-  const first=app.snapshot().integrations.skills.review;
+  const first=(await app.desktopSnapshot()).skills.find(s=>s.name==='review').entryPath;
   assert.notEqual(first,join(dir,'SKILL.md'));
   const reply=await app.run({chat:'kbot',text:'使用 review'});
   assert.equal(reply,'第一版指南');
@@ -411,7 +412,7 @@ test('技能文件夹与套一层目录的 ZIP 安装完整资源，重名与无
   assert.ok(await readFile(join(dir,'SKILL.md'),'utf8'));
   assert.deepEqual(await readdir(join(root,'skills')),[]);
   assert.equal(await app.installSkill(archive),'review');
-  const second=app.snapshot().integrations.skills.review;
+  const second=(await app.desktopSnapshot()).skills.find(s=>s.name==='review').entryPath;
   await rm(archive);
   assert.equal(await readFile(join(dirname(second),'templates','note.txt'),'utf8'),'表格模板');
 });

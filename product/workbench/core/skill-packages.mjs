@@ -1,5 +1,5 @@
 import { createWriteStream } from 'node:fs';
-import { access, copyFile, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rm } from 'node:fs/promises';
+import { access, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -18,11 +18,12 @@ export function skillPackages(root,guard) {
   const home = join(root,'skills');
   async function discard(entry) {
     const dir = dirname(entry);
-    if (basename(entry) !== 'SKILL.md' || dirname(dir) !== home || !/^pkg-[a-z0-9]{6}$/i.test(basename(dir))) return;
+    if (basename(entry) !== 'SKILL.md' || dir===home || !inside(home,dir)) return;
+    if (await realpath(dir)!==dir || !inside(home,guard(entry))) throw Error('技能目录已改变。');
     if (await realpath(home) !== join(await realpath(root),'skills')) throw Error('技能安装目录已改变。');
     await rm(dir,{recursive:true,force:true});
   }
-  async function install(source,register) {
+  async function install(source,prepare) {
     if (typeof source !== 'string' || !isAbsolute(source)) throw Error('请选择技能文件夹或 ZIP 压缩包。');
     const path = guard(source);
     const stat = await lstat(path).catch(()=>null);
@@ -32,7 +33,7 @@ export function skillPackages(root,guard) {
     const realHome = await realpath(home);
     if (realHome !== join(await realpath(root),'skills') || inside(path,realHome))
       throw Error('请选择独立的技能文件夹，并检查本机技能安装目录。');
-    const dir = await mkdtemp(join(home,'pkg-'));
+    const dir = await mkdtemp(join(home,'.install-'));
     const entry = join(dir,'SKILL.md');
     let count = 0, bytes = 0;
     const budget = size => {
@@ -85,19 +86,16 @@ export function skillPackages(root,guard) {
           }}),createWriteStream(target,{flags:'wx'}));
         }
       }
-      const fd=await open(entry,'r');
-      let text;
-      try {
-        const buf=Buffer.alloc(65536);
-        const {bytesRead}=await fd.read(buf);
-        text=buf.subarray(0,bytesRead).toString('utf8').replace(/^\uFEFF/,'');
-      } finally { await fd.close(); }
-      if (!text.trim() || text.includes('\0')) throw Error('SKILL.md 需要包含文本说明。');
-      const header=/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)?.[1];
-      const name=header?.match(/^name:[ \t]*['"]?([^'"#\r\n]+?)['"]?[ \t]*(?:#.*)?$/m)?.[1]?.trim() || fallback;
-      register(name,entry);
+      const original=await readFile(entry,'utf8');
+      const {name,text}=await prepare(original.replace(/^\uFEFF/,''),fallback);
+      if(text!==undefined) await writeFile(entry,text,'utf8');
+      await rename(dir,join(home,'pkg-'+basename(dir).slice('.install-'.length)));
       return name;
-    } catch(error) { await discard(entry); throw error; }
+    } catch(error) {
+      if(dirname(dir)===home && await realpath(home)===join(await realpath(root),'skills'))
+        await rm(dir,{recursive:true,force:true});
+      throw error;
+    }
   }
   return {install,discard};
 }

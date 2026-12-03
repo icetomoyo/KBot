@@ -469,7 +469,7 @@ test('同档案组合技能、MCP、文件、命令、记忆与定时，并拦�
   const engine = { nativeTools: fixtureTools,
     listProviders: () => [],
     async runTurn(t) {
-      assert.match(await tool(t, 'read_skill', { name: '核对材料' }), /发件人/);
+      assert.ok(!t.tools.some(tool=>tool.name==='read_skill'));
       const catalog = await tool(t, 'list_mcp_tools', { server: 'alternate' });
       assert.match(catalog, /lookup_note/);
       const reply = await tool(t, 'call_mcp', {

@@ -199,12 +199,21 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
         });
       });
     }
-    for (const [kind, label, names] of [['skill', '技能', skills()], ['mcp', 'MCP 服务', servers()]]) {
-      if (token && token.mark !== (kind === 'skill' ? '/' : '$')) continue;
-      const matches = names.filter((name) => match(name) || (kind === 'mcp' && match('MCP')) || (kind === 'skill' && (match('技能') || match('skill'))));
-      if (matches.length) heading(label);
-      for (const name of matches)
-        button((kind === 'skill' ? '/ ' : 'MCP · ') + name, () => choose({ kind, label: name, value: name }));
+    if (!token || token.mark==='/') {
+      const matches=skills().filter(s=>match(s.name) || match(s.description) || match('技能') || match('skill'));
+      if(matches.length) heading('技能');
+      for(const s of matches) {
+        const row=button('/ '+s.name,()=>choose({kind:'skill',label:s.name,value:s.name}),null,s.description);
+        const info=document.createElement('small');
+        info.className='skill-description';
+        info.textContent=({workbench:'工作台',shared:'共享',project:'项目',legacy:'已登记'})[s.source]+' · '+s.description;
+        row.append(info);
+      }
+    }
+    if (!token || token.mark==='$') {
+      const matches=servers().filter(name=>match(name) || match('MCP'));
+      if(matches.length) heading('MCP 服务');
+      for(const name of matches) button('MCP · '+name,()=>choose({kind:'mcp',label:name,value:name}));
     }
     const paths = new Set();
     const fileSection = document.createElement('div');

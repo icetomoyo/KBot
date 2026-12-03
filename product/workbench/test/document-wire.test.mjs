@@ -54,6 +54,8 @@ test('真实供应商报文按会话挂载办公文档读取，原生误读可�
     assert.match((await app.previewDelivery({chat:'kbot',path})).text,new RegExp(code));
     assert.throws(()=>app.validatedFile({chat:'another',path}));
   }
+  await app.run({chat:'kbot',text:'再核对一下'});
+  assert.ok(offered(requests.at(-1)), '后续未重新引用文档的回合应继续提供相同的工具');
   await unlink(doc); await link(join(root,'auth.json'),doc);
   await assert.rejects(app.previewDelivery({chat:'kbot',path:doc}));
 });

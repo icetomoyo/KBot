@@ -8,7 +8,7 @@ import { teamAssignments } from './team-assignments.mjs';
 import { teamOperations as createTeamOperations } from './team-operations.mjs';
 import { engineRegistry } from '../engines/registry.mjs';
 import { botMemories } from './memories.mjs';
-import { readablePathGuard } from './path-policy.mjs';
+import { readablePathGuard, workbenchPrivatePaths } from './path-policy.mjs';
 import { backupData } from './backup.mjs';
 import { openStore } from './store.mjs';
 import { authStore } from './auth-store.mjs';
@@ -43,7 +43,7 @@ function mentionedMembers(text, roster) {
   }
   return [...ids];
 }
-export function workbench({ root, engines, engine, enginePrivatePaths = [], emit = () => {}, extras, clock = Date.now }) {
+export function workbench({ root, engines, engine, enginePrivatePaths = [], sharedSkillsDir, emit = () => {}, extras, clock = Date.now }) {
   // Older embedders can still inject their single adapter directly.
   engines ??= engineRegistry([{ id: 'kodax', name: 'KodaX', capabilities: { providerManaged: true }, ...engine }]);
   const switching = new Set();
@@ -53,17 +53,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
   };
   const s = openStore(root),
     auth = authStore(root);
-  const privatePaths = [
-    'auth.json',
-    'auth.json.tmp',
-    'workbench.sqlite',
-    'workbench.sqlite-journal',
-    'workbench.sqlite-wal',
-    'workbench.sqlite-shm',
-    'mcp-cache',
-    'doc-cache',
-    'engine-state',
-  ].map((f) => join(root, f)).concat(enginePrivatePaths);
+  const privatePaths = workbenchPrivatePaths(root).concat(enginePrivatePaths);
   const pending = new Map(),
     active = new Map(),
     contextUsage = new Map(),
@@ -111,6 +101,30 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
   const usage = tokenUsage(s,clock,auth.redact);
   const modelSettings = modelConnections({ s, auth, engines, root, changed, usageEvents:usage.events });
   const dataGuard = readablePathGuard(root,privatePaths);
+  const discovery=engines.list().find(e=>e.discoverSkillCatalog);
+  const catalogs=new Map();
+  let updatingSkills=Promise.resolve();
+  function changeSkills(fn) {
+    const next=updatingSkills.then(fn);
+    updatingSkills=next.catch(()=>{});
+    return next.finally(()=>{catalogs.clear();integrationVersion++;changed();});
+  }
+  function skillsFor(botId) {
+    if(!catalogs.has(botId)) {
+      const pending=discovery?.discoverSkillCatalog({dataRoot:root,workspace:botId ? join(root,'bots',botId,'workspace') : undefined,
+        sharedSkillsDir,legacySkills:integrations.visible().skills,guard:dataGuard}) || Promise.resolve({skills:[],roots:[]});
+      catalogs.set(botId,pending);
+      pending.catch(()=>{if(catalogs.get(botId)===pending) catalogs.delete(botId);});
+    }
+    return catalogs.get(botId);
+  }
+  function skillOwner(v) {
+    const target=chat(v.chat);
+    const members=JSON.parse(target?.members || '[]');
+    const actor=v.actor || v.parts?.find(p=>p.kind==='bot')?.value;
+    return members.includes(actor) ? actor : target?.kind==='group' ? null : members[0] || 'kbot';
+  }
+  const hasSkillRef=v=>v.parts?.some(p=>p.kind==='skill');
   const work = botWork(s,clock,auth.redact,dataGuard);
   const search = desktopSearch(s,dataGuard,auth.redact);
   const extractDocument = documentExtractor({guard:dataGuard,cacheDir:join(root,'doc-cache')});
@@ -282,7 +296,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
   const botAdmin = botAdministration({s,bot,work,modelSettings,pending,management,defaultNewBotMode,setDefaultNewBotMode,
     botCreation,prepareProfile,writeProfiles,saveBot});
   const execute = turnRunner({
-    root, s, auth, active, live, parts, integrations, extras, privatePaths, engineFor, modelSettings, memories, work, pending, assignments,
+    root, s, auth, active, live, parts, integrations, skillsFor, extras, privatePaths, engineFor, modelSettings, memories, work, pending, assignments,
     management, bot, chat, botAdmin, permit, activity, event, changed, clock,
     extractDocument, onContextUsage:(chat,usage)=>{contextUsage.set(chat,usage);changed();}, usageEvents:usage.events,
     teamOperations, dutyActions: {create:v=>scheduler.create(v,true),update:v=>scheduler.update(v),toggle:toggleDuty,remove:deleteDuty,suggestion}, toolsVersion: () => integrationVersion,
@@ -430,6 +444,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
           assignment,synthesis,groupReply:!!groupReply,userInitiated:!(scheduled||assignment||synthesis||fromSuggestion||groupReply),
           policyChain:assignment?.chain,policyGoal:assignment?.policyGoal,
           group: c.kind === 'group',
+          selectedSkills:prepared?.layout.filter(p=>p.kind==='skill').map(p=>p.value),
           selectedFiles:prepared?.layout.filter(part=>part?.kind==='file').map(part=>part.value),
           goal: text,
           links,
@@ -623,7 +638,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
       settings: {defaultNewBotMode:defaultNewBotMode()},
     };
   }
-  function prepareInput(v) {
+  function prepareInput(v,catalog) {
     const c = chat(v.chat);
     if (!c) throw Error('找不到对话');
     const members = JSON.parse(c.members);
@@ -632,7 +647,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
       const { skills = {}, servers = {} } = integrations.visible();
       const colleagues = c.kind === 'group' ? members.map(bot).filter(Boolean)
         : s.all('SELECT id,name FROM bots WHERE id NOT IN (SELECT id FROM archived_bots)');
-      prepared = parts.prepare(v.parts, skills, servers, colleagues);
+      prepared = parts.prepare(v.parts, catalog ? Object.fromEntries(catalog.skills.filter(s=>!s.disableModelInvocation).map(s=>[s.name,true])) : skills, servers, colleagues);
       v = { ...v, text: prepared.text };
     }
     if (!clean(v.text)) throw Error('请输入内容');
@@ -642,7 +657,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     connection(initialResponder(c, members, v.actor || (c.kind === 'group' && prepared?.mentions[0]), address));
     return { chat:c.id, actor:v.actor, text:v.text, prepared };
   }
-  function drain(chat) {
+  function drain(chat,preparedHead,catalog) {
     if (closed) return;
     const first = queue.head(chat);
     if (!first || first.paused || active.has(chat)) return;
@@ -682,7 +697,11 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
         payload.text=assignments.summaryInput(payload.synthesis,chat,payload.actor);
         if(!payload.text){queue.remove(chat,first.id);setImmediate(()=>drain(chat));return;}
       }
-      const input = prepareInput({...payload,chat});
+      if(hasSkillRef(payload) && first.id!==preparedHead) {
+        void skillsFor(skillOwner({...payload,chat})).then(c=>drain(chat,first.id,c)).catch(pause);
+        return;
+      }
+      const input = prepareInput({...payload,chat},catalog);
       // Queues written before source tracking used this fixed prefix for accepted suggestions.
       const fromSuggestion=payload.fromSuggestion ?? (typeof payload.text==='string' && payload.text.startsWith('同意继续办理这项建议：'));
       void run({...input,queuedId:first.id,assignment:payload.assignment,synthesis:payload.synthesis,fromSuggestion}).catch(e => {
@@ -693,7 +712,11 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     } catch (e) { pause(e); }
   }
   function submit(v,fromSuggestion=false) {
-    const input = prepareInput(v);
+    if(hasSkillRef(v)) return skillsFor(skillOwner(v)).then(catalog=>accept(v,fromSuggestion,catalog));
+    return accept(v,fromSuggestion);
+  }
+  function accept(v,fromSuggestion,catalog) {
+    const input = prepareInput(v,catalog);
     const first = queue.head(input.chat);
     const task = active.get(input.chat);
     const staleTurn = v.afterTurn && v.afterTurn !== (task?.turnId || lastCompleted.get(input.chat));
@@ -741,6 +764,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
   }
   function saveIntegrations(v) {
     integrations.save(v);
+    catalogs.clear();
     extras?.configurationChanged?.(integrations.resolved().servers);
     integrationVersion++;
     changed();
@@ -770,6 +794,16 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     messageImage: parts.image,
     imageInputIssue,
     snapshot,
+    async desktopSnapshot(request='kbot') {
+      const chat=typeof request==='string'?request:request.chat;
+      const catalog=await skillsFor(skillOwner({chat,actor:request.actor}));
+      return {...snapshot(chat),skills:catalog.skills,sharedSkillsDir:catalog.sharedDir,sharedSkillsExist:catalog.sharedExists};
+    },
+    async sharedSkillsPath(){
+      const {sharedDir}=await skillsFor('kbot');
+      return sharedDir && dataGuard(sharedDir);
+    },
+    refreshSkills(){catalogs.clear();integrationVersion++;changed();},
     validatedFile,
     async previewDelivery({ chat, path }) {
       const validate=()=>validatedFile({chat,path});
@@ -817,11 +851,14 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
     suggestion,
     saveIntegrations,
     installSkill(source) {
-      return packages.install(source,(name,path) => {
-        const config = integrations.visible();
-        if (Object.hasOwn(config.skills ?? {},name)) throw Error('已安装同名技能，请先核对现有版本。');
-        if (!name || ['__proto__','constructor','prototype'].includes(name)) throw Error('无效的技能名称。');
-        saveIntegrations({...config,skills:{...config.skills,[name]:path}});
+      return changeSkills(async()=>{
+        const {skills}=await skillsFor('kbot');
+        return packages.install(source,(text,fallback)=>{
+          const manifest=discovery.prepareSkillManifest(text,fallback);
+          if(skills.some(s=>['workbench','legacy'].includes(s.source) && s.name===manifest.name))
+            throw Error('已安装同名技能，请先核对现有版本。');
+          return manifest;
+        });
       });
     },
     importMcp(input) {
@@ -849,7 +886,15 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
       name = name.trim();
       const all = integrations.visible(),
         entries = { ...all[section] };
-      const oldPath = entries[name];
+      if(section==='skills' && remove) return changeSkills(async()=>{
+        const current=integrations.visible(), registered=current.skills?.[name];
+        const item=(await skillsFor('kbot')).skills.find(s=>s.name===name && s.source==='workbench');
+        if(!item && !registered) throw Error('只能移除工作台安装或登记的技能');
+        if(item) await packages.discard(item.entryPath);
+        if(registered) {
+          const next={...current.skills};delete next[name];saveIntegrations({...current,skills:next});
+        }
+      });
       if (remove) {
         delete entries[name];
       } else {
@@ -858,7 +903,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], emit
         entries[name] = value;
       }
       saveIntegrations({ ...all, [section]: entries });
-      if (remove && section === 'skills' && oldPath && !Object.values(entries).includes(oldPath)) return packages.discard(oldPath);
+
     },
     redact: auth.redact,
     close() {
