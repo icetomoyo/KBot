@@ -4,9 +4,9 @@ import {isDirectUserTurn,leastPermission} from './tool-policy.mjs';
 import {closeDebate,closingFormat} from './close-debate.mjs';
 import {groupTools} from './group-tools.mjs';
 import {dutyListProgress,teamWorkTools} from './team-work-tools.mjs';
-import { join, resolve } from 'node:path';
+import { join, resolve, relative, isAbsolute, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, lstatSync, realpathSync } from 'node:fs';
 import { skillResource } from './skill-resources.mjs';
 import { schema } from './local-tools.mjs';
 import { readablePathGuard, workspacePathGuard } from './path-policy.mjs';
@@ -59,6 +59,7 @@ function toolTarget(name, args, bot, plan, native) {
     return [args.botId && bot(args.botId)?.name,args.query].filter(Boolean).join(' · ');
   if (name.startsWith('todo_')) return [args.subject,args.id,args.status].filter(Boolean).join(' · ');
   if (['delegate_to_bot','assign_task','get_bot_work','schedule_task'].includes(name) && args.botId) return bot(args.botId)?.name;
+  if (name==='mcp_call' || name==='mcp_describe' || name==='mcp_search') return args.id || args.query || args.server;
   if (name === 'call_mcp' || name === 'list_mcp_tools') return [args.server,args.tool].filter(Boolean).join(' / ');
   if (name==='manage_bot' || ['cancel_task','run_duty_now','decide_duty_suggestion'].includes(name)) return plan?.label;
   if (name==='read_group_recent') return args.group;
@@ -138,16 +139,26 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, s
       if (write || !assignedRead(path)) work.assertAudience(path,ctx);
       return path;
     }
-    const assertPath=(input,write=false)=>checkAudience(guard(input),input,write);
+    const skillHome=engine.hostSettings?.skillsHome;
+    function installedResource(input,write,scan){
+      if(write || scan || !skillHome || !isAbsolute(input))return;
+      const path=resolve(input), rel=relative(skillHome,path);
+      if(!rel || isAbsolute(rel) || rel==='..' || rel.startsWith('..'+sep))return;
+      const info=lstatSync(path,{throwIfNoEntry:false});
+      if(info?.isFile() && info.nlink===1 && realpathSync.native(path)===path && skillResource(catalog,workspace,input,path))return path;
+    }
+    const assertPath=(input,write=false)=>checkAudience(installedResource(input,write,false) ?? guard(input),input,write);
     const hostGuard=workspacePathGuard(workspace,privatePaths);
     function assertHostPath(input,write=false,recursive=false) {
-      return checkAudience(hostGuard(input,recursive),input,write);
+      return checkAudience(installedResource(input,write,recursive) ?? hostGuard(input,recursive),input,write);
     }
     const toolContext = {
-      assertPath,sharedPath:path=>skillResource(catalog,workspace,path,guard(path)) || work.sharedPath(path,ctx) || assignedRead(path),
+      assertPath,sharedPath:path=>skillResource(catalog,workspace,path,installedResource(path,false,false) ?? guard(path)) || work.sharedPath(path,ctx) || assignedRead(path),
       workspace, privatePaths, signal:ctx.signal, redact:protectedOutput.redact,
     };
     const engineTools = [...(engine.nativeTools?.(toolContext) || [])];
+    if(engine.hostSettings && Object.keys(settings.servers||{}).length)
+      for(const name of ['mcp_search','mcp_describe','mcp_call'])engineTools.push({name,native:true,effect:name==='mcp_call'?'external':'read'});
     const summaryFiles=ctx.synthesis && assignments.summaryFiles(ctx.synthesis,ctx.chat,b.id);
     if (!ctx.noTools) {
       const paths=summaryFiles || [
@@ -296,13 +307,13 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, s
           run_command: '执行命令',
           delegate_to_bot: '请教同事',
           skill: '加载技能',
-          list_mcp_tools: '查询 MCP 工具',
+          mcp_search:'查询 MCP 工具',mcp_describe:'查看 MCP 工具',
           duty_mark_quiet:'标记静默结束',duty_submit_suggestion:'登记职责建议',list_memories:'查看记忆',save_memory:'保存记忆',delete_memory:'删除记忆',
           get_bot_work: '查看同事工作记录',
           read_my_work:'回顾本人工作',assign_task:'派发后台工作',list_team_deliverables:'查找团队交付',
           request_assignment_input:'请用户补件',resume_assignment:'原派单补件续办',
           schedule_task: '建立长期职责', manage_duty:'管理长期职责', list_duties:'查看长期职责',
-          call_mcp: '调用 MCP',
+          mcp_call: '调用 MCP',
           web_search: '联网搜索',
           web_fetch: '读取网页',
         };

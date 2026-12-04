@@ -2,7 +2,7 @@ import { MODE_RANK, isDirectUserTurn } from './tool-policy.mjs';
 
 const fields = {
   name:{type:'string'}, role:{type:'string'}, connection:{type:['string','null']}, model:{type:['string','null']},
-  mode:{type:'string',enum:Object.keys(MODE_RANK)}, effort:{type:'string',enum:['default','off','low','medium','high']},
+  mode:{type:'string',enum:Object.keys(MODE_RANK)}, effort:{type:'string',description:'模型支持的思考强度或 default'},
 };
 const actions = ['create','update','batch_update','archive','restore','set_defaults'];
 const adminError = message => Object.assign(Error(message), {code:'E_BOT_ACTION'});

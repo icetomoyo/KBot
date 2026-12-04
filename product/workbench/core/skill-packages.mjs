@@ -19,11 +19,11 @@ export function skillPackages(root,guard) {
   async function discard(entry) {
     const dir = dirname(entry);
     if (basename(entry) !== 'SKILL.md' || dir===home || !inside(home,dir)) return;
-    if (await realpath(dir)!==dir || !inside(home,guard(entry))) throw Error('技能目录已改变。');
+    if (await realpath(dir)!==dir || await realpath(entry)!==entry) throw Error('技能目录已改变。');
     if (await realpath(home) !== join(await realpath(root),'skills')) throw Error('技能安装目录已改变。');
     await rm(dir,{recursive:true,force:true});
   }
-  async function install(source,prepare) {
+  async function install(source,prepare,folder) {
     if (typeof source !== 'string' || !isAbsolute(source)) throw Error('请选择技能文件夹或 ZIP 压缩包。');
     const path = guard(source);
     const stat = await lstat(path).catch(()=>null);
@@ -89,7 +89,8 @@ export function skillPackages(root,guard) {
       const original=await readFile(entry,'utf8');
       const {name,text}=await prepare(original.replace(/^\uFEFF/,''),fallback);
       if(text!==undefined) await writeFile(entry,text,'utf8');
-      await rename(dir,join(home,'pkg-'+basename(dir).slice('.install-'.length)));
+      if(folder && !/^legacy-[a-f0-9]{64}$/.test(folder))throw Error('技能安装目录名无效');
+      await rename(dir,join(home,folder || 'pkg-'+basename(dir).slice('.install-'.length)));
       return name;
     } catch(error) {
       if(dirname(dir)===home && await realpath(home)===join(await realpath(root),'skills'))

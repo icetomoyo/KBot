@@ -1,3 +1,4 @@
+import {checkSkillResources} from './host-skills.mjs';
 import { replyText } from './reply-text.mjs';
 // The Host snapshots extension registrations at the start of each Run. Keep the
 // short registration window exclusive; tool execution and model calls can overlap.
@@ -14,6 +15,14 @@ export function hostTools() {
       turn.registered();
       await turn.syncView?.();
       const input=call.input;
+      if(call.name==='skill' && turn.connection.hostProvider){
+        const name=input.skill ?? input.name,entry=turn.skills?.find(s=>s.name===name && !s.disabled && !s.disableModelInvocation);
+        if(!entry)return '本轮未启用该技能。';
+        turn.assertHostPath(entry.entryPath,false);
+        await checkSkillResources(entry);
+        const {skill}=await turn.readSkill(name);
+        if(!skill || skill.path!==entry.path)return '技能目录已改变，请刷新后重试。';
+      }
       if (['todo_create','todo_update'].includes(call.name) && (input.evaluator || input.items?.some(item=>item.evaluator)))
         return '请通过命令工具执行检查。';
       turn.attemptedTool=true;
@@ -65,7 +74,7 @@ export function hostTools() {
         let manifest;
         const context={...ctx,reportToolProgress:undefined,recordToolResultArtifact:undefined};
         if (tool.name==='bash') context.recordToolResultArtifact=(id,path)=>{if(id===ctx.toolCallId)manifest=path;};
-        if (tool.name==='skill') Object.assign(context,{skillRegistry:turn.skillRegistry,skillDynamicContext:{disable:true}});
+        if (tool.name==='skill') Object.assign(context,{...(turn.skillRegistry && {skillRegistry:turn.skillRegistry}),skillDynamicContext:{disable:true}});
         const result=await builtin.handler(input,context);
         if (tool.name==='bash') {
           const log=await turn.logs.describe({input},{content:result,metadata:{outputPath:manifest,truncated:!!manifest}});

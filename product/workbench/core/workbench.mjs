@@ -25,6 +25,7 @@ import { teamOverview } from './team-overview.mjs';
 import { desktopSearch } from './search.mjs';
 import { documentExtractor, isOfficeDocument } from './document-extract.mjs';
 import { skillPackages } from './skill-packages.mjs';
+import {hostIntegrations} from './host-integrations.mjs';
 import { integrationSettings } from './integration-settings.mjs';
 import { messageParts } from './message-parts.mjs';
 import { messageQueue } from './message-queue.mjs';
@@ -99,8 +100,10 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     contextUsage.delete(id);
   });
   const parts = messageParts(s);
-  const packages = skillPackages(root,readablePathGuard(root,privatePaths));
-  const integrations = integrationSettings(s, auth, extras);
+  const host=engines.list().find(e=>e.id==='kodax')?.hostSettings;
+  const packages=skillPackages(host?join(root,'kodax-host'):root,readablePathGuard(root,privatePaths));
+  const legacy=integrationSettings(s,auth,extras);
+  const integrations=host?hostIntegrations(auth,host,legacy,readablePathGuard(root,privatePaths)):legacy;
   let integrationVersion = 0;
   const bot = (id) =>
     s.one('SELECT * FROM bots WHERE id=? AND id NOT IN (SELECT id FROM archived_bots)', id);
@@ -120,8 +123,12 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     if(!catalogs.has(botId)) {
       const pending=discovery?.discoverSkillCatalog({dataRoot:root,workspace:botId ? join(root,'bots',botId,'workspace') : undefined,
         sharedSkillsDir,legacySkills:integrations.visible().skills,guard:dataGuard}) || Promise.resolve({skills:[],roots:[]});
-      catalogs.set(botId,pending);
-      pending.catch(()=>{if(catalogs.get(botId)===pending) catalogs.delete(botId);});
+      const filtered=pending.then(catalog=>{
+        const disabled=new Set(JSON.parse(s.one('SELECT v FROM settings WHERE k=?','disabledSkills:'+botId)?.v || '[]'));
+        return {...catalog,skills:catalog.skills.map(skill=>({...skill,disabled:disabled.has(skill.name)}))};
+      });
+      catalogs.set(botId,filtered);
+      filtered.catch(()=>{if(catalogs.get(botId)===filtered) catalogs.delete(botId);});
     }
     return catalogs.get(botId);
   }
@@ -219,8 +226,6 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     const adapter = engineFor({ id: v.id, engine: v.engine || previous?.engine });
     const engineChanged = previous && (previous.engine || 'kodax') !== adapter.id;
     const effort = v.effort ?? (engineChanged ? 'default' : previous?.effort ?? 'default');
-    if (effort !== 'default' && !adapter.capabilities.reasoningEfforts?.includes(effort))
-      throw Object.assign(Error('此引擎不支持所选思考强度'), {code:'E_BOT_ACTION'});
     if (v.connection && (!adapter.capabilities.providerManaged ||
         !s.one('SELECT id FROM connections WHERE id=? AND engine=?', v.connection, adapter.id)))
       throw Object.assign(Error('连接不可用或不属于所选引擎'), {code:'E_BOT_CONNECTION'});
@@ -234,6 +239,11 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         ))
     )
       throw Object.assign(Error('请选择该供应商提供的模型'), {code:'E_BOT_CONNECTION'});
+    if(effort!=='default'){
+      const selected=connection({engine:adapter.id,connection:v.connection,model},true);
+      const efforts=selected && adapter.hostSettings?.efforts(selected.id)?.[selected.model];
+      if(!(efforts ?? adapter.capabilities.reasoningEfforts)?.includes(effort))throw Object.assign(Error('当前模型不支持所选思考强度'),{code:'E_BOT_ACTION'});
+    }
     return {id:v.id,name:v.name.trim(),role:v.role ?? '',mode,engine:adapter.id,effort,model:model || null,connection:v.connection || null};
   }
   function writeProfiles(profiles) {
@@ -654,7 +664,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       const { skills = {}, servers = {} } = integrations.visible();
       const colleagues = c.kind === 'group' ? members.map(bot).filter(Boolean)
         : s.all('SELECT id,name FROM bots WHERE id NOT IN (SELECT id FROM archived_bots)');
-      prepared = parts.prepare(v.parts, catalog ? Object.fromEntries(catalog.skills.filter(s=>!s.disableModelInvocation).map(s=>[s.name,true])) : skills, servers, colleagues);
+      prepared = parts.prepare(v.parts, catalog ? Object.fromEntries(catalog.skills.filter(s=>!s.disabled && !s.disableModelInvocation).map(s=>[s.name,true])) : skills, servers, colleagues);
       v = { ...v, text: prepared.text };
     }
     if (!clean(v.text)) throw Error('请输入内容');
@@ -770,14 +780,38 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     changed();
   }
   function saveIntegrations(v) {
-    integrations.save(v);
+    const saved=integrations.save(!host && typeof v==='function'?v(integrations.visible()):v);
+    if(saved)return saved.then(integrationsChanged);
+    integrationsChanged();
+  }
+  function integrationsChanged(){
     catalogs.clear();
     extras?.configurationChanged?.(integrations.resolved().servers);
     integrationVersion++;
     changed();
   }
   return {
-    ...backupData(root,dataGuard),
+    ready:Promise.all([modelSettings.ready,integrations.ready]),
+    async setSkillEnabled({botId,name,enabled}){
+      if(!bot(botId) || !(await skillsFor(botId)).skills.some(s=>s.name===name))throw Error('同事或技能不存在');
+      const key='disabledSkills:'+botId;
+      const names=new Set(JSON.parse(s.one('SELECT v FROM settings WHERE k=?',key)?.v || '[]'));
+      if(enabled)names.delete(name);else names.add(name);
+      s.run('INSERT OR REPLACE INTO settings VALUES(?,?)',key,JSON.stringify([...names]));catalogs.delete(botId);integrationVersion++;changed();
+    },
+    async listGrants({botId}={}){
+      const result=await host.query('permission.grant.list');
+      if(!botId)return result;
+      const sessionId=s.sessionBinding(botId,botId)?.get();
+      return {...result,items:result.items.filter(g=>sessionId && g.sessionId===sessionId)};
+    },
+    revokeGrant:({grantId,ifRevision})=>host.command('permission.grant.revoke',{grantId,ifRevision}),
+    async mcpTools({server,refresh}){
+      const {items}=await (refresh?host.command('mcp.tool.refresh',{server}):host.query('mcp.tool.list',{server}));
+      return {items:items.map(item=>({server:auth.redact(item.server),error:item.error && auth.redact(item.error),
+        tools:item.tools?.map(t=>({name:auth.redact(t.name),summary:auth.redact(t.summary)}))}))};
+    },
+    ...backupData(root,dataGuard,integrations.backup),
     ...management,
     ...search,
     usageSummary:usage.summary,
@@ -803,8 +837,9 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     snapshot,
     async desktopSnapshot(request='kbot') {
       const chat=typeof request==='string'?request:request.chat;
-      const catalog=await skillsFor(skillOwner({chat,actor:request.actor}));
-      return {...snapshot(chat),skills:catalog.skills,sharedSkillsDir:catalog.sharedDir,sharedSkillsExist:catalog.sharedExists};
+      const skillBot=skillOwner({chat,actor:request.actor});
+      const catalog=await skillsFor(skillBot);
+      return {...snapshot(chat),skillBot,skills:catalog.skills,sharedSkillsDir:catalog.sharedDir,sharedSkillsExist:catalog.sharedExists};
     },
     async sharedSkillsPath(){
       const {sharedDir}=await skillsFor('kbot');
@@ -876,7 +911,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       const servers = input?.mcpServers;
       if (!servers || typeof servers !== 'object' || Array.isArray(servers) || !Object.keys(servers).length)
         throw Error('请粘贴含 mcpServers 的服务配置。');
-      const config = integrations.visible(), next = {...config.servers};
+      return saveIntegrations(config=>{
+      const next = {...config.servers};
       for (const [name,c] of Object.entries(servers)) {
         if (!name.trim() || name.trim()!==name || ['__proto__','constructor','prototype'].includes(name)) throw Error('无效的服务名称。');
         if (Object.hasOwn(next,name)) throw Error('已存在同名服务，请在列表中编辑。');
@@ -885,7 +921,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           throw Error('支持导入 stdio 命令、参数、工作目录、环境变量，以及 HTTP/SSE 地址与请求头。');
         next[name] = {...c,type:c.type ?? (c.url ? 'http':'stdio')};
       }
-      saveIntegrations({...config,servers:next});
+      return {...config,servers:next};
+      });
     },
     changeIntegration({ section, name, original, remove, value }) {
       if (
@@ -895,17 +932,17 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       )
         throw Error('请输入有效名称');
       name = name.trim();
-      const all = integrations.visible(),
-        entries = { ...all[section] };
       if(section==='skills' && remove) return changeSkills(async()=>{
         const current=integrations.visible(), registered=current.skills?.[name];
         const item=(await skillsFor('kbot')).skills.find(s=>s.name===name && s.source==='workbench');
         if(!item && !registered) throw Error('只能移除工作台安装或登记的技能');
         if(item) await packages.discard(item.entryPath);
         if(registered) {
-          const next={...current.skills};delete next[name];saveIntegrations({...current,skills:next});
+          await saveIntegrations(all=>{const next={...all.skills};delete next[name];return {...all,skills:next};});
         }
       });
+      return saveIntegrations(all=>{
+      const entries={...all[section]};
       if (remove) {
         delete entries[name];
       } else {
@@ -913,7 +950,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         if (!original && Object.hasOwn(entries, name)) throw Error('名称已存在');
         entries[name] = value;
       }
-      saveIntegrations({ ...all, [section]: entries });
+      return { ...all, [section]: entries };
+      });
 
     },
     redact: auth.redact,

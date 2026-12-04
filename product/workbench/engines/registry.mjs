@@ -32,7 +32,9 @@ export function engineRegistry(adapters) {
   };
 }
 
-export async function loadEngines() {
+export async function loadEngines(root) {
   const { claudeEngine } = await import('./claude-cli/index.mjs');
-  return engineRegistry([await import('./kodax/index.mjs'), claudeEngine()]);
+  const kodax=await import('./kodax/index.mjs');
+  const adapter=root?await (await import('./kodax/host-settings.mjs')).profileAdapter(root,kodax):kodax;
+  return engineRegistry([adapter, claudeEngine()]);
 }

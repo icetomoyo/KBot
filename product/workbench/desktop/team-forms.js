@@ -1,3 +1,4 @@
+import {savedGrants} from './saved-grants.js';
 import { directory, findTeam, resultLabel } from './team-search.mjs';
 import { $, esc, call, state, selected, recentChats, current, byId, action, notice, botFace, chart, botConnection, botEngine, field, option, select, area, controls, modeLabels } from "./view-elements.js";
 export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFile}) {
@@ -65,6 +66,10 @@ export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFi
       model.innerHTML = option('', '跟随默认' + (c ? ' · ' + c.model : ''), value) +
         (connection.value && c ? c.models.map(m => option(m, m, value)).join('') : '');
       model.disabled = !connection.value;
+      const updateEfforts=()=>{const selected=effort.value;
+        effort.innerHTML=['default',...(c?.efforts?.[model.value || c.model] ?? adapter.capabilities.reasoningEfforts ?? [])]
+          .map(v=>option(v,effortLabels[v] || v,selected)).join('');};
+      model.onchange=updateEfforts;updateEfforts();
     }
     fill(chosen || '');
     connection.onchange = () => fill('');
@@ -95,6 +100,7 @@ export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFi
       }
     );
     bindBotModelFields($('form'), b.model);
+    if(b.id && (!b.engine || b.engine==='kodax'))savedGrants($('fields'),call,action,b.id);
   }
   function directoryBots() {
     const counts = new Map();
@@ -297,7 +303,15 @@ export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFi
         const buttons=document.createElement('div');
         buttons.className='integration-actions';
         const actions=controls(buttons);
-        if (section === 'servers') actions.button('编辑 ' + name, () => editIntegration(section, name, config));
+        if (section === 'servers') {
+          actions.button('编辑 ' + name, () => editIntegration(section, name, config));
+          const tools=document.createElement('small');
+          info.append(tools);
+          const list=async refresh=>{const {items}=await call('mcpTools',{server:name,refresh});
+            tools.textContent=items.flatMap(s=>s.error || (s.tools||[]).map(t=>t.name)).join('、') || '暂无工具';};
+          actions.button('查看工具',()=>list(false));actions.button('刷新工具',()=>list(true));
+        }
+        if(section==='skills' && state.skillBot)actions.button(config.disabled?'为当前同事启用':'为当前同事停用',async()=>{await call('setSkillEnabled',{botId:state.skillBot,name,enabled:!!config.disabled});await refresh();});
         actions.button('移除 ' + name, () =>
           confirmAction('移除 ' + name, section === 'skills' ? '从工作台移除此技能。你选择的源文件夹或压缩包会保留。' : '将从本档案移除此配置。', () =>
             call('changeIntegration', { section, name, remove: true })
@@ -333,6 +347,7 @@ export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFi
             const row=document.createElement('div'),name=document.createElement('strong'),detail=document.createElement('small');
             row.className='skill-setting';name.textContent=skill.name;detail.textContent=skill.description+' · '+skill.path;
             row.append(name,detail);group.append(row);
+            if(state.skillBot)controls(row).button(skill.disabled?'为当前同事启用':'为当前同事停用',async()=>{await call('setSkillEnabled',{botId:state.skillBot,name:skill.name,enabled:!!skill.disabled});await refresh();});
           }
         }
       } else {

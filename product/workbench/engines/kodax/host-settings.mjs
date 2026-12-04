@@ -1,0 +1,70 @@
+import {createHash,randomUUID} from 'node:crypto';
+import {join} from 'node:path';
+import {createCustomProvider,createStoredProviderApiKeyReader,getModelCapabilities,getProvider,isProviderName,
+  registerModelProvider,runWithProviderCredential,verifyProviderCredential} from '@kodax-ai/kodax/llm';
+import {nativeSkills} from './host-skills.mjs';
+import {profile} from './host-turn.mjs';
+
+function config(c) {
+  const hash=createHash('sha256').update(JSON.stringify([c.id,c.protocol,new URL(c.baseUrl).href])).digest('hex');
+  const caps=isProviderName(c.provider) && getModelCapabilities(c.provider,c.model);
+  const preset=caps?.reasoningProfile?.reasoningPreset;
+  return {name:'kbot-connection-'+hash,apiKeyEnv:'KBOT_'+hash.toUpperCase(),model:c.model,
+    baseUrl:c.baseUrl.replace(/\/+$/,''),protocol:c.protocol,imageInput:c.imageInput || caps?.multimodalSupport==='full' || caps?.multimodalSupport==='image-input',
+    ...(caps?.contextWindow && {contextWindow:caps.contextWindow}),...(caps?.maxOutputTokens && {maxOutputTokens:caps.maxOutputTokens}),
+    ...(preset?{reasoningPreset:preset}:{reasoning:c.reasoning?{efforts:['off','low','medium','high'],default:'medium'}:'none'})};
+}
+
+export async function profileAdapter(root,engine) {
+  const host=await profile(root);
+  const query=(method,params={})=>host.client.call(method,params);
+  const {command}=host;
+  const reader=createStoredProviderApiKeyReader(join(root,'kodax-host','auth.json'));
+  const presets=engine.listProviders();
+  const providers=(await query('provider.list')).items.flatMap(item=>{
+    const preset=presets.find(p=>p.id===item.name);
+    return preset?[{...preset,models:item.models,defaultModel:item.model}]:[];
+  });
+  const efforts=new Map();
+  async function loadEfforts(c){
+    const name=c.credentialSource==='env'?c.provider:config(c).name;
+    const models=providers.find(p=>p.id===c.provider)?.models ?? [c.model];
+    const values=await Promise.all(models.map(async model=>[model,(await query('provider.reasoning.efforts',{provider:name,model})).items]));
+    efforts.set(c.id,Object.fromEntries(values));
+  }
+  function savedKey(c) {
+    const provider=createCustomProvider(config(c));
+    return reader({profile:'default',provider:provider.name,connectionFingerprint:provider.getCredentialConnectionFingerprint()}) || '';
+  }
+  async function forgetName(name,remove) {
+    try {
+      await command('provider.key.remove',{provider:name});
+      if(remove) await command('provider.custom.remove',{name});
+    } catch(error){if(error.kodaxCode!=='not_found')throw error;}
+  }
+  async function syncConnection(c) {
+    const provider=config(c);
+    if(c.credentialSource!=='env'){
+      await command('provider.custom.upsert',{provider});
+      if(c.apiKey) await command('provider.key.set',{provider:provider.name,key:c.apiKey});
+    } else await forgetName(provider.name,true);
+    await loadEfforts(c);
+  }
+  async function verifyConnection(c) {
+    const builtin=isProviderName(c.provider) && providers.some(p=>p.id===c.provider && new URL(p.baseUrl).href===new URL(c.baseUrl).href && p.protocol===c.protocol);
+    const provider=builtin?getProvider(c.provider):createCustomProvider({...config(c),name:'kbot-probe-'+randomUUID()});
+    const dispose=builtin?undefined:registerModelProvider(provider.name,()=>provider);
+    try {
+      if(!c.apiKey)throw Error('连接没有可用的 API Key');
+      const result=await runWithProviderCredential(provider.name,c.apiKey,()=>verifyProviderCredential(provider.name,{timeoutMs:30000}));
+      if(!result.ok)throw Error(result.message || '模型连接测试失败');
+    } finally {dispose?.();}
+  }
+  async function retireRunProviders(){
+    const {items}=await query('provider.custom.list');
+    for(const item of items)if(/^kbot-workbench-[a-f0-9]{64}(?:-chat)?$/.test(item.name))await forgetName(item.name,true);
+  }
+  const skills=await nativeSkills(root,query);
+  return {...engine,discoverSkillCatalog:skills.discoverSkillCatalog,listProviders:()=>providers,hostSettings:{skillsHome:skills.home,migrateSkillLinks:skills.migrateLinks,query,command,savedKey,syncConnection,forget:(c,remove)=>forgetName(config(c).name,remove),retireRunProviders,verifyConnection,
+    route:c=>c.credentialSource==='env'?c.provider:config(c).name,efforts:id=>efforts.get(id)}};
+}

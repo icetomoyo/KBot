@@ -2,20 +2,19 @@ import { homedir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { workbench } from './core/workbench.mjs';
 import { loadEngines } from './engines/registry.mjs';
-import { extensions } from './engines/kodax/extensions.mjs';
 // The packaged Host reuses Electron's Node runtime. Child tools run in the user's normal environment.
 if (process.versions.electron) delete process.env.ELECTRON_RUN_AS_NODE;
 const root = resolve(
   process.env.KBOT_WORKBENCH_HOME ||
     join(process.env.LOCALAPPDATA || homedir(), 'KBot', 'workbench')
 );
-const engines = await loadEngines();
+const engines = await loadEngines(root);
 const enginePrivatePaths = engines.list().flatMap(adapter => adapter.initializeHost?.(root) || []);
-const extras = extensions();
 const send = (m) => {
   if (process.connected) process.send(m);
 };
-const app = workbench({ root, sharedSkillsDir:process.env.KBOT_SHARED_SKILLS_DIR || undefined, engines, extras, enginePrivatePaths, emit: (e) => send({ event: e }) });
+const app = workbench({ root, sharedSkillsDir:process.env.KBOT_SHARED_SKILLS_DIR || undefined, engines, enginePrivatePaths, emit: (e) => send({ event: e }) });
+await app.ready;
 engines.ready.then(() => send({ event: { type:'changed' } }));
 const allowed = new Set([
   'teamOverview',
@@ -39,7 +38,7 @@ const allowed = new Set([
   'updateDuty',
   'toggleDuty',
   'suggestion',
-  'saveIntegrations',
+  'setSkillEnabled','listGrants','revokeGrant','mcpTools','saveIntegrations',
   'changeIntegration','installSkill','importMcp',
   'testConnection',
   'setJudge',
@@ -69,6 +68,5 @@ void app.tick({ wake: true }).catch(() => {});
 process.on('disconnect', async () => {
   clearInterval(timer);
   await app.close();
-  await extras.close();
   process.exit(0);
 });

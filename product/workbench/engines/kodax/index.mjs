@@ -254,9 +254,9 @@ async function runSdk(turn) {
       imageInput:supportsImages(connection),contextWindow:capabilities?.contextWindow ?? preset.contextWindow,
       maxOutputTokens:capabilities?.maxOutputTokens ?? preset.maxOutputTokens,
     })};
-    const name=preset && connection.credentialSource!=='env'
+    const name=connection.hostProvider ?? (preset && connection.credentialSource!=='env'
       ? 'kbot-workbench-'+createHash('sha256').update(JSON.stringify([connection.id,provider.name,model])).digest('hex')
-      : provider.name;
+      : provider.name);
     const recovery=provider.name==='deepseek' && ['deepseek-flash','deepseek-v4-pro'].includes(model)
       ? {name:name+'-chat',connection:{...route,protocol:'openai',baseUrl:'https://api.deepseek.com',
         reasoningPreset:model==='deepseek-flash'?'deepseek-v4-flash-openai':'deepseek-v4-pro-openai'}} : null;

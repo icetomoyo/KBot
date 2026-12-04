@@ -5,7 +5,9 @@ import { mkdtemp, writeFile, readFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { workbench } from '../core/workbench.mjs';
-import { extensions } from '../engines/kodax/extensions.mjs';
+import {loadEngines} from '../engines/registry.mjs';
+import {createServer} from 'node:http';
+import {once} from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { authStore } from '../core/auth-store.mjs';
 import { openStore } from '../core/store.mjs';
@@ -460,85 +462,37 @@ test('auto 判断不确定时在同一工具入口询问，拒绝不改文件', 
   app.close();
 });
 
-test('同档案组合技能、MCP、文件、命令、记忆与定时，并拦截未获准的 MCP 调用', async () => {
-  const root = await profile(),
-    skill = join(root, 'notes-skill.md'),
-    receipt = join(root, 'mcp-called.txt');
-  await writeFile(skill, '核对发件人的记录');
-  const extras = extensions();
-  const engine = { nativeTools: fixtureTools,
-    listProviders: () => [],
-    async runTurn(t) {
-      assert.ok(!t.tools.some(tool=>tool.name==='read_skill'));
-      const catalog = await tool(t, 'list_mcp_tools', { server: 'alternate' });
-      assert.match(catalog, /lookup_note/);
-      const reply = await tool(t, 'call_mcp', {
-        server: 'alternate',
-        tool: 'lookup_note',
-        args: {},
-      });
-      if (reply.includes('拒绝')) return reply;
-      assert.match(reply, /note-41/);
-      assert.match(reply, /\[已隐藏\]/);
-      assert.doesNotMatch(reply, /fixture-stdio-secret/);
-      await assert.rejects(tool(t,'call_mcp',{server:'alternate',tool:'lookup_note',args:{missing:true}}),
-        {message:'MCP 工具失败：未找到记录 [已隐藏]'});
-      await tool(t, 'memory',{action:'save', topic:'核对',content: '下次核对 note-41' });
-      assert.match(await tool(t, 'memory',{action:'list',}), /note-41/);
-      assert.match(
-        await tool(t, 'run_command', { command: 'echo workbench-ready' }),
-        /workbench-ready/
-      );
-      assert.match(await tool(t, 'read_file', { path: skill }), /发件人/);
-      await tool(t, 'manage_duty',{action:'create', goal: '跟进', kind: 'timer', seconds: 120 });
-      return 'done';
-    },
-  };
-  const app = workbench({ root, engine, extras });
-  try {
-    connect(app, 'combined');
-    app.saveIntegrations({
-      skills: { 核对材料: skill },
-      servers: {
-        alternate: {
-          command: process.execPath,
-          args: [fileURLToPath(new URL('./mcp-fixture.mjs', import.meta.url)), receipt],
-          env: { KBOT_TEST_NOTE_KEY: 'fixture-stdio-secret' },
-          type: 'stdio',
-        },
-      },
-    });
-    const first = app.run({ chat: 'kbot', actor: 'kbot', text: '核对材料' });
-    const pending = await Promise.race([
-      first.then(() => {
-        throw Error('没有请求 MCP 批准');
-      }),
-      new Promise((ok, fail) => {
-        let n = 0;
-        const timer = setInterval(() => {
-          const p = app.snapshot().pending[0];
-          if (p || ++n > 1000) {
-            clearInterval(timer);
-            if (p) ok(p);
-            else fail(Error('等待 MCP 超时'));
-          }
-        }, 10);
-      }),
-    ]);
-    assert.match(pending.label, /alternate.*lookup_note/);
-    app.decide({ id: pending.id, chat: 'kbot', allow: false });
-    await first;
-    await assert.rejects(stat(receipt));
-    app.saveBot({ id: 'kbot', name: 'KBot', role: '助理', mode: 'full-access' });
-    assert.equal(await app.run({ chat: 'kbot', actor: 'kbot', text: '再次核对' }), 'done');
-    const activities=app.snapshot().replyLinks.filter(l=>l.kind==='activity').flatMap(l=>JSON.parse(l.ref));
-    assert.deepEqual(activities.filter(s=>s.tool==='call_mcp').map(s=>s.status),['未获允许','已完成','失败']);
-    assert.equal(await readFile(receipt, 'utf8'), 'once');
-    assert.equal(app.snapshot().duties.length, 1);
-  } finally {
-    await extras.close();
-    app.close();
-  }
+test('原生 MCP 的发现、拒绝、执行与脱敏使用同一档案',async t=>{
+  const root=await profile(),receipt=join(root,'mcp-called.txt'),secret='fixture-stdio-secret';
+  const target='mcp:alternate:tool:lookup_note';
+  const outputs=[];
+  const server=createServer(async(req,res)=>{
+    const chunks=[];for await(const chunk of req)chunks.push(chunk);
+    const last=JSON.parse(Buffer.concat(chunks)).messages.at(-1);
+    let call;
+    if(last.role==='user')call=['mcp_search',{query:'lookup_note'}];
+    else if(last.content.includes('lookup_note') && !last.content.includes('note-41') && outputs.length<5)call=['mcp_call',{id:target,args:{}}];
+    if(last.role==='tool')outputs.push(last.content);
+    const delta=call?{tool_calls:[{index:0,id:'call-'+outputs.length,type:'function',function:{name:call[0],arguments:JSON.stringify(call[1])}}]}:{content:'完成'};
+    const frame=(delta,finish_reason)=>'data: '+JSON.stringify({choices:[{index:0,delta,finish_reason}]})+'\n\n';
+    res.writeHead(200,{'Content-Type':'text/event-stream'}).end(frame(delta,null)+frame({},call?'tool_calls':'stop')+'data: [DONE]\n\n');
+  }).listen(0,'127.0.0.1');await once(server,'listening');
+  const app=workbench({root,engines:await loadEngines(root),emit:e=>{
+    if(e.type==='approval_needed')queueMicrotask(()=>app.decide({id:e.id,chat:'kbot',allow:false}));
+  }});
+  t.after(async()=>{await app.close();server.closeAllConnections();await new Promise(done=>server.close(done));});
+  await app.ready;
+  const connection=await app.saveConnection({name:'local',model:'fixture',protocol:'openai',baseUrl:'http://127.0.0.1:'+server.address().port,apiKey:'fake-key'});
+  await app.changeIntegration({section:'servers',name:'alternate',value:{command:process.execPath,
+    args:[fileURLToPath(new URL('./mcp-fixture.mjs',import.meta.url)),receipt],env:{KBOT_TEST_NOTE_KEY:secret},type:'stdio'}});
+  app.saveBot({id:'kbot',name:'KBot',connection,mode:'ask-on-write'});
+  await app.run({chat:'kbot',text:'查资料'});
+  await assert.rejects(stat(receipt),{code:'ENOENT'});
+  outputs.length=0;app.saveBot({id:'kbot',name:'KBot',connection,mode:'full-access'});
+  await app.run({chat:'kbot',text:'查资料'});
+  assert.equal(await readFile(receipt,'utf8'),'once');
+  assert.ok(outputs.some(v=>v.includes('note-41')));
+  assert.ok(outputs.every(v=>!v.includes(secret)));
 });
 
 test('群按职责选择两位发言人，讨论不执行工具', async () => {

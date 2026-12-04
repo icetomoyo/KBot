@@ -1,3 +1,4 @@
+import {validate} from './validate-integrations.mjs';
 import { randomUUID } from 'node:crypto';
 
 const secretFields = ['headers', 'env'];
@@ -26,7 +27,7 @@ export function integrationSettings(store, auth, extras) {
   const stored = () =>
     JSON.parse(store.one("SELECT v FROM settings WHERE k='integrations'")?.v ?? '{}');
   function save(input) {
-    extras.validate(input);
+    (extras?.validate ?? validate)(input);
     const previous = stored(),
       added = [],
       retired = new Set();

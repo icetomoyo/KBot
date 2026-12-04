@@ -20,7 +20,7 @@ test('引用按当前同事和 MCP 设置解析，文件路径和服务名不参
     assert.deepEqual(input.mentions, ['colleague-id']);
     assert.equal(input.address, ' 核对 ');
     assert.match(input.text, /@资料员/);
-    assert.match(input.text, /list_mcp_tools/);
+    assert.match(input.text, /mcp_search/);
     assert.doesNotMatch(JSON.stringify(input), /旧名|private-header/);
     assert.throws(() => prepare([ref], {}), /同事已不可用/);
     assert.throws(() => prepare([service], {}), /MCP 服务已移除/);

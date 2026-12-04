@@ -14,7 +14,7 @@ import { reportUsage } from './token-usage.mjs';
 const profiles=new Map();
 let transientRoot,transientUsers=0;
 let closing=Promise.resolve();
-async function profile(root) {
+export async function profile(root) {
   if (!profiles.has(root)) {
     const tools=hostTools();
     const opened=closing.then(()=>openWorkbenchHost(root,tools.activate)).then(host=>({...host,...tools}));
@@ -62,7 +62,7 @@ function inputFor(messages,resumed) {
 async function execute(host,turn,instructions) {
   const {bot,connection,entries}=turn;
   const provider=turn.providerName;
-  if (provider!==connection.provider) {
+  if (provider!==connection.hostProvider && provider!==connection.provider) {
     await host.command('provider.custom.upsert',{provider:{
       name:provider,model:connection.model,protocol:connection.protocol,baseUrl:connection.baseUrl,
       apiKeyEnv:'KBOT_'+createHash('sha256').update(provider).digest('hex').toUpperCase(),
@@ -72,7 +72,7 @@ async function execute(host,turn,instructions) {
       ...(connection.reasoningPreset ? {reasoningPreset:connection.reasoningPreset} : {reasoning:connection.reasoning?{efforts:['off','low','medium','high'],default:'medium'}:'none'}),
     }});
   }
-  await host.command('provider.key.set',{provider,key:connection.apiKey});
+  if (provider!==connection.hostProvider && connection.credentialSource!=='env') await host.command('provider.key.set',{provider,key:connection.apiKey});
   const policy={tools:[...entries.keys()],interactions:'wait',prompt:{kodaxGuidance:'omit'},
     agentProfile:{id:bot.id,name:bot.name,surface:'kbot',version:'1',instructions}};
   return host.withTools(turn,()=>host.withSession(turn,policy,async ({client,command,sessionId,resumed})=>{
@@ -163,12 +163,13 @@ export async function runHostTurn(input,providerName,instructions,toolFailure) {
     await mkdir(privateDir,{recursive:true});
     spill=await mkdtemp(join(privateDir,'run-'));
     const tools=(input.tools||[]).map(t=>t.name==='memory'?{...t,name:'bot_memory'}:t);
-    const registry=new RunSkillRegistry(input.skills||[],input.assertPath);
+    const registry=input.connection.hostProvider?null:new RunSkillRegistry(input.skills||[],input.assertPath);
     const turn={...input,workspace:input.workspace || root,tools,entries:new Map(tools.map(t=>[t.name,t])),receipts:new Map(),
       assertHostPath:input.assertHostPath ?? input.assertPath,skillRegistry:registry,
+      readSkill:name=>host.client.call('skill.get',{name,projectRoot:input.workspace || root}),
       providerName,toolFailure,redact:input.redact || (text=>String(text).replaceAll(input.connection.apiKey,'[已隐藏]'))};
     turn.logs=shellOutput(spill,resolveToolOutputDir(),turn.redact,input.redactStream,input.signal);
-    const catalog=tools.some(t=>t.name==='skill')?registry.getSystemPromptSnippet():'';
+    const catalog=registry && tools.some(t=>t.name==='skill')?registry.getSystemPromptSnippet():'';
     const system=[instructions,catalog].filter(Boolean).join('\n\n');
     let result=await execute(host,turn,system);
     if (!containsToolEnvelope(result) && !turn.output.malformed) return result;

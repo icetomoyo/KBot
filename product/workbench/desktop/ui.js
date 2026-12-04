@@ -309,7 +309,7 @@ const editor = composer({
   keepDraft: (id, items) => {
     if (state.chats.some((c) => c.id === id)) drafts.set(id, [...(drafts.get(id) || []), ...items]);
   },
-  skills: () => (state.skills || []).filter(s=>!s.disableModelInvocation),
+  skills: () => (state.skills || []).filter(s=>!s.disabled && !s.disableModelInvocation),
   servers: () => Object.keys(state.integrations.servers || {}),
   colleagues: (q) => findTeam(directoryBots().filter((b) => current()?.kind === 'group' ? current().members.includes(b.id) : b.id !== current()?.members[0]), q, recentChats),
   memberRow: (b) => [botFace(b.id, 29), resultLabel('@' + b.name, b.role)],

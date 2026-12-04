@@ -45,8 +45,9 @@ function fileStream(path, expected, validate) {
   })());
 }
 
-export function backupData(root, guard) {
-  const database = join(root,'workbench.sqlite'), credentials = join(root,'auth.json');
+export function backupData(root, guard, mcpBackup) {
+  const database = join(root,'workbench.sqlite');
+  const credentialFiles=['auth.json','kodax-host/auth.json'];
   function allowed(path) {
     try { return relative(path,guard(path)) === ''; }
     catch (e) {
@@ -69,7 +70,7 @@ export function backupData(root, guard) {
     let workspaceBytes = 0;
     for await (const item of walk(join(await realpath(root),'bots'),'bots')) workspaceBytes += Number(item.info?.size || 0);
     return {root, databaseBytes:Number((await lstat(database)).size), workspaceBytes,
-      hasCredentials: (await optionalStat(credentials))?.isFile() === true};
+      hasCredentials: (await Promise.all(credentialFiles.map(name=>optionalStat(join(root,name))))).some(stat=>stat?.isFile())};
   }
   async function exportBackup({destination,includeCredentials=false}) {
     if (!destination || !isAbsolute(destination) || extname(destination).toLowerCase() !== '.zip')
@@ -95,9 +96,17 @@ export function backupData(root, guard) {
       }
       add('workbench.sqlite',snapshot,await lstat(snapshot,{bigint:true}));
       for await (const item of walk(bots,'bots')) add(item.name,item.path,item.info,allowed);
-      const secret = includeCredentials === true && await optionalStat(credentials);
-      if (secret && !secret.isFile()) throw Error('凭据文件类型异常，未生成备份。');
-      if (secret) add('auth.json',credentials,secret);
+      if(mcpBackup){
+        const settings=mcpBackup(includeCredentials===true);
+        if(Object.keys(settings.servers).length)zip.file('kodax-host/integrations/mcp.json',JSON.stringify(settings));
+      }
+      let secret=false;
+      if(includeCredentials === true)for(const name of credentialFiles){
+        const path=join(root,name), info=await optionalStat(path);
+        if(!info)continue;
+        if(!info.isFile())throw Error('凭据文件类型异常，未生成备份。');
+        add(name,path,info);secret=true;
+      }
       zip.file('manifest.json',JSON.stringify({version:pkg.version,exportedAt:new Date().toISOString(),includeCredentials:Boolean(secret)},null,2));
       let bytes = 0;
       const limit = new Transform({transform(chunk,encoding,done) {

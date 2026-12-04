@@ -58,7 +58,7 @@ export function messageParts(store) {
           : p.kind === 'skill'
             ? '\n/' + p.value + ' '
             : p.kind === 'mcp'
-              ? '\n[引用 MCP 服务 ' + p.value + '，可用 list_mcp_tools 查询工具，按任务需要调用]\n'
+              ? '\n[引用 MCP 服务 ' + p.value + '，可用 mcp_search 查询工具，按任务需要调用]\n'
             : p.kind === 'bot'
               ? '@' + p.label
             : p.kind === 'image'

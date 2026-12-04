@@ -10,7 +10,7 @@ import { getModelCapabilities, isProviderQuotaError, registerModelProvider, runW
 
 // One Host serves one profile. This boot-time setting is shared by that profile's Bots.
 export function initializeHost(root) {
-  setAgentConfigHome(join(root, 'engine-state'));
+  setAgentConfigHome(join(root, 'kodax-host'));
   return [resolveToolOutputDir()];
 }
 

@@ -30,9 +30,12 @@ const packagedExe = process.argv.slice(2).find(a=>!['--handoffs','--debate','--l
 const executable = packagedExe || await sourceRuntime();
 const appArgs = packagedExe ? [] : [fileURLToPath(new URL('..', import.meta.url))];
 const desktopEnv = { ...process.env, KBOT_WORKBENCH_HOME: root };
-const fixtureSkills=!liveTeam && process.env.KBOT_MANAGED_LIVE!=='1' ? await mkdtemp(join(tmpdir(),'kbot-desktop-skills-')) : null;
+const fixtureUser=!liveTeam && process.env.KBOT_MANAGED_LIVE!=='1' ? await mkdtemp(join(tmpdir(),'kbot-desktop-skills-')) : null;
+const fixtureSkills=fixtureUser && join(fixtureUser,'.agents','skills');
 if(fixtureSkills) {
-  desktopEnv.KBOT_SHARED_SKILLS_DIR=fixtureSkills;
+  await mkdir(fixtureSkills,{recursive:true});
+  desktopEnv.USERPROFILE=fixtureUser;
+  desktopEnv.HOME=fixtureUser;
 
 }
 if(liveTeam) {
@@ -100,6 +103,9 @@ const server = createServer(async (req, res) => {
     res.writeHead(query === topics[2] ? 503 : 200, {'content-type':'text/html; charset=utf-8'});
     res.end('<a class="result__a" href="https://example.org/docs">资料说明</a>');
     return;
+  }
+  if(req.method==='GET' && req.url.endsWith('/models')){
+    requests.push('credential-probe');res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({data:[{id:'writer'}]}));return;
   }
   const chunks = [];
   for await (const c of req) chunks.push(c);
@@ -216,10 +222,10 @@ const server = createServer(async (req, res) => {
   }
   else if (history.some((m) => m.role === 'user' && String(m.content).includes('引用验收') && String(m.content).includes('[引用 MCP 服务 资料查询'))) {
     const lastTool = history.at(-2)?.tool_calls?.[0]?.function?.name;
-    if (latest.role !== 'tool') out = tool('list_mcp_tools', { server: '资料查询' });
-    else if (lastTool === 'list_mcp_tools' && latest.content.includes('lookup_note'))
-      out = tool('call_mcp', { server: '资料查询', tool: 'lookup_note', args: {} });
-    else if (lastTool === 'call_mcp' && latest.content.includes('note-41')) {
+    if (latest.role !== 'tool') out = tool('mcp_search', { query:'lookup_note' });
+    else if (lastTool === 'mcp_search' && latest.content.includes('lookup_note'))
+      out = tool('mcp_call', { id:'mcp:资料查询:tool:lookup_note', args: {} });
+    else if (lastTool === 'mcp_call' && latest.content.includes('note-41')) {
       const message = history.find((m) => m.role === 'user' && String(m.content).includes('引用验收'));
       out = tool('read', { path: message.content.split('\n').find((line) => line.endsWith('预算 说明.md')) });
     } else out = { content: lastTool === 'read' && latest.content.includes('本机检索样例')
@@ -577,7 +583,7 @@ async function verifyOffline(ev) {
   const snapshot = () => ev('window.kbot.call("snapshot","kbot")');
   await ev('document.querySelector("#input").focus()');
   await ev.typeText('/');
-  await until(() => ev('!document.querySelector("#attachMenu").hidden && document.querySelector("#attachMenu").innerText.includes("尚未添加")'), '空档案的 / 应提供配置入口');
+  await until(() => ev('!document.querySelector("#attachMenu").hidden && document.querySelector("#attachMenu").innerText.includes("管理技能")'), '空档案的 / 应提供配置入口');
   await ev.escape();
   await ev('document.querySelector("#input").textContent=""');
   await ev('document.querySelector("#input").textContent="尚未发送的委托"');
@@ -1979,5 +1985,5 @@ try {
   await close();
   server.closeAllConnections();
   if (server.listening) server.close();
-  if(fixtureSkills) await rm(fixtureSkills,{recursive:true,force:true});
+  if(fixtureUser) await rm(fixtureUser,{recursive:true,force:true});
 }

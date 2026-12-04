@@ -10,7 +10,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { workbench } from '../core/workbench.mjs';
-import { extensions } from '../engines/kodax/extensions.mjs';
+import {validate} from '../core/validate-integrations.mjs';
+import {loadEngines} from '../engines/registry.mjs';
 import { JSDOM } from 'jsdom';
 import { createRichRenderer } from '../desktop/markdown.mjs';
 import { webLink } from '../desktop/web-link.mjs';
@@ -237,7 +238,7 @@ test('手动试跑暂停的职责只执行一次，沿用原定期，删除后�
 test('MCP 请求头和子进程变量独立存储，更新保留掩码、换址须重填，删除清理凭据', async (t) => {
   let resolved;
   const extras = {
-    validate: extensions().validate,
+    validate,
     tools: async ({ settings }) => {
       resolved = settings;
       return [];
@@ -354,19 +355,14 @@ test('远端 MCP 的已存请求头随 SDK 请求送达，返回内容里的凭�
       .end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }));
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const extras = extensions();
-  t.after(async () => {
-    await extras.close();
-    server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
+  const root=await mkdtemp(join(tmpdir(),'kbot-mcp-header-'));
+  const app=workbench({root,engines:await loadEngines(root)});
+  t.after(async()=>{
+    await app.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));
+    await rm(root,{recursive:true,force:true,maxRetries:5});
   });
-  const { app, connect } = await fixture(
-    t,
-    (turn) => turn.tools.find((x) => x.name === 'list_mcp_tools').execute({ server: 'remote' }),
-    { extras }
-  );
-  connect('service');
-  app.changeIntegration({
+  await app.ready;
+  await app.changeIntegration({
     section: 'servers',
     name: 'remote',
     value: {
@@ -375,7 +371,7 @@ test('远端 MCP 的已存请求头随 SDK 请求送达，返回内容里的凭�
       headers: { Authorization: 'Bearer ' + secret },
     },
   });
-  const response = await app.run({ chat: 'kbot', text: '列出工具' });
+  const response=JSON.stringify(await app.mcpTools({server:'remote',refresh:true}));
   assert.match(response, /lookup/);
   assert.ok(!response.includes(secret));
   assert.ok(headers.length >= 2);
@@ -387,7 +383,7 @@ test('技能文件夹与套一层目录的 ZIP 安装完整资源，重名与无
     const folder=turn.skills.find(s=>s.name==='review').path;
     const doc=await turn.tools.find(t=>t.name==='read_file').execute({path:join(folder,'references','guide.md')});
     return JSON.parse(doc).text;
-  },{extras:extensions(),skillAdapter:{discoverSkillCatalog,prepareSkillManifest}});
+  },{skillAdapter:{discoverSkillCatalog,prepareSkillManifest}});
   connect('local');
   const dir=join(root,'review');
   await mkdir(dir);
@@ -418,7 +414,7 @@ test('技能文件夹与套一层目录的 ZIP 安装完整资源，重名与无
 });
 
 test('MCP 标准 JSON 批量添加，重名时整批回滚，凭据只在 Host 解析',async t=>{
-  const {app}=await fixture(t,async()=>'ok',{extras:extensions()});
+  const {app}=await fixture(t,async()=>'ok',{});
   const remote={url:'https://example.org/mcp',headers:{Authorization:'Bearer local-demo-key'}};
   app.importMcp({mcpServers:{docs:remote,local:{command:'node',args:['server.js']}}});
   const visible=app.snapshot().integrations.servers;

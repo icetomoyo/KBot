@@ -6,8 +6,15 @@ export function modelConnections({ s, auth, engines, root, changed, usageEvents 
   const judge = () => s.one("SELECT v FROM settings WHERE k='judge'")?.v || null;
   const defaultOrder =
     "ORDER BY (id=COALESCE((SELECT v FROM settings WHERE k=CASE WHEN connections.engine='kodax' THEN 'defaultConnection' ELSE 'defaultConnection:'||connections.engine END),'')) DESC, rowid";
+  const row=id=>s.one('SELECT * FROM connections WHERE id=?',id);
+  function stored(c){
+    if(!c)return '';
+    const key=engineFor(c).hostSettings?.savedKey(c) || auth.get(c.id);
+    auth.protect(key);
+    return key;
+  }
   function credentialSource(id) {
-    if (auth.get(id)) return 'file';
+    if (stored(row(id))) return 'file';
     return s.one('SELECT v FROM settings WHERE k=?', 'credential:' + id)?.v || 'none';
   }
   const engineFor = c => engines.get(c.engine || 'kodax');
@@ -21,6 +28,7 @@ export function modelConnections({ s, auth, engines, root, changed, usageEvents 
       ...c,
       builtin: preset?.id || null,
       reasoning: !preset && s.one('SELECT v FROM settings WHERE k=?', 'reasoning:' + c.id)?.v === c.model,
+      efforts: engineFor(c).hostSettings?.efforts(c.id),
       models: [...new Set([c.model, ...(preset?.models || [])])],
       imageInput:
         !preset && s.one('SELECT v FROM settings WHERE k=?', 'vision:' + c.id)?.v === c.model,
@@ -40,15 +48,16 @@ export function modelConnections({ s, auth, engines, root, changed, usageEvents 
       : s.one('SELECT * FROM connections WHERE engine=? ' + defaultOrder + ' LIMIT 1', adapter.id);
     if (!c && optional) return null;
     if (!c) throw Error('请先在「软件设置 → 模型连接」中添加连接，再在 Bot 资料中选择模型');
+    const source=credentialSource(c.id);
     return withCredential({
-      ...c,
+      ...c,hostProvider:adapter.hostSettings?.route({...c,credentialSource:source}),
       model: (b.connection && b.model) || c.model,
       reasoning: s.one('SELECT v FROM settings WHERE k=?', 'reasoning:' + c.id)?.v === ((b.connection && b.model) || c.model),
       imageInput:
         s.one('SELECT v FROM settings WHERE k=?', 'vision:' + c.id)?.v ===
         ((b.connection && b.model) || c.model),
-      apiKey: auth.get(c.id),
-      credentialSource: credentialSource(c.id),
+      apiKey: stored(c),
+      credentialSource: source,
     });
   }
   function publicBot(b) {
@@ -121,7 +130,7 @@ export function modelConnections({ s, auth, engines, root, changed, usageEvents 
     const old = s.one('SELECT * FROM connections WHERE id=?', id);
     if (v.id && !old) throw Error('找不到模型连接');
     if (old && old.engine !== engine.id) throw Error('已有连接不能更换引擎');
-    if (old && old.baseUrl !== url.href && !clean(v.apiKey) && auth.get(id))
+    if (old && (old.baseUrl !== url.href || old.protocol!==v.protocol) && !clean(v.apiKey) && stored(old))
       throw Error('修改服务地址时请重新输入此地址的 Key');
     return {
       id,
@@ -132,12 +141,29 @@ export function modelConnections({ s, auth, engines, root, changed, usageEvents 
       protocol: v.protocol,
       baseUrl: url.href,
       model: v.model.trim(),
-      apiKey: useEnvironment ? '' : clean(v.apiKey) ? v.apiKey.trim() : auth.get(id),
+      apiKey: useEnvironment ? '' : clean(v.apiKey) ? v.apiKey.trim() : stored(old),
       credentialSource: useEnvironment ? 'env' : clean(v.apiKey) ? 'file' : credentialSource(id),
     };
   }
   function saveConnection(v) {
+    const adapter=engines.get(v.engine || (v.id && row(v.id)?.engine) || 'kodax');
+    return adapter.hostSettings?serialize(()=>saveDraft(v)):saveDraft(v);
+  }
+  function saveDraft(v) {
     const c = connectionDraft(v);
+    const host=engineFor(c).hostSettings;
+    if(!host)return persistConnection(c,v);
+    const old=row(c.id);
+    return host.syncConnection(c).catch(async error=>{
+      if(!old || host.route(old)!==host.route(c))await host.forget(c,true);
+      throw error;
+    }).then(async()=>{
+      const id=persistConnection(c,v,host);
+      if(old && host.route(old)!==host.route(c))await host.forget(old,true);
+      return id;
+    });
+  }
+  function persistConnection(c,v,host) {
     s.run('INSERT OR REPLACE INTO settings VALUES(?,?)', 'reasoning:' + c.id, c.reasoning ? c.model : '');
     s.run(
       'INSERT OR REPLACE INTO settings VALUES(?,?)',
@@ -148,7 +174,8 @@ export function modelConnections({ s, auth, engines, root, changed, usageEvents 
       auth.set(c.id, '');
       s.run('INSERT OR REPLACE INTO settings VALUES(?,?)', 'credential:' + c.id, 'env');
     } else if (clean(v.apiKey)) {
-      auth.set(c.id, c.apiKey);
+      if(host)auth.protect(c.apiKey);
+      else auth.set(c.id, c.apiKey);
       s.run('DELETE FROM settings WHERE k=?', 'credential:' + c.id);
     }
     s.run(
@@ -177,21 +204,19 @@ export function modelConnections({ s, auth, engines, root, changed, usageEvents 
       connections: s.all('SELECT * FROM connections ' + defaultOrder).map((c) => ({
         ...choices(c),
         credentialSource: credentialSource(c.id),
-        maskedKey: auth.get(c.id) ? '••••••••' : '',
+        maskedKey: stored(c) ? '••••••••' : '',
       })),
       providers: engines.list().flatMap(e => (e.listProviders?.() || []).map(p => ({ ...p, engine: e.id }))),
       engines: engines.list().map(({ id, name, capabilities }) => ({ id, name, capabilities, status: engines.status(id) })),
     };
   }
-  const api = {
-    saveConnection,
-    removeKey(id) {
+  function clearKey(id) {
       if (!s.one('SELECT id FROM connections WHERE id=?', id)) throw Error('找不到供应商连接');
       auth.set(id, '');
       s.run('DELETE FROM settings WHERE k=?', 'credential:' + id);
       changed();
-    },
-    removeConnection(id) {
+    }
+  function clearConnection(id) {
       if (!s.one('SELECT id FROM connections WHERE id=?', id)) throw Error('找不到连接');
       if (judge() === id) s.run("DELETE FROM settings WHERE k='judge'");
       s.run("DELETE FROM settings WHERE (k='defaultConnection' OR k LIKE 'defaultConnection:%') AND v=?", id);
@@ -201,6 +226,22 @@ export function modelConnections({ s, auth, engines, root, changed, usageEvents 
       auth.set(id, '');
       s.run('DELETE FROM settings WHERE k=?', 'credential:' + id);
       changed();
+    }
+  let pending=Promise.resolve();
+  function serialize(operation){
+    const next=pending.then(operation);
+    pending=next.catch(()=>{});
+    return next;
+  }
+  const api = {
+    saveConnection,
+    removeKey(id) {
+      const c=row(id);
+      return c && engineFor(c).hostSettings?serialize(async()=>{await engineFor(c).hostSettings.forget(row(id),false);clearKey(id);}):clearKey(id);
+    },
+    removeConnection(id) {
+      const c=row(id);
+      return c && engineFor(c).hostSettings?serialize(async()=>{await engineFor(c).hostSettings.forget(row(id),true);clearConnection(id);}):clearConnection(id);
     },
     setDefaultConnection(id) {
       const c = s.one('SELECT engine FROM connections WHERE id=?', id);
@@ -220,7 +261,8 @@ export function modelConnections({ s, auth, engines, root, changed, usageEvents 
       const c = draft ? withCredential(connectionDraft(id)) : connection({ connection: id, engine: s.one('SELECT engine FROM connections WHERE id=?', id).engine });
       const out = auth.scope(c.apiKey ? [c.apiKey] : []);
       try {
-        await engineFor(c).runTurn({
+        if(engineFor(c).hostSettings)await engineFor(c).hostSettings.verifyConnection(c);
+        else await engineFor(c).runTurn({
           singleRequest: true,
           bot: { id: 'probe', name: '连接检查', role: '仅回复 OK' },
           connection: c,
@@ -239,5 +281,18 @@ export function modelConnections({ s, auth, engines, root, changed, usageEvents 
       return out.redact('已连接 · ' + c.name + ' / ' + c.model);
     },
   };
-  return { judge, choices, connection, publicBot, availableModels, snapshot, api };
+  async function migrate(){
+    for(const c of s.all('SELECT * FROM connections')){
+      const host=engineFor(c).hostSettings;
+      if(!host)continue;
+      const legacy=auth.get(c.id);
+      await host.syncConnection({...choices(c),credentialSource:credentialSource(c.id),apiKey:legacy});
+      if(legacy){
+        if(host.savedKey(c)!==legacy)throw Error('迁移后的凭据未通过校验');
+        auth.set(c.id,'');
+      }
+    }
+    for(const engine of engines.list())await engine.hostSettings?.retireRunProviders();
+  }
+  return { judge, choices, connection, publicBot, availableModels, snapshot, api, ready:engines.list().some(e=>e.hostSettings)?serialize(migrate):Promise.resolve() };
 }

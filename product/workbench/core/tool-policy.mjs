@@ -136,6 +136,7 @@ export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, p
     const {request} = interaction;
     const grants = (request.grantSuggestions ?? []).map(({id,kind,label})=>({id,kind,label:auth.redact(label)}));
     const result = await approve(ctx,b,ask?.label ?? auth.redact(request.toolName),ask?.detail ?? {
+      action:request.toolName==='mcp_call'?'调用 MCP':auth.redact(request.toolName),
       target:auth.redact(request.inputPreview ?? ''),policyReason:auth.redact(request.reason ?? ''),
     },grants);
     if (typeof result === 'object') return result;
