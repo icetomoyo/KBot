@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -53,6 +54,7 @@ test('团队总控按原会话处理并发审批、排队、待补件与职责',
   const view = overview();
   assert.deepEqual(app.snapshot().overviewBadge,{pendingCount:2,runningCount:2,suggestionCount:1});
   assert.deepEqual(view.running.map(r=>r.chat).sort(),[writer,checker].sort());
+  assert.ok(view.running.every(r=>r.goal==='记入项目编号'));
   assert.ok(view.running.every(r=>r.turnId && r.participants.includes(r.bot) && r.started && r.chatTitle && r.label));
   assert.ok(view.pending.every(r=>r.createdAt && r.chat===r.bot && r.chatTitle===r.botName && r.label));
   const pendingFor = id => view.pending.find(p=>p.chat===id);
@@ -90,4 +92,31 @@ test('团队总控按原会话处理并发审批、排队、待补件与职责',
   assert.equal(app.stop({chat:writer,turnId:current.turnId}),true);
   await until(() => !overview().running.some(row=>row.chat===writer));
   assert.equal(app.snapshot(writer).messages.at(-1).body,'已取消');
+});
+
+
+test('今日完成按本地日界统计成功记录，不受近期列表上限影响', async t => {
+  const root=await mkdtemp(join(tmpdir(),'kbot-overview-day-'));
+  const start=new Date(2026,11,4).getTime(), next=new Date(2026,11,5).getTime();
+  let now=start+3000;
+  const app=workbench({root,engine:{async runTurn(){return "完成";}},clock:()=>now});
+  t.after(async()=>{await app.close();await rm(root,{recursive:true,force:true});});
+  const db=new DatabaseSync(join(root,'workbench.sqlite'));
+  try {
+    const add=db.prepare(`INSERT INTO bot_work(id,chat,bot,origin,state,started,ended)
+      VALUES(?,'kbot','kbot',?,?,?,?)`);
+    for(let n=0;n<24;n++) add.run('done-'+n,'duty','已回复',start-1,start+n);
+    for(const [id,origin,state,ended] of [
+      ['quiet','duty','静默结束',start],['past','direct','已回复',start-1],
+      ['next','assignment','已回复',next],['failure','assignment','未完成',start],
+      ['cancel','group','已取消',start],['nested','delegation','已回复',start]
+    ]) add.run(id,origin,state,start-10,ended);
+  } finally {db.close();}
+  const overview=app.teamOverview({includeCompleted:true});
+  assert.equal(overview.completedCount,25);
+  assert.equal(overview.completed.length,25);
+  assert.equal(overview.recentWork.length,20);
+  assert.equal(app.teamOverview().completed,undefined);
+  now=next;
+  assert.deepEqual(app.teamOverview({includeCompleted:true}).completed.map(row=>row.id),['next']);
 });

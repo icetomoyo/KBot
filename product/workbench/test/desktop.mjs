@@ -560,7 +560,7 @@ async function verifyOffline(ev) {
   };
   const centerAction = async (kind, action) => {
     const selector = '#teamCenter [data-kind="'+kind+'"] [data-action="'+action+'"]';
-    await until(()=>ev('(() => {const b=document.querySelector('+JSON.stringify(selector)+');if(!b || b.disabled || !b.getClientRects().length)return false;b.click();return true;})()'),
+    await until(()=>ev('(() => {const b=document.querySelector('+JSON.stringify(selector)+');if(!b || b.disabled)return false;const details=b.closest("details");if(details && !details.open)details.querySelector("summary").click();if(!b.getClientRects().length)return false;b.click();return true;})()'),
       '总控缺少可用操作 '+kind+'/'+action);
   };
   const save = async (values) => {
@@ -868,6 +868,10 @@ async function verifyOffline(ev) {
   await ev.typeText('总控查看期间保留的草稿');
   await click('openTeamCenter');
   await until(()=>ev('document.querySelector("#teamCenter [data-kind=pending]")?.innerText.includes("图文专员")'), '总控未显示其他会话的后台审批');
+  await ev.capture('team-overview');
+  assert.equal(await ev('document.querySelector("#teamCenter [data-metric=pending] strong").textContent'), '1');
+  await ev('document.querySelector("#teamCenter [data-metric=completed]").click()');
+  await until(()=>ev('!document.querySelector("#team-section-completed").hidden && document.querySelectorAll("#team-section-completed article").length===Number(document.querySelector("#teamCenter [data-metric=completed] strong").textContent)'), '今日完成统计和明细不一致');
   for (const theme of ['paper','obsidian','porcelain']) {
     const readable = await ev(`(() => {
       const select = document.querySelector('#themeSelect');
@@ -1333,6 +1337,7 @@ async function verifyOffline(ev) {
   try {
     await until(()=>ev('document.querySelector("#teamCenter [data-kind=running] .work-plan")?.textContent.includes("核对职责试跑结果")'),'总控未显示职责的实时计划');
     assert.match(await ev('document.querySelector("#teamCenter [data-kind=running]").textContent'),/工具步骤/);
+    await ev.capture('team-work-plan');
   } finally {finishDutyReport.resolve();}
   await until(()=>ev('window.kbot.call("teamOverview").then(x=>!x.running.length)'), '试跑仍在执行');
   await centerAction('duty','open');
@@ -1752,6 +1757,12 @@ async function verifyOffline(ev) {
   await ev.press('Enter');
   await until(()=>ev('document.querySelector('+JSON.stringify('#thread .search-target[data-note-seq="'+noteId+'"]')+')?.closest("details")?.open'),
     '定位没有展开历史折叠的目标说明');
+  await click('openTeamCenter');
+  await until(()=>ev('Array.from(document.querySelectorAll(".team-file")).some(file=>file.dataset.path==='+JSON.stringify(docPath)+')'),'最近交付中缺少验收报告');
+  await ev('Array.from(document.querySelectorAll(".team-file")).find(file=>file.dataset.path==='+JSON.stringify(docPath)+').click()');
+  await until(()=>ev('document.querySelector("#delivery").open && document.querySelector("#deliveryBody").textContent.includes("已核实 23")'),'总控页未预览交付文件');
+  await click('closeDelivery');
+  await click('returnFromTeam');
   const openAssets=async()=>{
     if(!await ev('document.querySelector("#directory").open')) {
       await click('openTeamCenter');

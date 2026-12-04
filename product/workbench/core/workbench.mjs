@@ -328,7 +328,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       helper, helperPhase: entry.helperPhase, helperLabel: entry.helperLabel, started: entry.started, steps: entry.steps.slice(),
       turnId:entry.turnId, progress:entry.progress });
   }
-  const overview=teamOverview({s,pending,active,live,redact:auth.redact});
+  const overview=teamOverview({s,pending,active,live,clock,redact:auth.redact});
   const permit = toolPolicy({bot,chat,engineFor,auth,pending,event,changed,activity,clock});
   const botAdmin = botAdministration({s,bot,work,modelSettings,pending,management,defaultNewBotMode,setDefaultNewBotMode,
     botCreation,prepareProfile,writeProfiles,saveBot});
@@ -369,7 +369,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     connection(b);
     const controller = new AbortController();
     const turnId = randomUUID();
-    active.set(id, { controller, turnId, duty: scheduled?.id, assignment:assignment?.id, participants: new Set([actor]) });
+    const goal = auth.redact(scheduled?.goal || assignment?.goal || address || '').trim().split(/\r?\n/,1)[0].slice(0,200);
+    active.set(id, { controller, turnId, goal, duty: scheduled?.id, assignment:assignment?.id, participants: new Set([actor]) });
     const routing = route && !prepared?.mentions.length && !mentionedMembers(address, members.map(bot)).length;
     live.set(id, { chat: id, turnId, bot: routing ? null : actor, label: scheduled ? '正在启动长期职责' : routing ? '正在选择接单同事' : '正在等待模型响应',
       phase: 'connecting', started: clock(), steps: [], text: '', progress:{notes:[],thinking:false} });

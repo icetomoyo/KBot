@@ -1,10 +1,10 @@
 // Desktop-only: this directory spans private conversations and is never a model tool.
-export function teamOverview({s,pending,active,live,redact}) {
+export function teamOverview({s,pending,active,live,clock,redact}) {
   function badge() {
     const {suggestionCount}=s.one("SELECT COUNT(*) AS suggestionCount FROM suggestions WHERE state='待决定'");
     return {pendingCount:pending.size,runningCount:active.size,suggestionCount};
   }
-  function read() {
+  function read({includeCompleted=false}={}) {
     const bots=new Map(s.all('SELECT id,name FROM bots').map(b=>[b.id,redact(b.name)]));
     const chats=new Map(s.all('SELECT id,title FROM chats').map(c=>[c.id,redact(c.title)]));
     const names=({chat,bot})=>({chatTitle:chats.get(chat) ?? '',botName:bots.get(bot) ?? ''});
@@ -20,8 +20,8 @@ export function teamOverview({s,pending,active,live,redact}) {
       const phase=task.controller.signal.aborted ? 'stopping' : waiting.has(chat) ? 'waiting' : current?.phase || task.kind;
       const label=phase==='stopping' ? '正在停止' : phase==='waiting' ? '等你确认' :
         current?.label || (task.kind==='compact' ? '正在压缩历史' : '正在开启新话题');
-      return present({chat,turnId:task.turnId,bot:current ? current.bot : null,phase,label,
-        started:current?.started ?? task.started,participants,...(task.duty && current && {
+      return present({chat,turnId:task.turnId,bot:current ? current.bot : null,phase,label,goal:task.goal,
+        started:current?.started ?? task.started,participants,...(current && {
           steps:current.steps, plan:current.progress?.plan
         })},['label']);
     });
@@ -34,7 +34,16 @@ export function teamOverview({s,pending,active,live,redact}) {
     queued.push(...s.all(`SELECT w.id,NULL AS queueId,w.chat,w.bot,w.id AS taskId,a.origin AS originChat,
       w.state,json_extract(a.waiting,'$.question') AS preview,'' AS paused FROM work_assignments a
       JOIN bot_work w ON w.id=a.id WHERE w.state='待补件' AND a.waiting IS NOT NULL ORDER BY w.started`));
+    const midnight=new Date(clock());
+    midnight.setHours(0,0,0,0);
+    const tomorrow=new Date(midnight);
+    tomorrow.setDate(tomorrow.getDate()+1);
+    const bounds=[midnight.getTime(),tomorrow.getTime()];
+    const completedWhere="origin<>'delegation' AND state IN ('已回复','静默结束') AND ended>=? AND ended<?";
+    const completedCount=s.one('SELECT COUNT(*) AS n FROM bot_work WHERE '+completedWhere,...bounds).n;
     return {
+      completedCount, ...(includeCompleted && {completed:s.all(`SELECT id,chat,bot,state,topic,ended
+        FROM bot_work WHERE ${completedWhere} ORDER BY ended DESC,rowid DESC`,...bounds).map(row=>present(row,['topic']))}),
       pending:[...pending.values()].map(({id,chat,bot,label,detail,grantSuggestions,createdAt})=>present({id,chat,bot,label,detail,grantSuggestions,createdAt},['label'])),
       suggestions:s.all(`SELECT a.duty,a.topic,a.chat,a.bot,a.body,d.goal AS dutyGoal FROM suggestions a
         JOIN duties d ON d.id=a.duty WHERE a.state='待决定' ORDER BY a.rowid`).map(row=>present(row,['body','dutyGoal'])),

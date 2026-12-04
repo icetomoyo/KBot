@@ -15,12 +15,13 @@ const sending = new Set();
 let locate;
 const forms=teamForms({refresh,switchChat,hideComposer:()=>editor.hide(),
   openMessage:(chat,seq)=>{locate=seq?{chat,seq,until:0}:null;switchChat(chat);},
-  previewFile:(chat,path)=>showDelivery(chat,path,true)});
+  previewFile:(chat,path)=>showDelivery(chat,path,()=>$('directory').open)});
 const {botEditor,groupEditor,directoryBots,providerOptions,bindBotModelFields,openDirectory,confirmAction,drawIntegrations}=forms;
 let currentFiles=[];
 const drawer=profilePanel({forms,refresh,listFiles:()=>currentFiles,previewFile:(chat,path)=>showDelivery(chat,path),clearComposer:()=>editor.set(),openSettings:()=>settings.open()});
 const {panel,drawPanel,drawerFocus}=drawer;
-const center=teamCenter({switchChat,hideInspector:()=>panel(''),refresh});
+const center=teamCenter({switchChat,hideInspector:()=>panel(''),refresh,
+  previewFile:(chat,path)=>showDelivery(chat,path,()=>center.visible())});
 async function refresh() {
   const token = ++serial;
   const v = await call('snapshot', {chat:selected,actor:$('speaker').dataset.chat===selected ? $('speaker').value : undefined});
@@ -111,7 +112,7 @@ function render() {
   $('recentHeading').hidden = $('pinnedSection').hidden || !$('recentList').childElementCount;
   if (sidebarFocus) $(sidebarFocus)?.focus({preventScroll:true});
   center.badges(state.overviewBadge);
-  if (center.visible()) { center.schedule(); return; }
+  if (center.visible()) { center.schedule({files:true}); return; }
   $('head').append(chart(c, 42));
   const heading = document.createElement('div');
   heading.innerHTML =

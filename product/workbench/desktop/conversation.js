@@ -427,9 +427,9 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     layout.forEach((p, i) => { if (typeof p !== 'string' && !resolved.has(i)) fragment.append(chip(p, i)); });
     return fragment;
   }
-  async function showDelivery(chat,path,fromDirectory=false) {
+  async function showDelivery(chat,path,isCurrent=()=>selected===chat) {
     const request=++previewRevision, kind=previewKind(path), format=officeType(path);
-    const stillHere=()=>request===previewRevision && (fromDirectory ? $('directory').open : selected===chat);
+    const stillHere=()=>request===previewRevision && isCurrent();
     if(kind==='image') {
       const {source}=await call('previewDelivery',{chat,path});
       if(stillHere()) openImage(path.split(/[\\/]/).pop(),source);

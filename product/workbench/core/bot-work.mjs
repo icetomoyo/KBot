@@ -56,6 +56,8 @@ export function botWork(store, clock, redact, guard) {
     started INTEGER NOT NULL, ended INTEGER, replySeq INTEGER REFERENCES messages(seq) ON DELETE SET NULL,
     topic TEXT NOT NULL DEFAULT '',summary TEXT NOT NULL DEFAULT '',outputs TEXT NOT NULL DEFAULT '[]');
     CREATE INDEX IF NOT EXISTS bot_work_actor ON bot_work(bot,started);
+    CREATE INDEX IF NOT EXISTS bot_work_completed_day ON bot_work(ended)
+      WHERE origin<>'delegation' AND state IN ('已回复','静默结束');
     CREATE INDEX IF NOT EXISTS bot_work_duty_outputs ON bot_work(duty,ended DESC)
       WHERE outputs<>'[]' AND duty IS NOT NULL;
     CREATE INDEX IF NOT EXISTS bot_work_reply ON bot_work(replySeq) WHERE replySeq IS NOT NULL;
