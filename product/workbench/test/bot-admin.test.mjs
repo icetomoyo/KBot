@@ -5,6 +5,26 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { workbench } from '../core/workbench.mjs';
 import { isDirectUserTurn } from '../core/tool-policy.mjs';
+import {DatabaseSync} from 'node:sqlite';
+import {identityFrom} from '../desktop/bot-avatar/botui/themes/solids/index.js';
+
+test('旧团队升级保留按 ID 生成的形象，包括已归档的成员', async t => {
+  const root=await mkdtemp(join(tmpdir(),'kbot-legacy-portraits-'));
+  const options={root,engine:{runTurn(){}}};
+  let app=workbench(options);
+  const id=app.saveBot({name:'原有同事'});
+  await app.archiveBot(id);
+  app.close();
+  const legacy=new DatabaseSync(join(root,'workbench.sqlite'));
+  legacy.exec('ALTER TABLE bots DROP COLUMN avatarShape; ALTER TABLE bots DROP COLUMN avatarColor');
+  legacy.close();
+  app=workbench(options);
+  t.after(async()=>{app.close();await rm(root,{recursive:true,force:true,maxRetries:4});});
+  const {bots,archived}=app.snapshot();
+  const {shape,color}=identityFrom(id);
+  assert.deepEqual([bots[0].avatarShape,bots[0].avatarColor],['cube','sky']);
+  assert.deepEqual([archived[0].avatarShape,archived[0].avatarColor],[shape,color]);
+});
 
 test('直接私聊管理团队：同级批量授权、默认偏好跨重开、无效批次回滚和低权限提权确认',async t=>{
   const root=await mkdtemp(join(tmpdir(),'kbot-bot-admin-'));
@@ -42,8 +62,12 @@ test('直接私聊管理团队：同级批量授权、默认偏好跨重开、�
     const batch=JSON.parse(await admin('batch_update',{items:ids.map(botId=>({botId,mode:'full-access'}))}));
     assert.deepEqual(batch.items.map(x=>x.before.mode),Array(3).fill('ask-on-write'));
     assert.deepEqual(batch.items.map(x=>x.after.mode),Array(3).fill('full-access'));
-    created=await admin('create',{name:'新同事',role:'接单'});
-    await admin('update',{botId:created,role:'审阅文件',model:'local'});
+    created=await admin('create',{name:'新同事',role:'接单',avatarShape:'star',avatarColor:'violet'});
+    assert.equal(app.snapshot().bots.find(b=>b.id===created).avatarColor,'violet');
+    await admin('update',{botId:created,role:'审阅文件',model:'local',avatarShape:'gear'});
+    const portrait=JSON.parse(await roster({})).bots.find(b=>b.id===created);
+    assert.deepEqual([portrait.avatarShape,portrait.avatarColor],['gear','violet']);
+    await assert.rejects(()=>admin('update',{botId:created,avatarColor:'invalid'}),/头像颜色/);
     await assert.rejects(()=>admin('batch_update',{items:[
       {botId:ids[0],role:'不可部分生效'},{botId:ids[1],connection:model,model:'不存在的模型'}]}),/模型/);
     await admin('archive',{botId:created});
@@ -56,6 +80,10 @@ test('直接私聊管理团队：同级批量授权、默认偏好跨重开、�
   assert.deepEqual(app.snapshot().bots.filter(b=>ids.includes(b.id)).map(b=>b.role),Array(3).fill('初始'));
   assert.equal(app.snapshot().bots.find(b=>b.id===created).role,'审阅文件');
   app.close();app=workbench(opts);
+  assert.equal(app.snapshot().bots.find(b=>b.id===created).avatarShape,'gear');
+  const originalTeam=app.snapshot().bots.filter(b=>ids.includes(b.id) || b.id==='kbot');
+  assert.equal(new Set(originalTeam.map(b=>b.avatarShape)).size,originalTeam.length);
+  assert.equal(new Set(originalTeam.map(b=>b.avatarColor)).size,originalTeam.length);
   assert.equal(app.snapshot().settings.defaultNewBotMode,'full-access');
   const manual=app.saveBot({name:'从表单新建',role:'',connection:model});
   assert.equal(app.snapshot().bots.find(b=>b.id===manual).mode,'full-access');

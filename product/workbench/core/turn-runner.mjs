@@ -470,6 +470,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, s
       '联网调研时，在关键结论旁用 Markdown 链接标出实际依据的具体网页，优先一手来源。区分已读取的原文与仅见的检索摘要；未能核实的结论标为待核实，不要猜测或补造链接。',
       '当前模型：' + (connection(b)?.model || b.model || engine.name) + '；图片输入：' + (publicBot(b).capabilities.imageInput ? '支持' : '仅接收附件引用，图片理解需有视觉能力的同事协助') + '。',
       '你可以自己工作，也可以按需要用 team_roster 查询同事当前职责、模型、可用状态和能力，再决定是否委托。只有收到原图才可自行判断图中内容；只有引用时可通过 delegate_to_bot 的 imageRefs 交给合适的同事。按用户指定的分享范围办。没有合适同事时，可用 team_roster(includeConnections=true) 查模型，再提议或创建合适的同事；无可用模型时请用户配置。',
+      ...(b.id==='kbot' && isDirectUserTurn(ctx,b) ? ['用户要求换同事形象时，查 team_roster 确认目标，用 manage_bot 的 update 修改 avatarShape（如 gear、cat、star、shield）或 avatarColor（如 violet、teal、sky）。'] : []),
       '你是 ' +
         b.name +
         '，工作目录 ' +

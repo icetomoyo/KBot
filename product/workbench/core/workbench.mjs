@@ -1,4 +1,5 @@
 import {redactDiagnostics} from './diagnostics.mjs';
+import {validateAppearance} from '../desktop/bot-avatar/appearance.js';
 import { dutyPrompt } from './duty-turn.mjs';
 import {numberedStatement} from './close-debate.mjs';
 import { groupPlan } from './group-plan.mjs';
@@ -224,14 +225,14 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     changed();
     return mode;
   }
-  function botCreation({ name, role, connection: selected, model, mode, effort }) {
+  function botCreation({ name, role, connection: selected, model, mode, effort, avatarShape, avatarColor }) {
     const selectedEngine = selected && s.one('SELECT engine FROM connections WHERE id=?', selected)?.engine;
     const c = connection({ engine: selectedEngine, connection: selected }, true);
     if ((selected || model) && (!c?.apiKey?.trim() || (model && !choices(c).models.includes(model))))
       throw Object.assign(Error('连接或模型不可用'), { code: 'E_BOT_CONNECTION' });
     const profile = prepareProfile({
       name: clean(name), role: role || '', mode: mode ?? defaultNewBotMode(), effort, engine: selectedEngine || 'kodax',
-      connection: selected || (model ? c.id : null), model: model || null,
+      connection: selected || (model ? c.id : null), model: model || null, avatarShape, avatarColor,
     });
     return {
       profile, providerName: c?.name, effectiveModel: model || c?.model,
@@ -264,14 +265,16 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       const efforts=selected && adapter.hostSettings?.efforts(selected.id)?.[selected.model];
       if(!(efforts ?? adapter.capabilities.reasoningEfforts)?.includes(effort))throw Object.assign(Error('当前模型不支持所选思考强度'),{code:'E_BOT_ACTION'});
     }
-    return {id:v.id,name:v.name.trim(),role:v.role ?? '',mode,engine:adapter.id,effort,model:model || null,connection:v.connection || null};
+    const avatarShape = v.avatarShape ?? previous?.avatarShape, avatarColor = v.avatarColor ?? previous?.avatarColor;
+    validateAppearance({avatarShape,avatarColor});
+    return {id:v.id,name:v.name.trim(),role:v.role ?? '',mode,engine:adapter.id,effort,model:model || null,connection:v.connection || null,avatarShape,avatarColor};
   }
   function writeProfiles(profiles) {
     const changedModes = new Set(profiles.filter(p => bot(p.id)?.mode !== p.mode).map(p => p.id));
     s.atomic(() => {
       for (const p of profiles) {
-        s.run('UPDATE bots SET name=?,role=?,connection=?,model=?,mode=?,engine=?,effort=? WHERE id=?',
-          p.name,p.role,p.connection,p.model,p.mode,p.engine,p.effort,p.id);
+        s.run('UPDATE bots SET name=?,role=?,connection=?,model=?,mode=?,engine=?,effort=?,avatarShape=?,avatarColor=? WHERE id=?',
+          p.name,p.role,p.connection,p.model,p.mode,p.engine,p.effort,p.avatarShape,p.avatarColor,p.id);
         s.run('UPDATE chats SET title=? WHERE id=?', p.name, p.id);
       }
     });
@@ -638,9 +641,9 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       checkpoints:checkpoints.list(id), contextUsage:contextUsage.get(id) ?? null,
       overviewBadge:overview.badge(),
       bots: work.roster(s.all(
-        'SELECT id,name,role,connection,model,mode,engine,effort FROM bots WHERE id NOT IN (SELECT id FROM archived_bots)'
+        'SELECT id,name,role,connection,model,mode,engine,effort,avatarShape,avatarColor FROM bots WHERE id NOT IN (SELECT id FROM archived_bots)'
       ),pending,false),
-      archived: s.all('SELECT id,name FROM bots WHERE id IN (SELECT id FROM archived_bots)'),
+      archived: s.all('SELECT id,name,avatarShape,avatarColor FROM bots WHERE id IN (SELECT id FROM archived_bots)'),
       archivedChat:archivedChat ? {...archivedChat,members:JSON.parse(archivedChat.members),archived:true} : null,
       chats: s
         .all(`SELECT c.*, p.chat IS NOT NULL AS pinned, m.stamp AS lastMessageAt FROM chats c

@@ -3,7 +3,7 @@ import { softwareSettings } from './software-settings.js';
 import { composer } from './composer.js';
 import { renderQueue } from './message-queue.js';
 import { findTeam, resultLabel } from './team-search.mjs';
-import { $, esc, call, state, selected, setSnapshot, selectChat, recentChats, drafts, narrow, notice, action, byId, current, avatar, currentAvatarState, chart, botFace, option, field, select, botEngine, botConnection, controls, getTheme, setTheme } from "./view-elements.js";
+import { $, esc, call, state, selected, setSnapshot, selectChat, recentChats, drafts, narrow, notice, action, byId, current, avatar, currentAvatarState, syncActivityAvatars, chart, botFace, option, field, select, botEngine, botConnection, controls, getTheme, setTheme } from "./view-elements.js";
 
 import {teamForms} from './team-forms.js';
 import {profilePanel} from './profile-panel.js';
@@ -163,6 +163,7 @@ function render() {
   updateSendActions();
   renderQueue($('messageQueue'),state.queue || [],state.busyChats.includes(c.id),call,action,c.id);
   if (drawer.mode && !settings.isOpen() && !$('botForm')) drawPanel();
+  else if ($('botForm')) syncActivityAvatars($('panel'));
   settings.refreshExtensions();
 }
 window.kbot.on((e) => {
@@ -237,6 +238,7 @@ for (const surface of [$('thread'), $('deliveryBody')]) surface.addEventListener
   })
 );
 $('input').onkeydown = (e) => {
+  if (e.target.closest('button')) return;
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
     e.preventDefault();
     send();

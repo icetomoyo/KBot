@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { mkdirSync } from 'node:fs';
+import { originalAppearance, newAppearance } from '../desktop/bot-avatar/appearance.js';
 
 export function openStore(root) {
   mkdirSync(root, { recursive: true });
@@ -78,24 +79,33 @@ export function openStore(root) {
     }
   };
   function createBot(
-    { name, role = '', connection = null, model = null, mode = 'ask-on-write', engine = 'kodax', effort = 'default' },
+    { name, role = '', connection = null, model = null, mode = 'ask-on-write', engine = 'kodax', effort = 'default', avatarShape, avatarColor },
     id = randomUUID()
   ) {
     if (!name?.trim()) throw Error('请填写同事姓名');
     return atomic(() => {
+      const look = newAppearance(id,{avatarShape,avatarColor},all(
+        'SELECT avatarShape,avatarColor FROM bots WHERE id NOT IN (SELECT id FROM archived_bots)'));
       run(
-        'INSERT INTO bots(id,name,role,connection,model,mode,engine,effort) VALUES(?,?,?,?,?,?,?,?)',
+        'INSERT INTO bots(id,name,role,connection,model,mode,engine,effort,avatarShape,avatarColor) VALUES(?,?,?,?,?,?,?,?,?,?)',
         id,
         name.trim(),
         role,
         connection,
         model,
-        mode, engine, effort
+        mode, engine, effort, look.avatarShape, look.avatarColor
       );
       run('INSERT INTO chats VALUES(?,?,?,?)', id, name.trim(), 'direct', JSON.stringify([id]));
       return id;
     });
   }
+  if (!all('PRAGMA table_info(bots)').some(c => c.name === 'avatarShape')) atomic(() => {
+    db.exec('ALTER TABLE bots ADD COLUMN avatarShape TEXT; ALTER TABLE bots ADD COLUMN avatarColor TEXT');
+    for (const {id} of all('SELECT id FROM bots')) {
+      const look = originalAppearance(id);
+      run('UPDATE bots SET avatarShape=?,avatarColor=? WHERE id=?',look.avatarShape,look.avatarColor,id);
+    }
+  });
   if (!one("SELECT id FROM bots WHERE id='kbot'"))
     createBot({ name: 'KBot', role: '个人助理与团队协调' }, 'kbot');
   function createGroup(title, members) {

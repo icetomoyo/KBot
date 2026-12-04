@@ -1,4 +1,5 @@
 import { officeType } from './file-types.js';
+import { pathReference } from './path-reference.js';
 const textNode = (text) => document.createTextNode(text);
 const pathList = (text) =>
   text
@@ -35,6 +36,7 @@ async function imageRef(source, label) {
 
 export function composer({ input, menu, call, skills, servers, colleagues, memberRow, group, manageMembers, recentFiles, actor, manage, chat, notice, inspect, changed, keepDraft }) {
   const refs = new WeakMap();
+  const paths = pathReference({call, loadPaths});
   const keyHint = document.querySelector('.keyhint');
   const sendHint = () => keyHint.dataset.sendHint || 'Enter 发送 · Shift + Enter 换行';
   let anchor,
@@ -56,7 +58,8 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
     chip.className = 'ref-chip ref-' + ref.kind;
     chip.contentEditable = 'false';
     refs.set(chip, ref);
-    chip.title = ref.kind === 'bot' ? ref.label : ref.value;
+    const path = ref.kind === 'file' || ref.kind === 'folder';
+    if (!path) chip.title = ref.kind === 'bot' ? ref.label : ref.value;
     chip.dataset.reference = { skill: '/' + ref.value, mcp: '$' + ref.value, bot: '@' + ref.label }[ref.kind] || ref.value;
     const label = document.createElement('button');
     label.type = 'button';
@@ -74,8 +77,23 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
       img.alt = '';
       label.prepend(img);
     }
-    label.onclick = () =>
-      open ? open(ref) : ref.kind === 'image' ? inspect(ref) : notice(ref.value);
+    if (path && (editable || !kind)) {
+      label.setAttribute('aria-haspopup', 'dialog');
+      label.setAttribute('aria-controls', 'pathReference');
+      label.setAttribute('aria-expanded', 'false');
+      label.setAttribute('aria-label', (editable ? '编辑' : '查看') + '引用路径：' + ref.label);
+      label.onclick = () => {
+        hide();
+        paths.open(label, ref, editable ? value => {
+          if (!input.contains(chip)) return;
+          const r = document.createRange();
+          r.selectNode(chip);
+          put([value], r);
+        } : null);
+      };
+    } else {
+      label.onclick = () => open ? open(ref) : ref.kind === 'image' ? inspect(ref) : notice(ref.value);
+    }
     chip.append(label);
     if (editable) {
       const remove = document.createElement('button');
@@ -135,6 +153,7 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
     return out;
   }
   function set(items = []) {
+    paths.close();
     generation++;
     input.replaceChildren(...items.map((p) => (typeof p === 'string' ? textNode(p) : chip(p))));
     anchor = null;
@@ -393,7 +412,7 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
   };
   input.addEventListener('compositionend', complete);
   input.addEventListener('keydown', (e) => {
-    if (e.isComposing || e.keyCode === 229 || menu.hidden) return;
+    if (e.isComposing || e.keyCode === 229 || menu.hidden || e.target.closest('button')) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopImmediatePropagation();

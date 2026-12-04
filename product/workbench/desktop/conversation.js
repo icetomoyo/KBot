@@ -10,7 +10,7 @@ import { insertTopicDividers } from './chat-context.js';
 import { transcriptReader } from './transcript-reader.js';
 import { enhanceReport } from './report-preview.js';
 import { createRichRenderer } from './markdown.mjs';
-import { $, esc, call, state, selected, action, notice, byId, botFace, avatar, chart, modeLabels, botEngine, botConnection, avatarState } from "./view-elements.js";
+import { $, esc, call, state, selected, action, notice, byId, botFace, avatar, chart, modeLabels, botEngine, botConnection, avatarState, syncActivityAvatars } from "./view-elements.js";
 export function conversationView({editor, panel, openSettings, schedule, checkImageInput}) {
   let delivery, previewRevision=0;
   const expandedLogs = new Set();
@@ -21,7 +21,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
   function showActivity(label, phase = '', started, steps, helper, helperState = 'working') {
     const el = $('activity');
     if (!el) return;
-    syncFace(el.firstChild, helper, 26, helperState, false);
+    syncFace(el.firstChild, helper, 26, {state: helperState, animated: true, slot: 'live-helper'});
     el.children[1].textContent = label;
     el.dataset.phase = phase;
     if (started) el.dataset.started = started;
@@ -49,11 +49,11 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     }
   }
   setInterval(updateElapsed, 1000);
-  function syncFace(slot, id, size, status = 'idle', still = true) {
+  function syncFace(slot, id, size, options = {}) {
     const face = slot.firstElementChild;
     if (!id) { if (face) face.remove(); return; }
-    if (face?.dataset.bot !== id) slot.replaceChildren(botFace(id, size, status, still, still ? undefined : 'live-helper'));
-    else if (face.dataset.avatarState !== status) face.update({ state: status });
+    if (face?.dataset.bot !== id) slot.replaceChildren(botFace(id, size, options));
+    else if (options.state && face.dataset.avatarState !== options.state) face.update({state: options.state});
   }
   function drawSteps(list, steps, faces = true, owner = list.closest('.message')?.dataset.actor) {
     // Expanding a disclosure also refreshes its avatars. Keep the text nodes
@@ -142,7 +142,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
           }))));
         } else body.append(renderMarkdown(m.body));
       }
-      if (byId(id)) el.querySelector('small').prepend(botFace(id, 38, 'idle', true, 'message/'+c.id+'/'+m.seq));
+      if (byId(id)) el.querySelector('small').prepend(botFace(id, 38, {animated: true, slot: 'message/'+c.id+'/'+m.seq}));
       const stamp = new Date(m.stamp),
         time = document.createElement('time');
       time.dateTime = stamp.toISOString();
@@ -336,12 +336,13 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       const buttons = document.createElement('div');
       buttons.className = 'decision-actions';
       const subject = document.createElement('strong');
+      const requester = botFace(p.bot, 23, {state: 'asking', animated: true, slot: 'decision/'+p.id});
       const created = p.detail?.newBot;
       if (created) {
         el.classList.add('creation-card');
         subject.textContent = '创建' + created.name;
         const proposer = document.createElement('small');
-        proposer.append(botFace(p.bot, 23, 'asking'), byId(p.bot).name + ' 提议');
+        proposer.append(requester, byId(p.bot).name + ' 提议');
         const heading = document.createElement('div');
         heading.className = 'creation-heading';
         heading.append(subject, proposer);
@@ -362,7 +363,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         const name = p.detail?.target?.split(/[\\/]/).pop();
         subject.textContent =
           byId(p.bot).name + ' 申请' + (p.detail?.action || '执行操作') + (name ? ' · ' + name : '');
-        subject.prepend(botFace(p.bot, 23, 'asking'));
+        subject.prepend(requester);
         const info = document.createElement('details'), summary = document.createElement('summary');
         summary.textContent = p.detail?.preview ? '查看位置和拟写内容' : '查看操作详情';
         const path = document.createElement('p');
@@ -505,14 +506,18 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       const block = $('delta');
       if (!block || block.dataset.actor !== e.bot) { schedule(); return; }
       showLiveActivity(live || e);
-      for (const a of document.querySelectorAll('kbot-avatar[data-activity-avatar]'))
-        if (a.dataset.bot === e.bot)
-          a.update({
-            state: avatarState(e.phase, e.label),
-          });
+      if (live) syncActivityAvatars();
+      else schedule();
     }
     if (e.type === 'text_delta') {
-      if (live) { live.text += e.text; live.phase = 'streaming'; }
+      if (live) {
+        live.text += e.text;
+        if (live.phase !== 'streaming') {
+          live.phase = 'streaming';
+          live.helper = null;
+          syncActivityAvatars();
+        }
+      }
       let el = $('delta');
       if (!el) {
         el = document.createElement('div');

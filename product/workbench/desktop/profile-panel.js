@@ -90,6 +90,7 @@ export function profilePanel({forms,refresh,clearComposer,openSettings,previewFi
         const saved = {
           name: b.name,
           role: b.role || '',
+          avatarShape:b.avatarShape, avatarColor:b.avatarColor,
           connection: b.connection || '',
           model: b.model || '',
           mode: b.mode, effort: b.effort || 'default', engine: b.engine || 'kodax',
@@ -100,6 +101,7 @@ export function profilePanel({forms,refresh,clearComposer,openSettings,previewFi
           '<section><h3>Bot 资料</h3>' +
           field('名字', 'name', values.name) +
           area('职责', 'role', values.role) +
+          forms.appearanceFields({...values,id:b.id}) +
           '</section><section><h3>模型与权限</h3>' +
           '<p class="bot-model-note">此设置用于这位 Bot 的所有私聊、群聊和长期职责。</p>' +
           botModelFields(values) +
@@ -113,6 +115,7 @@ export function profilePanel({forms,refresh,clearComposer,openSettings,previewFi
           ) +
           '</section>';
         bindBotModelFields(form, values.model);
+        forms.bindAppearance(form,b.id);
         $('profileActions').hidden = false;
         const read = () => ({
           ...Object.fromEntries(new FormData(form)),
@@ -150,7 +153,10 @@ export function profilePanel({forms,refresh,clearComposer,openSettings,previewFi
           if (!profileDrafts.has(b.id)) return;
           $('saveProfile').disabled = true;
           try {
-            await call('saveBot', { ...read(), id: b.id });
+            const updates=read(), edits=profileDrafts.get(b.id);
+            if (!Object.hasOwn(edits,'avatarShape')) delete updates.avatarShape;
+            if (!Object.hasOwn(edits,'avatarColor')) delete updates.avatarColor;
+            await call('saveBot', { ...updates, id: b.id });
             profileDrafts.delete(b.id);
             await refresh();
             if (panelMode === 'profile' && inspecting === b.id) drawPanel();

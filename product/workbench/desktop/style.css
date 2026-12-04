@@ -1715,6 +1715,36 @@ aside > header {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.ref-label[aria-expanded="true"] { anchor-name: --path-reference; }
+#pathReference:popover-open {
+  --panel-width: min(420px, calc(100vw - 16px));
+  box-sizing: border-box;
+  position: fixed;
+  position-anchor: --path-reference;
+  inset: auto;
+  bottom: anchor(top);
+  left: clamp(8px, anchor(left), calc(100vw - var(--panel-width) - 8px));
+  position-try-fallbacks: flip-block;
+  width: var(--panel-width);
+  margin: 6px 0;
+  padding: 12px;
+  display: grid;
+  gap: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  box-shadow: var(--shadow-md);
+}
+#pathReference label { font-weight: 600; }
+#referencePath { min-width: 0; width: 100%; font-family: var(--font-mono); }
+#pathError:empty { display: none; }
+#pathError { color: var(--status-warn-text); }
+.path-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.appearance-fields { display: flex; align-items: center; gap: 10px; }
+.appearance-fields > div { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; flex: 1; min-width: 0; }
+.appearance-fields [data-portrait-preview]:empty { display: none; }
+#pathText { margin-right: auto; }
 .document-badge {
   display: inline-block;
   flex: none;

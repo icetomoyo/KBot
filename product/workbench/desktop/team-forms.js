@@ -1,5 +1,7 @@
 import {savedGrants} from './saved-grants.js';
 import {dutyInterval} from './duty-schedule.mjs';
+import {shapes,colors} from './bot-avatar/appearance.js';
+import {createBotAvatar} from './bot-avatar/index.js';
 import { directory, findTeam, resultLabel } from './team-search.mjs';
 import { $, esc, call, state, selected, recentChats, current, byId, action, notice, botFace, chart, botConnection, botEngine, field, option, select, area, controls, modeLabels } from "./view-elements.js";
 export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFile}) {
@@ -82,11 +84,33 @@ export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFi
       fill('');
     };
   }
+  function appearanceFields(b) {
+    const options = (items,value) => (b.id ? '' : option('', '团队自动分配', value)) +
+      Object.entries(items).map(([key,label])=>option(key,label,value)).join('');
+    return '<div class="appearance-fields"><span data-portrait-preview></span><div>' +
+      select('头像形状','avatarShape',options(shapes,b.avatarShape)) +
+      select('头像颜色','avatarColor',options(colors,b.avatarColor)) + '</div></div>';
+  }
+  function bindAppearance(form,id) {
+    const slot=form.querySelector('[data-portrait-preview]');
+    const {avatarShape,avatarColor}=form.elements;
+    function preview() {
+      if (!avatarShape.value || !avatarColor.value) { slot.replaceChildren(); return; }
+      const appearance={shape:avatarShape.value,color:avatarColor.value};
+      if (slot.firstElementChild) slot.firstElementChild.update(appearance);
+      else slot.append(createBotAvatar({
+        identity:id || 'preview',...appearance,...(id==='kbot' && {eyes:'round'}),size:48
+      }));
+    }
+    avatarShape.onchange=avatarColor.onchange=preview;
+    preview();
+  }
   function botEditor(b = {}) {
     modal(
       b.id ? '编辑同事' : '添加同事',
       field('姓名', 'name', b.name) +
         area('职责', 'role', b.role) +
+        appearanceFields(b) +
         botModelFields(b) +
         select(
           '工具权限',
@@ -96,11 +120,12 @@ export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFi
             .join('')
         ),
       async (v) => {
-        const id = await call('saveBot', { ...v, model: v.cliModel ?? v.model, id: b.id });
+        const id = await call('saveBot', { ...v, avatarShape:v.avatarShape || undefined,avatarColor:v.avatarColor || undefined, model: v.cliModel ?? v.model, id: b.id });
         if (!b.id) switchChat(id);
       }
     );
     bindBotModelFields($('form'), b.model);
+    bindAppearance($('form'),b.id);
     if(b.id && (!b.engine || b.engine==='kodax'))savedGrants($('fields'),call,action,b.id);
   }
   function directoryBots() {
@@ -451,5 +476,5 @@ export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFi
     $('add-secret').onclick = () => addRow();
     showFields();
   }
-  return { modal, confirmAction, botEditor, botModelFields, bindBotModelFields, providerOptions, directoryBots, groupEditor, openDirectory, dutyEditor, drawIntegrations };
+  return { modal, confirmAction, botEditor, botModelFields, bindBotModelFields, appearanceFields, bindAppearance, providerOptions, directoryBots, groupEditor, openDirectory, dutyEditor, drawIntegrations };
 }

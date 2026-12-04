@@ -1,6 +1,6 @@
 import { grantChoices } from './grant-choices.mjs';
 import { formatElapsed } from './elapsed.mjs';
-import { $, action, call, notice, state, modeLabels, botFace } from './view-elements.js';
+import { $, action, call, notice, state, modeLabels, botFace, avatarState } from './view-elements.js';
 import {showPlan} from './work-plan.js';
 import {dutyTrigger,nextDutyRun} from './duty-schedule.mjs';
 import {visibleSteps} from './work-progress.js';
@@ -73,7 +73,9 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile,editDut
     const title=element('strong',shortGoal(row.goal) || row.chatTitle || '当前任务');
     title.title=row.goal || title.textContent;
     const face=row.bot || row.participants[0];
-    if(face) heading.append(botFace(face,32));
+    if(face) heading.append(botFace(face,32,{
+      state:avatarState(row.phase,row.label), animated:true, slot:'team-task/'+row.turnId
+    }));
     const names=[...new Set([row.botName,row.chatTitle].filter(Boolean))];
     const helpers=row.participants.filter(id=>id!==row.bot).map(id=>state.bots.find(b=>b.id===id)?.name).filter(Boolean);
     if(helpers.length) names.push('参与：'+helpers.join('、'));
@@ -235,6 +237,8 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile,editDut
       let el=existing.get(key);
       existing.delete(key);
       if(el?.teamSignature!==signature) {
+        // Release the slot before building the new row so the task keeps its animation.
+        if(kind==='running') el?.querySelector('kbot-avatar')?.remove();
         const replacement=renderRow(kind,row,id,workingChats);
         replacement.dataset.key=key;replacement.teamSignature=signature;
         const focus=kind==='running' && el?.contains(document.activeElement) && document.activeElement.dataset.action;

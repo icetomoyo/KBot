@@ -545,6 +545,19 @@ async function verifyOffline(ev) {
     assert.equal(details.command,packagedExe ? '"'+executable+'"' : '"'+executable+'" "'+appDir+'"');
   }
   const click = (id) => ev('document.getElementById(' + JSON.stringify(id) + ').click()');
+  async function assertPortraitMoves(selector) {
+    const svg = JSON.stringify(selector+' svg');
+    await ev(`{
+      const portrait = document.querySelector(${svg});
+      portrait.scrollIntoView({block:'nearest'});
+      window.portraitSample = {portrait, pose:portrait.innerHTML};
+    }`);
+    await until(() => ev(`{
+      const {portrait, pose} = window.portraitSample;
+      portrait === document.querySelector(${svg}) && portrait.innerHTML !== pose;
+    }`), '头像没有持续播放动画 '+selector);
+    await ev('delete window.portraitSample');
+  }
   const btn = async (selector, word) => {
     await until(
       () =>
@@ -756,7 +769,7 @@ async function verifyOffline(ev) {
     '拖入文件未形成两个引用'
   );
   assert.deepEqual(
-    await ev('[...document.querySelectorAll("#input .ref-file")].map(n=>n.title)'),
+    await ev('[...document.querySelectorAll("#input .ref-file")].map(n=>n.dataset.reference)'),
     dropped
   );
   await btn('#input .ref-file button', '×');
@@ -768,7 +781,7 @@ async function verifyOffline(ev) {
       ');document.querySelector("#input").dispatchEvent(new ClipboardEvent("paste",{clipboardData:d,bubbles:true,cancelable:true}));})()'
   );
   await until(
-    () => ev('document.querySelector("#input .ref-file")?.title===' + JSON.stringify(notes)),
+    () => ev('document.querySelector("#input .ref-file")?.dataset.reference===' + JSON.stringify(notes)),
     '粘贴路径未得到文件引用'
   );
   await btn('#input .ref-file button', '×');
@@ -817,8 +830,10 @@ async function verifyOffline(ev) {
     () => ev('document.querySelector("#decisions").innerText.includes("允许一次")'),
     '未观察到写入决定'
   );
+  await ev.reduced('no-preference');
+  await assertPortraitMoves('#decisions kbot-avatar[data-avatar-state=asking]');
   assert.ok(await ev(`(() => {
-    const paths = ['#primaryBot', '#head', '#recentList .chat.current', '#delta > small'];
+    const paths = ['#primaryBot', '#head', '#recentList .chat.current', '#delta > small', '#decisions'];
     const portraits = () => paths.map(path => document.querySelector(path+' kbot-avatar svg'));
     const before = portraits();
     document.getElementById('speaker').dispatchEvent(new Event('change'));
@@ -846,6 +861,7 @@ async function verifyOffline(ev) {
   await btn('#decisions button', '拒绝');
   await idle();
   await until(() => ev('document.querySelector("#thread .message:last-child .worklog summary")?.textContent.includes("有思考信号 · 2 条进度说明")'), '最终回复没有保留工作经过');
+  await assertPortraitMoves('#thread .message:last-child small kbot-avatar[data-avatar-state=idle]');
   assert.ok(await ev('document.querySelectorAll("#thread .message").length === 2 && document.querySelector("#thread .worklog").open'));
   assert.ok(await ev('document.querySelector("#thread .worklog").innerText.includes("笔记已核对，接下来整理行动项。") && !document.querySelector("#thread").textContent.includes("fixture-private-thinking")'));
   await assert.rejects(stat(minutes));
@@ -871,12 +887,14 @@ async function verifyOffline(ev) {
   await send('把独立汇总派到图文专员后台');
   await btn('#decisions button','允许一次');
   await until(()=>ev('document.querySelector("#thread").innerText.includes("已接到后台派单") && document.querySelector("#recentList").innerText.includes("图文专员 · 等你确认")'),'原私聊或侧栏缺少后台任务状态');
+  assert.ok(await ev(`document.getElementById('chat-'+${JSON.stringify(ids.writer)}).querySelector('[data-avatar-state=asking]') !== null`),'后台审批与侧栏头像状态不一致');
   await send('预算 $500');
   await until(()=>ev('document.querySelector("#thread .message:last-child")?.innerText.includes("已收到预算金额")'),'后台任务阻塞了主 Bot');
   await ev('document.querySelector("#input").focus()');
   await ev.typeText('总控查看期间保留的草稿');
   await click('openTeamCenter');
   await until(()=>ev('document.querySelector("#teamCenter [data-kind=pending]")?.innerText.includes("图文专员")'), '总控未显示其他会话的后台审批');
+  await assertPortraitMoves('#team-section-active kbot-avatar[data-avatar-state=asking]');
   await ev.capture('team-overview');
   assert.equal(await ev('document.querySelector("#teamCenter [data-metric=pending] strong").textContent'), '1');
   await ev('document.querySelector("#teamCenter [data-metric=completed]").click()');
@@ -946,6 +964,8 @@ async function verifyOffline(ev) {
   await click('profile');
   await ev('const role=document.querySelector("#botForm [name=role]");role.focus();role.select()');
   await ev.typeText('委托同事核对补件，向用户交付发布说明。');
+  await ev('{const form=document.querySelector("#botForm");form.elements.avatarShape.value="star";form.elements.avatarColor.value="violet";form.elements.avatarColor.dispatchEvent(new Event("change",{bubbles:true}))}');
+  assert.ok(await ev('!!document.querySelector("#botForm [data-portrait-preview] [data-avatar-shape=star][data-avatar-color=violet]")'));
   await ev('const effort=document.querySelector("#botForm [name=effort]");effort.value="low";effort.dispatchEvent(new Event("change",{bubbles:true}))');
   await until(
     () =>
@@ -970,6 +990,7 @@ async function verifyOffline(ev) {
     await ev('document.querySelector("#botForm [name=role]").value.includes("向用户交付")')
   );
   await click('saveProfile');
+  await until(()=>ev('!!document.querySelector("#head [data-avatar-shape=star][data-avatar-color=violet]")'),'保存后会话头像未更新');
   await until(
     async () =>
       (await snapshot()).bots.find((b) => b.id === ids.publisher).role.includes('向用户交付'),
@@ -1113,7 +1134,7 @@ async function verifyOffline(ev) {
     );
   } else await ev.dropFiles([release]);
   await until(
-    () => ev('document.querySelector("#input .ref-file")?.title===' + JSON.stringify(release)),
+    () => ev('document.querySelector("#input .ref-file")?.dataset.reference===' + JSON.stringify(release)),
     '所选交付文件的路径未插入'
   ).catch(async (error) => {
     throw Error(
@@ -1523,6 +1544,16 @@ async function verifyOffline(ev) {
   await until(() => ev('document.querySelector("#attachMenu .highlighted")?.textContent === "季度账册"'), '$ 未列出工作目录中的文件夹');
   await ev.press('Tab');
   await until(() => ev('!!document.querySelector("#input .ref-folder")'), '未插入目录引用');
+  await ev('document.querySelector("#input .ref-folder .ref-label").click()');
+  assert.ok(await ev('document.activeElement.id==="referencePath" && document.getElementById("referencePath").value.endsWith("季度账册")'));
+  await ev('document.getElementById("referencePath").value='+JSON.stringify(join(root,'missing-path')));
+  await ev.press('Enter');
+  await until(()=>ev('!!document.getElementById("pathError").textContent'),'路径错误未在编辑器中显示');
+  await ev.press('Escape');
+  assert.ok(await ev('!document.querySelector("#pathReference:popover-open") && !!document.querySelector("#input .ref-folder")'));
+  await ev('document.querySelector("#input .ref-folder .ref-label").click();document.getElementById("referencePath").value='+JSON.stringify(notes));
+  await ev.press('Enter');
+  await until(()=>ev('document.querySelectorAll("#input .ref-file").length===2 && document.activeElement.id==="input"'),'目录引用未原位替换为文件引用');
   await ev.typeText(' ＄资料查');
   await until(() => ev('document.querySelector("#attachMenu .highlighted")?.textContent.includes("资料查询")'), '全角 $ 未列出 MCP');
   await ev.press('Enter');
@@ -1532,6 +1563,7 @@ async function verifyOffline(ev) {
   await click('send');
   await until(() => ev('document.querySelector("#decisions").innerText.includes("调用 MCP")'), '引用 MCP 未走工具权限')
     .catch(async (error) => { throw Error(error.message + ' ' + await ev('JSON.stringify([document.querySelector("#notice").innerText,document.querySelector("#thread").innerText])')); });
+  assert.ok(await ev('[...document.querySelectorAll("#thread .mine .ref-file")].some(tag=>tag.dataset.reference==='+JSON.stringify(notes)+')'));
   await btn('#decisions button', '允许一次');
   try {
     await until(async () => (await stat(receipt)).size > 0 && await ev('document.querySelector("#delta #activity")?.textContent.includes("lookup_note")'), '实际 MCP 执行时缺少工具名称');
@@ -1838,6 +1870,7 @@ async function verifyOffline(ev) {
   }
   await click('chat-'+portraitGroups[1]);
   await until(()=>ev('document.querySelector("#head .title").textContent==="产品讨论群"'),'合影群未打开');
+  await assertPortraitMoves('#head .group-icon kbot-avatar');
   await ev('document.querySelector(".side-scroll").scrollTop=0');
   await ev.capture('group-portraits-sidebar','#sidebar');
   await click('profile');
@@ -1885,7 +1918,7 @@ async function verifyOffline(ev) {
   await until(()=>ev('document.querySelector("#input .ref-file .document-badge")?.textContent==="CSV" && !document.querySelector("#send").disabled'),'真实拖入表格后未识别 CSV 徽标');
   await click('send');
   await until(()=>ev('document.querySelector("#thread .message:last-child .message-body")?.textContent.includes("清单实际入库 734")'),'附表回合没有通过文档工具读到实际单元格');
-  await ev('([...document.querySelectorAll("#thread .ref-file")].find(chip=>chip.title==='+JSON.stringify(officePath)+'))?.querySelector("button").click()');
+  await ev('([...document.querySelectorAll("#thread .ref-file")].find(chip=>chip.dataset.reference==='+JSON.stringify(officePath)+'))?.querySelector("button").click()');
   await until(()=>ev('document.querySelector("#delivery").open && document.querySelector("#deliveryBody table")?.textContent.includes("两处,已核对")'),'历史文档引用没有打开安全表格预览');
   assert.equal(await ev('document.querySelector("#openOriginal").textContent'),'用系统应用打开');
   for(const theme of ['paper','obsidian','porcelain']) {

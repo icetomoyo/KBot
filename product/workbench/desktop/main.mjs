@@ -188,7 +188,7 @@ async function start() {
       return;
     }
     if (op === 'pickFolder')
-      return (await dialog.showOpenDialog(win, { properties: ['openDirectory'] })).filePaths;
+      return (await dialog.showOpenDialog(win, { properties: ['openDirectory'], defaultPath: typeof args === 'string' ? args : undefined })).filePaths;
     if (op === 'clipboardRefs') {
       const paths = clipboardPaths(clipboard);
       if (paths.length) return { paths };
@@ -204,7 +204,7 @@ async function start() {
     if (op === 'pickSkillZip')
       return (await dialog.showOpenDialog(win, { title:'选择技能 ZIP 压缩包', filters:[{name:'ZIP 压缩包',extensions:['zip']}], properties:['openFile'] })).filePaths[0] ?? '';
     if (op === 'pickFile')
-      return (await dialog.showOpenDialog(win, { properties: ['openFile'] })).filePaths[0] ?? '';
+      return (await dialog.showOpenDialog(win, { properties: ['openFile'], defaultPath: typeof args === 'string' ? args : undefined })).filePaths[0] ?? '';
     if (op === 'pickFiles')
       return (await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'] }))
         .filePaths;

@@ -251,6 +251,16 @@
         <button class="primary" id="save">保存</button>
       </form>
     </dialog>
+    <section id="pathReference" popover="auto" role="dialog" aria-labelledby="pathCaption">
+      <label id="pathCaption" for="referencePath">引用路径</label>
+      <input id="referencePath" type="text" spellcheck="false" autocomplete="off">
+      <small id="pathError" role="status"></small>
+      <div class="path-actions">
+        <button type="button" id="pathText">转为文本</button>
+        <button type="button" id="pathBrowse">浏览…</button>
+        <button type="button" id="pathApply" class="primary">应用</button>
+      </div>
+    </section>
     <div id="notice" role="alert" hidden></div>
     <script type="module" src="ui.js"></script>
   </body>

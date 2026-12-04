@@ -1,4 +1,4 @@
-import { createBotAvatar, setDefaultAvatarScheme } from './bot-avatar/index.js';
+import { createBotAvatar, setBotAppearances, setDefaultAvatarScheme } from './bot-avatar/index.js';
 const $ = (id) => document.getElementById(id);
 const esc = (x) =>
   String(x ?? '').replace(
@@ -33,7 +33,12 @@ applyTheme();
 
 let state, selected='kbot', noticeTimer;
 const drafts=new Map();
-function setSnapshot(value) {state=value;}
+function setSnapshot(value) {
+  state=value;
+  setBotAppearances([...value.bots,...value.archived].map(b=>({
+    id:b.id, avatar:{shape:b.avatarShape,color:b.avatarColor}
+  })));
+}
 function selectChat(id) {
   selected=id;
   recentChats=[id,...recentChats.filter(old=>old!==id)].slice(0,64);
@@ -76,27 +81,37 @@ function action(fn) {
 }
 const byId = (id) => state.bots.find((b) => b.id === id) ?? state.archived.find((b) => b.id === id);
 const current = () => state.chats.find((c) => c.id === selected) || (state.archivedChat?.id === selected ? state.archivedChat : undefined);
-function botFace(id, size, status = 'idle', still = true, slot) {
+function botFace(id, size, {state: status = 'idle', animated = false, slot} = {}) {
   const a = createBotAvatar({
     identity: id,
     size,
     form: 'solid',
-    static: still,
-    ...(id === 'kbot' ? { shape: 'cube', color: 'sky', eyes: 'round' } : {}),
+    static: !animated,
+    ...(id === 'kbot' ? { eyes: 'round' } : {}),
     state: status,
   }, slot);
   a.dataset.bot = id;
   return a;
 }
 function currentAvatarState(id) {
-  const busy = state.live.find((l) => l.bot === id);
-  if (state.pending.some((p) => p.bot === id)) return 'asking';
-  return busy ? avatarState(busy.phase, busy.label) : 'idle';
+  const bot = byId(id);
+  if (bot?.waitingForApproval || state.pending.some((p) => p.bot === id)) return 'asking';
+  const live = state.live.find((l) => l.bot === id);
+  if (live) return avatarState(live.phase, live.label);
+  const assisted = state.live.find((l) => l.helper === id);
+  if (assisted) return avatarState(assisted.helperPhase, assisted.helperLabel);
+  return bot?.busy ? 'working' : 'idle';
 }
 function avatar(id, size, slot, status = currentAvatarState(id)) {
-  const a = botFace(id, size, status, false, slot);
+  const a = botFace(id, size, {state: status, animated: true, slot});
   a.dataset.activityAvatar = '';
   return a;
+}
+function syncActivityAvatars(root = document) {
+  for (const face of root.querySelectorAll('kbot-avatar[data-activity-avatar]')) {
+    const status = currentAvatarState(face.dataset.bot);
+    if (face.dataset.avatarState !== status) face.update({state: status});
+  }
 }
 // Member centres and face sizes in the sidebar's 54 px portrait frame.
 const portraitPoses = [
@@ -120,7 +135,8 @@ function chart(c, size, slot) {
   if (!members.length) icon.textContent = '群';
   members.forEach((id,i) => {
     const [x,y,faceSize] = portraitPoses[members.length][i];
-    const face = botFace(id, Math.round(size * faceSize / 54), 'idle', true, slot && slot+'/'+id);
+    const memberSize = Math.round(size * faceSize / 54);
+    const face = slot ? avatar(id, memberSize, slot+'/'+id) : botFace(id, memberSize);
     face.style.left = (x / 54 * 100) + '%';
     face.style.top = (y / 54 * 100) + '%';
     icon.append(face);
@@ -179,4 +195,4 @@ function controls(p) {
   };
 }
 
-export { $, esc, call, state, selected, setSnapshot, selectChat, recentChats, drafts, narrow, motion, modeLabels, avatarState, currentAvatarState, notice, action, byId, current, botFace, avatar, chart, option, field, select, area, botEngine, botConnection, controls, getTheme, setTheme };
+export { $, esc, call, state, selected, setSnapshot, selectChat, recentChats, drafts, narrow, motion, modeLabels, avatarState, currentAvatarState, syncActivityAvatars, notice, action, byId, current, botFace, avatar, chart, option, field, select, area, botEngine, botConnection, controls, getTheme, setTheme };
