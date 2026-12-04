@@ -1,11 +1,12 @@
 import { grantChoices } from './grant-choices.mjs';
+import { formatElapsed } from './elapsed.mjs';
 import { $, action, call, notice, state, modeLabels, botFace } from './view-elements.js';
 import {showPlan} from './work-plan.js';
+import {dutyTrigger,nextDutyRun} from './duty-schedule.mjs';
 import {visibleSteps} from './work-progress.js';
 
 const labels={pending:'待确认',suggestion:'建议',running:'运行中'};
 const time=value=>value ? new Date(value).toLocaleString([], {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}) : '';
-const elapsed=ms=>ms<60000?Math.max(0,Math.floor(ms/1000))+' 秒':Math.floor(ms/60000)+' 分钟';
 const element=(tag,text)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;return e;};
 
 const metrics=[
@@ -21,7 +22,7 @@ function shortGoal(goal) {
   const first=goal?.trim().split(/[。\n]/,1)[0] || '';
   return first.length>62 ? first.slice(0,61)+'…' : first;
 }
-export function teamCenter({switchChat,hideInspector,refresh,previewFile}) {
+export function teamCenter({switchChat,hideInspector,refresh,previewFile,editDuty}) {
   const center=$('teamCenter'), content=$('teamCenterContent'), launcher=$('openTeamCenter');
   let revision=0, fileRevision=0, timer, ticker, day, showCompleted=false, filesDirty=false;
   const busy=new Set(), sections=new Map(), counts=new Map(), choices=new Map();
@@ -50,7 +51,7 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile}) {
       const label=age>=0 && age<3600000 ? (age<60000?'刚刚':Math.floor(age/60000)+' 分钟前') : stamp.title;
       if(stamp.textContent!==label) stamp.textContent=label;
     }
-    for(const item of content.querySelectorAll('[data-started]')) item.textContent='已用 '+elapsed(Date.now()-Number(item.dataset.started));
+    for(const item of content.querySelectorAll('[data-started]')) item.textContent='已用 '+formatElapsed(Date.now()-Number(item.dataset.started));
   }
   function section(parent,id,title,empty) {
     const group=element('section'), rows=element('div'), hint=element('p',empty);
@@ -63,6 +64,57 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile}) {
     group.append(heading, rows, hint);
     parent.append(group);
     sections.set(id,{group,rows,hint});
+  }
+  function runningTask(row, article, actions) {
+    const heading=element('div'), text=element('div'), meta=element('div');
+    heading.className='team-task-heading';
+    text.className='team-task-text';
+    meta.className='team-task-meta';
+    const title=element('strong',shortGoal(row.goal) || row.chatTitle || '当前任务');
+    title.title=row.goal || title.textContent;
+    const face=row.bot || row.participants[0];
+    if(face) heading.append(botFace(face,32));
+    const names=[...new Set([row.botName,row.chatTitle].filter(Boolean))];
+    const helpers=row.participants.filter(id=>id!==row.bot).map(id=>state.bots.find(b=>b.id===id)?.name).filter(Boolean);
+    if(helpers.length) names.push('参与：'+helpers.join('、'));
+    if(names.length) meta.append(element('span',names.join(' · ')));
+    const step=row.plan?.items.find(item=>item.status==='in_progress');
+    const paused=['waiting','stopping'].includes(row.phase);
+    const activity=element('span',(!paused && step?.subject) || row.label || '运行中');
+    activity.className='team-task-activity';
+    activity.title=activity.textContent;
+    meta.append(activity);
+    if(row.started) {
+      const clock=element('span');
+      clock.dataset.started=row.started;meta.append(clock);
+    }
+    text.append(title,meta);heading.append(text,actions);
+    article.dataset.phase=row.phase;article.append(heading);
+    if(!row.steps?.length && !row.plan?.items.length)return;
+
+    const disclosures=element('div'), tools=element('details'), id=row.turnId;
+    disclosures.className='team-task-disclosures';
+    disclosures.append(tools);article.append(disclosures);
+    if(row.steps?.length) {
+      const summary=element('summary','工具步骤 · '+row.steps.length), list=element('ol');
+      summary.dataset.action='steps';
+      tools.open=choices.get(id) || false;
+      summary.onclick=e=>{
+        e.preventDefault();
+        tools.open=!tools.open;choices.set(id,tools.open);
+      };
+      for(const step of visibleSteps(row.steps))
+        list.append(element('li',[step.label,step.target,step.status].filter(Boolean).join(' · ')));
+      tools.append(summary,list);
+    }
+    if(row.plan?.items.length) {
+      if(!choices.has(id+'/live')) choices.set(id+'/live',{open:false});
+      showPlan(tools,{id,plan:row.plan},choices,{live:true});
+      const plan=disclosures.querySelector('.work-plan');
+      plan.querySelector('summary').dataset.action='plan';
+      plan.querySelector('button').dataset.action='plan-items';
+    }
+    if(!row.steps?.length) tools.remove();
   }
   function renderRow(kind,row,id,workingChats) {
     if(kind==='file') {
@@ -100,6 +152,13 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile}) {
       buttons.append(btn);
     };
     const cmd=(name,title,op,args,disabled)=>button(name,title,()=>call(op,args),disabled);
+    if(kind==='running') {
+      const chat=row.chat;
+      button('open','打开会话',()=>switchChat(chat));
+      cmd('stop','停止','stop',{chat,turnId:row.turnId},row.phase==='stopping');
+      runningTask(row,el,buttons);
+      return el;
+    }
     let title,meta=[],extra;
     let chat=row.chat;
     if(kind==='pending') {
@@ -120,12 +179,6 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile}) {
       title=row.topic;extra=element('p',row.body);meta.push(row.dutyGoal);
       for(const [name,choice] of [['accept','接受'],['ignore','忽略'],['reject','拒绝']])
         cmd(name,choice,'suggestion',{duty:row.duty,topic:row.topic,choice},choice==='接受' && workingChats.has(chat));
-    } else if(kind==='running') {
-      title=shortGoal(row.goal) || (row.phase==='compact'?'压缩会话历史':row.chatTitle || '当前任务');
-      const helpers=row.participants.filter(id=>id!==row.bot).map(id=>state.bots.find(b=>b.id===id)?.name).filter(Boolean);
-      if(helpers.length) meta.push('参与：'+helpers.join('、'));
-      if(row.started) {extra=element('small');extra.dataset.started=row.started;}
-      cmd('stop','停止','stop',{chat,turnId:row.turnId},row.phase==='stopping');
     } else if(kind==='queued' || kind==='input') {
       title=row.preview || row.goal || '待办派单';
       meta.push(row.paused?'已暂停':row.state);
@@ -136,68 +189,40 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile}) {
       extra=element('details');
       extra.append(element('summary','查看职责'));
       if(title!==row.goal) extra.append(element('p',row.goal));
-      meta.push(row.category,row.state!==row.category && row.state,row.enabled && row.due && '下次 '+time(row.due));
+      extra.append(element('p',row.missed==='skip'?'错过时跳过本次':'错过时合并补查一次'));
+      meta.push(row.state);
       cmd('run','立即试跑','runDuty',row.id,workingChats.has(chat) || !['就绪','已暂停','待补查'].includes(row.state));
       cmd('toggle',row.enabled?'暂停':'启用','toggleDuty',{id:row.id,enabled:!row.enabled});
     } else {
       title=row.topic || row.summary || '后台任务';
       if(/失败|未完成|异常|中断/.test(row.state)) el.dataset.failed='true';
       if(row.summary && title!==row.summary) extra=element('p',row.summary);
-      meta.push(row.state,time(row.ended),row.durationMs!=null && '耗时 '+elapsed(row.durationMs));
+      meta.push(row.state,time(row.ended),row.durationMs!=null && '耗时 '+formatElapsed(row.durationMs));
     }
     if(chat) button('open','打开会话',()=>switchChat(chat));
     const owner=kind==='pending' ? [row.chatTitle!==row.botName && row.chatTitle] : [row.botName,row.chatTitle];
     body.append(element('strong',title),element('small',[...new Set([...owner,...meta].filter(Boolean))].join(' · ')));
-    if(kind==='running') {
-      const heading=element('div'), identity=element('div');
-      heading.className='team-task-heading';
-      identity.append(...body.childNodes);
-      if(extra) {identity.append(extra);extra=null;}
-      const faceId=row.bot || row.participants[0];
-      if(faceId) heading.append(botFace(faceId,48));
-      const badge=element('span',({waiting:'待确认',stopping:'停止中'})[row.phase] || '运行中');
-      badge.className='team-task-state';heading.append(identity,badge);body.append(heading);
-      const items=row.plan?.items || [];
-      const step=items.find(item=>item.status==='in_progress');
-      const activity=element('div');
-      activity.className='team-current-step';
-      activity.append(icon('refresh-cw'),element('strong',step && !['waiting','stopping'].includes(row.phase) ? step.subject : row.label));
-      body.append(activity);
-      if(items.length) {
-        const meter=element('div'), bar=element('progress');
-        const done=items.filter(item=>item.status==='completed').length;
-        if(items.length<=16) bar.style.setProperty('--team-step-width',100/items.length+'%');
-        bar.max=items.length;bar.value=done;bar.setAttribute('aria-label','工作计划进度');
-        meter.className='team-progress';meter.append(bar,element('small',`已完成 ${done}/${items.length} 步`));body.append(meter);
-      }
+    if(kind==='duty') {
+      const edit=element('button','编辑职责');
+      edit.dataset.action='edit';
+      edit.disabled=['执行中','巡查中'].includes(row.state);
+      if(edit.disabled) edit.title='本期执行结束后可编辑';
+      edit.onclick=action(()=>editDuty(row));
+      body.prepend(edit);
+      const rule=element('p',dutyTrigger(row));
+      rule.className='team-duty-trigger';
+      body.append(rule);
+      const next=nextDutyRun(row);
+      if(next) body.append(element('small',next));
+      if(edit.disabled) body.append(element('small',edit.title));
     }
     if(extra) body.append(extra);
-    if(kind==='running' && row.steps) {
-      const details=element('details');
-      details.open=choices.get(id) || false;
-      details.ontoggle=()=>{if(details.isConnected) choices.set(id,details.open);};
-      details.append(element('summary','工具步骤 · '+row.steps.length));
-      const list=element('ol');
-      for(const step of visibleSteps(row.steps))
-        list.append(element('li',[step.label,step.target,step.status].filter(Boolean).join(' · ')));
-      details.append(list);
-      details.hidden=!row.steps.length;
-      body.append(details);
-      if(row.plan && !choices.has(id+'/live')) choices.set(id+'/live',{open:false});
-      showPlan(details,{id,plan:row.plan},choices,{live:true});
-    }
     if(kind==='queued') body.prepend(icon('layers'));
     if(kind==='duty') body.prepend(icon('calendar-days'));
     if(['pending','suggestion','input'].includes(kind)) body.prepend(icon('folder'));
     el.append(body);
     if(kind==='pending' || kind==='duty') extra.append(buttons);
     else el.append(buttons);
-    const plan=body.querySelector('.work-plan');
-    if(plan) {
-      plan.querySelector('summary strong').textContent='查看计划';
-      const footer=element('div');
-      footer.className='team-task-footer';footer.append(plan,buttons);el.append(footer);
-    }
     return el;
   }
   function renderGroup(id,parts,workingChats=new Set()) {
@@ -212,7 +237,9 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile}) {
       if(el?.teamSignature!==signature) {
         const replacement=renderRow(kind,row,id,workingChats);
         replacement.dataset.key=key;replacement.teamSignature=signature;
+        const focus=kind==='running' && el?.contains(document.activeElement) && document.activeElement.dataset.action;
         if(el) el.replaceWith(replacement);
+        if(focus) replacement.querySelector('[data-action="'+focus+'"]')?.focus({preventScroll:true});
         el=replacement;
       }
       if(rows.children[i]!==el)rows.insertBefore(el,rows.children[i] || null);
@@ -323,5 +350,5 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile}) {
   }
   launcher.onclick=action(open);
   $('returnFromTeam').onclick=action(async()=>{close();await refresh();if(center.hidden) launcher.focus();});
-  return {visible:()=>!center.hidden,close,badges,schedule};
+  return {visible:()=>!center.hidden,open,close,badges,schedule};
 }

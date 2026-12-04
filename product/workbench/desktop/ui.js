@@ -3,7 +3,7 @@ import { softwareSettings } from './software-settings.js';
 import { composer } from './composer.js';
 import { renderQueue } from './message-queue.js';
 import { findTeam, resultLabel } from './team-search.mjs';
-import { $, esc, call, state, selected, setSnapshot, selectChat, recentChats, drafts, narrow, notice, action, byId, current, avatar, chart, botFace, disposeFaces, option, field, select, botEngine, botConnection, controls, getTheme, setTheme } from "./view-elements.js";
+import { $, esc, call, state, selected, setSnapshot, selectChat, recentChats, drafts, narrow, notice, action, byId, current, avatar, currentAvatarState, chart, botFace, option, field, select, botEngine, botConnection, controls, getTheme, setTheme } from "./view-elements.js";
 
 import {teamForms} from './team-forms.js';
 import {profilePanel} from './profile-panel.js';
@@ -20,7 +20,7 @@ const {botEditor,groupEditor,directoryBots,providerOptions,bindBotModelFields,op
 let currentFiles=[];
 const drawer=profilePanel({forms,refresh,listFiles:()=>currentFiles,previewFile:(chat,path)=>showDelivery(chat,path),clearComposer:()=>editor.set(),openSettings:()=>settings.open()});
 const {panel,drawPanel,drawerFocus}=drawer;
-const center=teamCenter({switchChat,hideInspector:()=>panel(''),refresh,
+const center=teamCenter({switchChat,hideInspector:()=>panel(''),refresh,editDuty:row=>forms.dutyEditor(row.bot,row),
   previewFile:(chat,path)=>showDelivery(chat,path,()=>center.visible())});
 async function refresh() {
   const token = ++serial;
@@ -50,19 +50,15 @@ function switchChat(id) {
 function render() {
   const c = current();
   if (!c) return;
-  disposeFaces(false);
   const primary = $('primaryBot');
-  primary.replaceChildren(avatar('kbot', 136));
-  const mainMeta = document.createElement('span');
-  mainMeta.className = 'primary-meta';
-  const mainName = document.createElement('strong');
-  mainName.textContent = byId('kbot').name;
-  const desc = document.createElement('small');
-  desc.textContent = byId('kbot').currentActivity
-    ? '常驻主 Bot · ' + byId('kbot').currentActivity
-    : '常驻主 Bot';
-  mainMeta.append(mainName, desc);
-  primary.append(mainMeta);
+  const face = primary.querySelector('kbot-avatar');
+  const status = currentAvatarState('kbot');
+  if (!face) primary.prepend(avatar('kbot', 136, 'primary', status));
+  else if (face.dataset.avatarState !== status) face.update({state:status});
+  const mainBot = byId('kbot');
+  primary.querySelector('strong').textContent = mainBot.name;
+  primary.querySelector('small').textContent = mainBot.currentActivity
+    ? '常驻主 Bot · ' + mainBot.currentActivity : '常驻主 Bot';
   primary.classList.toggle('current', selected === 'kbot');
   $('restore').hidden = !state.archived.length;
   currentFiles=chatFiles(state.files,state.replyLinks);
@@ -81,7 +77,7 @@ function render() {
     btn.id = 'chat-' + g.id;
     btn.setAttribute('aria-current', String(g.id === selected));
     btn.className = 'chat' + (g.id === selected ? ' current' : '');
-    btn.append(chart(g, 54));
+    btn.append(chart(g, 54, 'sidebar/'+g.id));
     const label = document.createElement('span');
     const colleague=g.kind==='direct' && byId(g.id);
     const waiting=state.waitingChats.includes(g.id) || colleague?.waitingForApproval;
@@ -113,7 +109,7 @@ function render() {
   if (sidebarFocus) $(sidebarFocus)?.focus({preventScroll:true});
   center.badges(state.overviewBadge);
   if (center.visible()) { center.schedule({files:true}); return; }
-  $('head').append(chart(c, 42));
+  $('head').append(chart(c, 42, 'heading'));
   const heading = document.createElement('div');
   heading.innerHTML =
     '<div class="title">' +
@@ -128,7 +124,7 @@ function render() {
       member.className = 'member';
       member.title = byId(id).name + ' · Bot 资料与设置';
       member.setAttribute('aria-label', member.title);
-      member.append(avatar(id, 28));
+      member.append(avatar(id, 28, 'heading-member/'+id));
       member.onclick = () => panel('profile', id);
       $('head').append(member);
     }
@@ -170,6 +166,10 @@ function render() {
   settings.refreshExtensions();
 }
 window.kbot.on((e) => {
+  if (e.type === 'open_team') {
+    action(center.open)();
+    return;
+  }
   if (e.type === 'open_chat') {
     switchChat(e.chat);
     return;

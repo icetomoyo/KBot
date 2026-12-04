@@ -1,4 +1,5 @@
 import {savedGrants} from './saved-grants.js';
+import {dutyInterval} from './duty-schedule.mjs';
 import { directory, findTeam, resultLabel } from './team-search.mjs';
 import { $, esc, call, state, selected, recentChats, current, byId, action, notice, botFace, chart, botConnection, botEngine, field, option, select, area, controls, modeLabels } from "./view-elements.js";
 export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFile}) {
@@ -185,9 +186,6 @@ export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFi
     paint();
     if (resume) { input.focus(); returnFromDialog = resume; }
   }
-  function calendarLabel(rule) {
-    return ({daily:'每日',weekdays:'工作日',weekly:'每周'+('日一二三四五六'[rule.weekday] || '')})[rule.frequency]+' '+rule.time;
-  }
   function dutyEditor(inspecting,duty) {
     const c = current();
     modal(
@@ -210,7 +208,7 @@ export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFi
             option('1', '秒')
         ) +
         '</div>' +
-        field('首次执行（可选）', 'firstAt', '', 'datetime-local') +
+        field(duty?'重新指定下次执行时间（可选）':'首次执行（可选）', 'firstAt', '', 'datetime-local') +
         '</div><div id="calendarFields">' +
         select('重复','frequency',option('daily','每日')+option('weekdays','工作日')+option('weekly','每周')) +
         select('星期','weekday',Array.from('日一二三四五六',(day,i)=>option(String(i),'星期'+day)).join('')) +
@@ -220,19 +218,32 @@ export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFi
         field('观察文件或目录（目录内最多 4 层、2048 项）', 'path') +
         '<button type="button" id="pick-duty">选择文件</button><button type="button" id="pick-duty-folder">选择目录</button></div>' +
         '<p id="dutySummary" role="status"></p>',
-      (v) =>
-        call(duty?'updateDuty':'createDuty', {
-          goal:v.goal, kind:v.kind, missed:v.missed,
-          ...(duty?{id:duty.id}:{chat:selected,bot:v.bot}),
-          ...(v.kind==='timer'?{seconds:Number(v.interval)*Number(v.unit),firstAt:v.firstAt}:
-            v.kind==='watch'?{path:v.path}:{frequency:v.frequency,time:v.time,...(v.frequency==='weekly'&&{weekday:Number(v.weekday)})}),
-        })
+      (v) => {
+        const input=duty?{id:duty.id}:{chat:selected,bot:v.bot};
+        input.kind=v.kind;
+        input.missed=v.missed;
+        // The overview masks sensitive text. Preserve stored values when the user only edits the schedule.
+        if(!duty || v.goal!==duty.goal) input.goal=v.goal;
+        if(v.kind==='watch') {
+          if(!duty || v.path!==duty.path) input.path=v.path;
+        } else if(v.kind==='timer') {
+          input.seconds=Number(v.interval)*Number(v.unit);
+          input.firstAt=v.firstAt;
+        } else {
+          input.frequency=v.frequency;
+          input.time=v.time;
+          if(v.frequency==='weekly') input.weekday=Number(v.weekday);
+        }
+        return call(duty?'updateDuty':'createDuty',input);
+      }
     );
     const f = $('form').elements;
+    f.interval.step='any';
     if (duty) {
       f.bot.value=duty.bot; f.bot.disabled=true;
       f.kind.value=duty.kind; f.missed.value=duty.missed; f.path.value=duty.path;
-      f.unit.value='1'; f.interval.value=duty.period/1000;
+      const interval=dutyInterval(duty.period);
+      f.unit.value=String(interval.unit); f.interval.value=interval.value;
       const rule=JSON.parse(duty.calendar || '{}');
       if(rule.time) {f.frequency.value=rule.frequency; f.time.value=rule.time; f.weekday.value=rule.weekday??0;}
     }
@@ -440,5 +451,5 @@ export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFi
     $('add-secret').onclick = () => addRow();
     showFields();
   }
-  return { modal, confirmAction, botEditor, botModelFields, bindBotModelFields, providerOptions, directoryBots, groupEditor, openDirectory, dutyEditor, calendarLabel, drawIntegrations };
+  return { modal, confirmAction, botEditor, botModelFields, bindBotModelFields, providerOptions, directoryBots, groupEditor, openDirectory, dutyEditor, drawIntegrations };
 }

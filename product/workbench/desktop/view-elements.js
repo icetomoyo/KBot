@@ -32,18 +32,12 @@ darkQuery.addEventListener('change', () => { if (themePreference === 'system') a
 applyTheme();
 
 let state, selected='kbot', noticeTimer;
-const avatars=[], drafts=new Map();
+const drafts=new Map();
 function setSnapshot(value) {state=value;}
 function selectChat(id) {
   selected=id;
   recentChats=[id,...recentChats.filter(old=>old!==id)].slice(0,64);
   localStorage.setItem(recentKey,JSON.stringify(recentChats));
-}
-function disposeFaces(inPanel) {
-  for(let i=avatars.length-1;i>=0;i--) {
-    if($('panel').contains(avatars[i])!==inPanel) continue;
-    avatars[i].dispose();avatars.splice(i,1);
-  }
 }
 const narrow = matchMedia('(max-width: 960px)');
 const motion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -82,24 +76,26 @@ function action(fn) {
 }
 const byId = (id) => state.bots.find((b) => b.id === id) ?? state.archived.find((b) => b.id === id);
 const current = () => state.chats.find((c) => c.id === selected) || (state.archivedChat?.id === selected ? state.archivedChat : undefined);
-function botFace(id, size, status = 'idle', still = true) {
+function botFace(id, size, status = 'idle', still = true, slot) {
   const a = createBotAvatar({
     identity: id,
     size,
     form: 'solid',
-    static: motion.matches || still,
+    static: still,
     ...(id === 'kbot' ? { shape: 'cube', color: 'sky', eyes: 'round' } : {}),
     state: status,
-  });
+  }, slot);
   a.dataset.bot = id;
   return a;
 }
-function avatar(id, size = 32, status, historical = false) {
+function currentAvatarState(id) {
   const busy = state.live.find((l) => l.bot === id);
-  const a = botFace(id, size, status || (state.pending.some((p) => p.bot === id) ? 'waiting'
-    : busy ? avatarState(busy.phase, busy.label) : 'idle'), historical);
-  if (historical) a.dataset.historical = 'true';
-  avatars.push(a);
+  if (state.pending.some((p) => p.bot === id)) return 'asking';
+  return busy ? avatarState(busy.phase, busy.label) : 'idle';
+}
+function avatar(id, size, slot, status = currentAvatarState(id)) {
+  const a = botFace(id, size, status, false, slot);
+  a.dataset.activityAvatar = '';
   return a;
 }
 // Member centres and face sizes in the sidebar's 54 px portrait frame.
@@ -110,11 +106,11 @@ const portraitPoses = [
   [[27,18,43],[16,34,42],[38,34,42]],
   [[16,18,38],[36,17,38],[17,35,39],[37,35,39]],
 ];
-function chart(c, size) {
+function chart(c, size, slot) {
   const icon = document.createElement('span');
   if (c.kind !== 'group') {
     icon.className = 'avatar';
-    icon.append(avatar(c.members[0], size));
+    icon.append(avatar(c.members[0], size, slot));
     return icon;
   }
   icon.className = 'group-icon';
@@ -124,7 +120,7 @@ function chart(c, size) {
   if (!members.length) icon.textContent = '群';
   members.forEach((id,i) => {
     const [x,y,faceSize] = portraitPoses[members.length][i];
-    const face = botFace(id, Math.round(size * faceSize / 54));
+    const face = botFace(id, Math.round(size * faceSize / 54), 'idle', true, slot && slot+'/'+id);
     face.style.left = (x / 54 * 100) + '%';
     face.style.top = (y / 54 * 100) + '%';
     icon.append(face);
@@ -183,4 +179,4 @@ function controls(p) {
   };
 }
 
-export { $, esc, call, state, selected, setSnapshot, selectChat, recentChats, avatars, drafts, narrow, motion, modeLabels, avatarState, notice, action, byId, current, botFace, avatar, chart, disposeFaces, option, field, select, area, botEngine, botConnection, controls, getTheme, setTheme };
+export { $, esc, call, state, selected, setSnapshot, selectChat, recentChats, drafts, narrow, motion, modeLabels, avatarState, currentAvatarState, notice, action, byId, current, botFace, avatar, chart, option, field, select, area, botEngine, botConnection, controls, getTheme, setTheme };

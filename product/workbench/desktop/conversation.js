@@ -1,4 +1,5 @@
 import { grantChoices } from './grant-choices.mjs';
+import { formatElapsed } from './elapsed.mjs';
 import { replyFiles, previewKind } from './chat-files.mjs';
 import { replyFileRows } from './file-views.js';
 import { appendProgressNotes, foldedNoteIds, liveWorkLog, parallelHeading, processSummary, progressForReplies, visibleSteps } from './work-progress.js';
@@ -9,7 +10,7 @@ import { insertTopicDividers } from './chat-context.js';
 import { transcriptReader } from './transcript-reader.js';
 import { enhanceReport } from './report-preview.js';
 import { createRichRenderer } from './markdown.mjs';
-import { $, esc, call, state, selected, avatars, action, notice, byId, botFace, avatar, chart, modeLabels, botEngine, botConnection, avatarState } from "./view-elements.js";
+import { $, esc, call, state, selected, action, notice, byId, botFace, avatar, chart, modeLabels, botEngine, botConnection, avatarState } from "./view-elements.js";
 export function conversationView({editor, panel, openSettings, schedule, checkImageInput}) {
   let delivery, previewRevision=0;
   const expandedLogs = new Set();
@@ -29,7 +30,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
   function updateElapsed() {
     const el = $('activity');
     if (el) el.lastChild.textContent = el.dataset.started && el.dataset.phase !== 'waiting'
-      ? '本轮已用 ' + Math.max(0, Math.floor((Date.now() - Number(el.dataset.started)) / 1000)) + ' 秒' : '';
+      ? '本轮已用 ' + formatElapsed(Date.now() - Number(el.dataset.started)) : '';
   }
   function showLiveActivity(live) {
     const approval = state.pending[0];
@@ -51,7 +52,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
   function syncFace(slot, id, size, status = 'idle', still = true) {
     const face = slot.firstElementChild;
     if (!id) { if (face) face.remove(); return; }
-    if (face?.dataset.bot !== id) slot.replaceChildren(botFace(id, size, status, still));
+    if (face?.dataset.bot !== id) slot.replaceChildren(botFace(id, size, status, still, still ? undefined : 'live-helper'));
     else if (face.dataset.avatarState !== status) face.update({ state: status });
   }
   function drawSteps(list, steps, faces = true, owner = list.closest('.message')?.dataset.actor) {
@@ -141,7 +142,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
           }))));
         } else body.append(renderMarkdown(m.body));
       }
-      if (byId(id)) el.querySelector('small').prepend(avatar(id, 38, 'idle', true));
+      if (byId(id)) el.querySelector('small').prepend(botFace(id, 38, 'idle', true, 'message/'+c.id+'/'+m.seq));
       const stamp = new Date(m.stamp),
         time = document.createElement('time');
       time.dateTime = stamp.toISOString();
@@ -195,8 +196,8 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     } else if (!state.messages.length && !live) {
       const box = document.createElement('div');
       box.className = 'intro';
-      if (c.kind === 'group') box.append(chart(c, 48));
-      else if (c.members.length) box.append(avatar(c.members[0], 80));
+      if (c.kind === 'group') box.append(chart(c, 48, 'intro'));
+      else if (c.members.length) box.append(avatar(c.members[0], 80, 'intro'));
       const h = document.createElement('h2');
       h.textContent = c.title;
       box.append(h);
@@ -504,8 +505,8 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       const block = $('delta');
       if (!block || block.dataset.actor !== e.bot) { schedule(); return; }
       showLiveActivity(live || e);
-      for (const a of avatars)
-        if (a.dataset.bot === e.bot && !a.dataset.historical)
+      for (const a of document.querySelectorAll('kbot-avatar[data-activity-avatar]'))
+        if (a.dataset.bot === e.bot)
           a.update({
             state: avatarState(e.phase, e.label),
           });
@@ -532,9 +533,8 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         reader.search(); reader.restore(position);
       }, 80);
       const face = el.querySelector('[data-bot]');
-      if (face && face.dataset.phase !== 'streaming') {
+      if (face && face.dataset.avatarState !== 'streaming') {
         face.update({ state: 'streaming' });
-        face.dataset.phase = 'streaming';
       }
     }
   }
@@ -546,7 +546,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
   function streamContents(el, id, text, phase) {
     el.dataset.actor = id;
     const name = document.createElement('small');
-    if (id) name.append(avatar(id, 40, avatarState(phase, state.live.find((l) => l.bot === id)?.label)));
+    if (id) name.append(avatar(id, 40, 'live-author', avatarState(phase, state.live.find((l) => l.bot === id)?.label)));
     name.append(byId(id)?.name || '群聊');
     const body = document.createElement('div');
     body.className = 'stream-text message-body';

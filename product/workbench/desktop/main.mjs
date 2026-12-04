@@ -19,6 +19,7 @@ import { opensWithSystemApp } from './file-types.js';
 import { join } from 'node:path';
 import { describePath, clipboardPaths } from './file-references.mjs';
 import { webLink } from './web-link.mjs';
+import { approvalInbox } from './approval-inbox.mjs';
 const src = (p) => fileURLToPath(new URL(p, import.meta.url));
 const appIcon = src(process.platform === 'win32' ? './icons/kbot.ico' : './icons/kbot.png');
 const sourceApp = Boolean(process.defaultApp);
@@ -40,7 +41,28 @@ async function start() {
     seq = 0,
     quitting = false;
   const requests = new Map();
-  const approvals = new Map();
+  const sourceTrayAlerts = sourceApp && process.platform === 'win32';
+  let balloonPending = false;
+  const inbox = approvalInbox({
+    muted: process.env.KBOT_TEST_NO_NOTIFICATIONS === '1',
+    notify(request) {
+      if (quitting || win?.isFocused()) return;
+      const title = 'KBot · 等待确认';
+      if (sourceTrayAlerts) {
+        // An unpackaged toast can relaunch the Electron executable without the app path.
+        tray.displayBalloon({ title, content: '有待确认的操作，点击查看。', respectQuietTime: true });
+        balloonPending = true;
+        return;
+      }
+      if (!Notification.isSupported()) return;
+      const note = new Notification({ title, body: request.title + ' 中的 ' + request.bot + ' 需要你的决定' });
+      note.on('click', () => {
+        if (inbox.pending.has(request.id)) openChat(request.chat);
+      });
+      note.show();
+      return () => note.close();
+    },
+  });
   async function openChat(chat) {
     if (!win) await createWindow();
     show();
@@ -51,7 +73,7 @@ async function start() {
   function buildTrayMenu() {
     return Menu.buildFromTemplate([
       { label: '打开 KBot', click: show },
-      ...[...approvals.values()].map((a) => ({
+      ...[...inbox.pending.values()].map((a) => ({
         label: '待确认 · ' + a.title + ' · ' + a.bot,
         click: () => openChat(a.chat),
       })),
@@ -60,7 +82,12 @@ async function start() {
   }
   function updateTray() {
     if (!tray || quitting) return;
-    tray.setToolTip(approvals.size ? 'KBot · ' + approvals.size + ' 项待确认' : 'KBot · 数字同事');
+    const count = inbox.pending.size;
+    tray.setToolTip(count ? 'KBot · ' + count + ' 项待确认' : 'KBot · 数字同事');
+    if (!count && balloonPending) {
+      tray.removeBalloon();
+      balloonPending = false;
+    }
     if (process.platform !== 'win32') tray.setContextMenu(buildTrayMenu());
   }
   function invoke(op, args) {
@@ -99,18 +126,10 @@ async function start() {
     if (m.event) {
       const e = m.event;
       if (e.type === 'approval_needed') {
-        approvals.set(e.id, e);
+        inbox.add(e);
         updateTray();
-        if (!win?.isFocused() && Notification.isSupported()) {
-          const note = new Notification({
-            title: 'KBot · 等待确认',
-            body: e.title + ' 中的 ' + e.bot + ' 需要你的决定',
-          });
-          note.on('click', () => openChat(e.chat));
-          note.show();
-        }
       } else if (e.type === 'approval_closed') {
-        approvals.delete(e.id);
+        inbox.remove(e.id);
         updateTray();
       }
       win?.webContents.send('event', m.event);
@@ -123,6 +142,8 @@ async function start() {
     else req.ok(m.value);
   });
   host.on('exit', () => {
+    inbox.clear();
+    updateTray();
     for (const p of requests.values()) p.fail(Error('本机 Host 已退出'));
     requests.clear();
     if (!quitting)
@@ -266,9 +287,17 @@ async function start() {
     });
   }
   tray.on('click', show);
+  if (sourceTrayAlerts) tray.on('balloon-click', async () => {
+    if (quitting || !inbox.pending.size) return;
+    if (inbox.pending.size === 1) return openChat(inbox.pending.values().next().value.chat);
+    if (!win) await createWindow();
+    show();
+    win.webContents.send('event', { type: 'open_team' });
+  });
   powerMonitor.on('resume', () => host?.connected && host.send({ op: 'wake' }));
   app.on('before-quit', () => {
     quitting = true;
+    inbox.clear();
     tray.destroy();
     if (host?.connected) host.disconnect();
   });

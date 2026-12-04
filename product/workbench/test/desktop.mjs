@@ -29,7 +29,7 @@ const debate=debateFixture();
 const packagedExe = process.argv.slice(2).find(a=>!['--handoffs','--debate','--live-team'].includes(a));
 const executable = packagedExe || await sourceRuntime();
 const appArgs = packagedExe ? [] : [fileURLToPath(new URL('..', import.meta.url))];
-const desktopEnv = { ...process.env, KBOT_WORKBENCH_HOME: root };
+const desktopEnv = { ...process.env, KBOT_WORKBENCH_HOME: root, KBOT_TEST_NO_NOTIFICATIONS: '1' };
 const fixtureUser=!liveTeam && process.env.KBOT_MANAGED_LIVE!=='1' ? await mkdtemp(join(tmpdir(),'kbot-desktop-skills-')) : null;
 const fixtureSkills=fixtureUser && join(fixtureUser,'.agents','skills');
 if(fixtureSkills) {
@@ -817,6 +817,13 @@ async function verifyOffline(ev) {
     () => ev('document.querySelector("#decisions").innerText.includes("允许一次")'),
     '未观察到写入决定'
   );
+  assert.ok(await ev(`(() => {
+    const paths = ['#primaryBot', '#head', '#recentList .chat.current', '#delta > small'];
+    const portraits = () => paths.map(path => document.querySelector(path+' kbot-avatar svg'));
+    const before = portraits();
+    document.getElementById('speaker').dispatchEvent(new Event('change'));
+    return portraits().every((svg,i) => svg && svg === before[i]);
+  })()`), '工作台刷新时会话或当前回复的头像动画重新开始');
   await until(() => ev('document.querySelector("#delta .worklog summary")?.textContent.includes("2 条进度说明")'), '两段进度说明未归入接单同事的当前回复');
   assert.ok(await ev('document.querySelector("#delta .worklog").open && document.querySelector("#delta .worklog").innerText.includes("笔记已核对") && ![...document.querySelectorAll("#thread .message-body")].some(el=>el.textContent.includes("我先查看会议笔记。"))'));
   await btn('#delta .worklog button','查看全部经过');
@@ -853,8 +860,10 @@ async function verifyOffline(ev) {
     '文件未交付'
   );
   assert.match(await readFile(minutes, 'utf8'), /图文专员 · 周五/);
+  await ev('window.primaryPortrait = document.querySelector("#primaryBot kbot-avatar svg")');
   await click('primaryBot');
   await until(()=>ev('document.querySelector("#head").innerText.includes("KBot")'),'主 Bot 私聊未打开');
+  assert.ok(await ev('window.primaryPortrait && window.primaryPortrait === document.querySelector("#primaryBot kbot-avatar svg")'), '切换会话时主头像动画重新开始');
   await send('图文专员最近交付了什么？');
   await until(()=>ev('document.querySelector("#thread").innerText.includes("可见工作状态：已回复")'),'主 Bot 没有查到客观工作状态');
   assert.ok(!await ev('document.querySelector("#thread .message:last-child .message-body").textContent.includes("actions.md")'));
@@ -1333,10 +1342,17 @@ async function verifyOffline(ev) {
   await delay(3200);
   assert.equal(dutyChecks, 3);
   await click('openTeamCenter');
+  await until(()=>ev('document.querySelector("#teamCenter [data-kind=duty]")?.innerText.includes("文件或目录变化时")'),'总控未显示文件触发规则');
+  assert.ok(!(await ev('document.querySelector("#teamCenter [data-kind=duty]").innerText')).includes('下次执行'));
   await centerAction('duty','run');
   try {
     await until(()=>ev('document.querySelector("#teamCenter [data-kind=running] .work-plan")?.textContent.includes("核对职责试跑结果")'),'总控未显示职责的实时计划');
     assert.match(await ev('document.querySelector("#teamCenter [data-kind=running]").textContent'),/工具步骤/);
+    const plan='#team-section-active .work-plan';
+    assert.equal(await ev(`document.querySelector('${plan}').open`),false);
+    await ev(`document.querySelector('${plan} summary').click()`);
+    assert.ok(await ev(`document.querySelector('${plan}').open && document.querySelector('${plan} li').getClientRects().length>0`));
+    assert.ok(await ev('document.querySelector("#teamCenter [data-kind=duty] [data-action=edit]").disabled'));
     await ev.capture('team-work-plan');
   } finally {finishDutyReport.resolve();}
   await until(()=>ev('window.kbot.call("teamOverview").then(x=>!x.running.length)'), '试跑仍在执行');
@@ -1701,6 +1717,18 @@ async function verifyOffline(ev) {
   await until(()=>ev("document.querySelector('#panel').textContent.includes('核对当期清单') && document.querySelector('#panel').textContent.includes('工作日 09:15')"),'原职责没有更新');
   await click('primaryBot');
   await until(()=>ev('document.querySelector("#speaker").dataset.chat==="kbot"'),'主 Bot 私聊未打开');
+  await click('openTeamCenter');
+  const dutyCard='#team-section-duties [data-kind=duty]';
+  await until(()=>ev(`document.querySelector('${dutyCard}')?.innerText.includes('工作日 09:15（本机时间）')`),'总控未显示实际日历规则');
+  assert.ok((await ev(`document.querySelector('${dutyCard}').innerText`)).includes('下次执行'));
+  await ev(`document.querySelector('${dutyCard} [data-action=edit]').click()`);
+  assert.equal(await ev('document.querySelector("#form").elements.time.value'),'09:15');
+  await save({frequency:'weekly',weekday:'2',time:'10:30'});
+  await until(()=>ev(`document.querySelector('${dutyCard}').innerText.includes('每周二 10:30')`),'跨会话编辑后未刷新职责规则');
+  await ev(`document.querySelector('${dutyCard} [data-action=edit]').click()`);
+  assert.equal(await ev('document.querySelector("#form").elements.weekday.value'),'2');
+  await click('closeDialog');
+  await click('returnFromTeam');
   await send('保存路径验收报告');
   await until(()=>ev('document.querySelector("#thread .message:last-child .message-body")?.textContent.includes("路径验收报告已登记")'),'缺少原始交付');
   const checkGroup=await invoke('createGroup',{title:'群入口一致性',members:[ids.writer,'kbot']});

@@ -25,6 +25,9 @@ let defaultForm='solid';
 let defaultScheme='light';
 const schemes=Object.freeze(['light','dark']);
 const mounted=new Set();
+// A synchronous renderer may replace a row while keeping the same portrait.
+// Only offer a detached element for reuse until the current render finishes.
+const detachedPortraits=new Map();
 let appearances=new Map();
 
 // One identity is rendered in chat headers, rosters, messages and group portraits.
@@ -78,18 +81,17 @@ function register(){
   if(customElements.get('kbot-avatar'))return;
   customElements.define('kbot-avatar',class extends HTMLElement{
     #input;#config;#bot;#media;#destroyed=false;
-    #gaze=null;#look=null;#expression=null;#timer;
+    #gaze=null;#look=null;#expression=null;#timer;#slot;
     // Only an avatar that names no form follows the default.
-    #refresh=(before,after,reattach)=>{
-      if(reattach){this.#attach();return;}
+    #refresh=(before,after,schemeChanged)=>{
+      if(schemeChanged){this.#bot?.update({scheme:defaultScheme});return;}
       if(before){
         const a=before.get(this.#input.identity),b=after.get(this.#input.identity);
         if(a?.shape===b?.shape&&a?.color===b?.color)return;
       }else if(forms.includes(this.#input.form))return;
       this.update({});
     };
-    #onMedia=()=>this.#attach();
-    initialize(config){this.#input={...config};this.#config=options(this.#input);this.classList.add('kbot-bot-mark');this.setAttribute('aria-hidden','true');this.#layout();}
+    initialize(config,slot){this.#slot=slot;this.#input={...config};this.#config=options(this.#input);this.classList.add('kbot-bot-mark');this.setAttribute('aria-hidden','true');this.#layout();}
     #layout(){
       const c=this.#config,size=c.size+'px';
       Object.assign(this.style,{display:'inline-block',width:size,height:size,lineHeight:'0',flexShrink:'0'});
@@ -110,12 +112,23 @@ function register(){
     #live(){return this.#bot&&!this.#still;}
     connectedCallback(){
       if(this.#destroyed||!this.#config)return;
-      this.#media=matchMedia('(prefers-reduced-motion: reduce)');this.#media.addEventListener('change',this.#onMedia);
+      if(detachedPortraits.get(this.#slot)===this)detachedPortraits.delete(this.#slot);
+      if(this.#bot)return;
+      this.#media=matchMedia('(prefers-reduced-motion: reduce)');
       mounted.add(this.#refresh);this.#attach();
     }
     disconnectedCallback(){
+      if(this.#slot && !this.#destroyed){
+        detachedPortraits.set(this.#slot,this);
+        queueMicrotask(()=>{
+          if(detachedPortraits.get(this.#slot)===this)detachedPortraits.delete(this.#slot);
+          if(!this.isConnected)this.#release();
+        });
+      }else this.#release();
+    }
+    #release(){
       this.#detach();mounted.delete(this.#refresh);clearTimeout(this.#timer);this.#expression=null;
-      this.#media?.removeEventListener('change',this.#onMedia);this.#media=undefined;
+      this.#media=undefined;
     }
     /** Change any of: form, shape, color, eyes, size, state, progress, emphasized, static, playing, maxFrameRate, followPointer. */
     update(patch){
@@ -168,7 +181,23 @@ function register(){
       return this;
     }
     restart(){if(this.isConnected&&this.#config)this.#attach();}
-    dispose(){if(this.#destroyed)return;this.#destroyed=true;this.disconnectedCallback();this.remove();}
+    dispose(){
+      if(this.#destroyed)return;
+      this.#destroyed=true;
+      if(detachedPortraits.get(this.#slot)===this)detachedPortraits.delete(this.#slot);
+      this.remove();
+      if(this.#bot)this.#release();
+    }
   });
 }
-export function createBotAvatar(config){register();const element=document.createElement('kbot-avatar');element.initialize(config);return element;}
+export function createBotAvatar(config,slot){
+  register();
+  const previous=detachedPortraits.get(slot);
+  if(previous && previous.dataset.avatarIdentity===config.identity){
+    detachedPortraits.delete(slot);
+    return previous.update(config);
+  }
+  const element=document.createElement('kbot-avatar');
+  element.initialize(config,slot);
+  return element;
+}

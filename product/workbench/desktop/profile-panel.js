@@ -1,9 +1,10 @@
 import { filePanel } from './file-views.js';
-import { $, esc, call, state, selected, narrow, motion, drafts, action, notice, byId, current, avatar, chart, disposeFaces, controls, field, area, select, option, modeLabels } from "./view-elements.js";
+import { dutyTrigger, nextDutyRun } from './duty-schedule.mjs';
+import { $, esc, call, state, selected, narrow, motion, drafts, action, notice, byId, current, avatar, chart, controls, field, area, select, option, modeLabels } from "./view-elements.js";
 export function profilePanel({forms,refresh,clearComposer,openSettings,previewFile,listFiles}) {
   let panelMode='', inspecting, drawerOpener, refreshFiles, revealSupporting;
   const profileDrafts=new Map();
-  const {modal,confirmAction,botModelFields,bindBotModelFields,groupEditor,dutyEditor,calendarLabel}=forms;
+  const {modal,confirmAction,botModelFields,bindBotModelFields,groupEditor,dutyEditor}=forms;
   function drawerFocus() {
     const overlay =
       narrow.matches && !document.querySelector('aside').hidden && !$('workspace').hidden;
@@ -22,7 +23,6 @@ export function profilePanel({forms,refresh,clearComposer,openSettings,previewFi
     if (state) refresh().catch(e => notice(e.message));
   });
   function clearDrawer() {
-    disposeFaces(true);
     $('profileActions').hidden = true;
     $('panel').replaceChildren();
   }
@@ -57,7 +57,7 @@ export function profilePanel({forms,refresh,clearComposer,openSettings,previewFi
     $('panelTitle').textContent = b ? 'Bot 资料与设置' : '群聊资料与设置';
     const identity = document.createElement('div');
     identity.className = 'identity';
-    identity.append(b ? avatar(b.id, 56) : chart(c, 44));
+    identity.append(b ? avatar(b.id, 56, 'profile') : chart(c, 44, 'profile-group'));
     const title = document.createElement('div');
     title.innerHTML =
       '<strong>' +
@@ -215,9 +215,7 @@ export function profilePanel({forms,refresh,clearComposer,openSettings,previewFi
     if (panelMode === 'jobs') {
       for (const d of state.duties.filter((d) => !inspecting || d.bot === inspecting)) {
         line(d.goal + ' · ' + d.state);
-        line(
-          byId(d.bot)?.name + ' · ' + (d.kind === 'watch' ? d.path : (d.calendar ? calendarLabel(JSON.parse(d.calendar))+' · 下次 ' : '')+ new Date(d.due).toLocaleString())
-        );
+        line([byId(d.bot)?.name,dutyTrigger(d),nextDutyRun(d)].filter(Boolean).join(' · '));
         button('编辑职责', () => dutyEditor(d.bot,d));
         button(d.enabled ? '暂停' : '恢复', () =>
           call('toggleDuty', { id: d.id, enabled: !d.enabled })
