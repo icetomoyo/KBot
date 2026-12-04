@@ -1,4 +1,4 @@
-import { action, call, esc } from './view-elements.js';
+import { action, call, esc, selected } from './view-elements.js';
 
 const tokens = value => Number(value ?? 0).toLocaleString('zh-CN');
 function size(bytes) {
@@ -50,7 +50,8 @@ export function drawUsage(body) {
         items.map(item=>[label(item),tokens(item.inputTokens),tokens(item.outputTokens),tokens(item.cacheReadTokens)]));
       report.innerHTML='<div class="provider-stats">'+cards.map(([label,n])=>'<div><small>'+label+'</small><b>'+n+'</b></div>').join('')+'</div>'+
         dailyTrend(stats.daily)+ranking('按同事','同事',stats.byBot,b=>b.name || b.bot)+
-        ranking('按模型','供应商 / 模型',stats.byModel,m=>[m.provider,m.model].filter(Boolean).join(' / ') || '未记录模型');
+        ranking('按模型','供应商 / 模型',stats.byModel,m=>[m.provider,m.model].filter(Boolean).join(' / ') || '未记录模型')+
+        table('按工具',['工具','调用','失败'],stats.byTool.map(t=>[t.name,tokens(t.calls),tokens(t.failed)]));
       report.dataset.days=days;
     } catch(error) {
       if(request===revision) report.textContent=error.message;
@@ -76,7 +77,11 @@ export function drawBackup(body,confirmAction) {
       '<section class="settingrow"><h3>导出备份</h3><div><p>ZIP 包含对话数据库和同事工作区。</p>'+
       '<label class="backup-credentials"><input type="checkbox" id="backupCredentials">包含本机 API 密钥</label>'+
       '<button id="exportBackup" class="soft">导出 ZIP…</button><p class="backup-result" role="status"></p></div></section>'+
-      '<details><summary>如何在本机恢复备份</summary><p>先从托盘退出 KBot。将当前数据目录改名留存，再在原位置创建空目录。解压备份，将 workbench.sqlite 和 bots/ 放入新目录。若备份包含 auth.json，一并放入；否则启动后可重新填写密钥。使用原来的数据目录路径重新启动 KBot。</p></details>';
+      '<details><summary>如何在本机恢复备份</summary><p>先从托盘退出 KBot。将当前数据目录改名留存，再在原位置创建空目录。解压备份，将 workbench.sqlite 和 bots/ 放入新目录。将备份中的 kodax-host/ 和 auth.json 一并放回对应位置，未随备份导出的凭据可在启动后重新填写。使用原来的数据目录路径重新启动 KBot。</p></details>';
+    const diagnostics=document.createElement('button');
+    diagnostics.textContent='导出脱敏诊断…';diagnostics.className='soft';
+    diagnostics.onclick=action(async()=>{const path=await call('exportDiagnostics',{chat:selected});if(path)panel.querySelector('.backup-result').textContent='已导出到 '+path;});
+    panel.append(diagnostics);
     const credentials=panel.querySelector('#backupCredentials');
     credentials.disabled=!info.hasCredentials;
     if(!info.hasCredentials) credentials.parentElement.title='本机未保存 API 密钥';

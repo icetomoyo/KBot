@@ -1,3 +1,4 @@
+import {redactDiagnostics} from './diagnostics.mjs';
 import { dutyPrompt } from './duty-turn.mjs';
 import {numberedStatement} from './close-debate.mjs';
 import { groupPlan } from './group-plan.mjs';
@@ -61,6 +62,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     lastCompleted = new Map(),
     live = new Map();
   let closed = false;
+  let pagedItem;
   s.db.exec(
     'CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY,v TEXT); CREATE TABLE IF NOT EXISTS suggestions(duty TEXT,topic TEXT,chat TEXT,bot TEXT,body TEXT,state TEXT,PRIMARY KEY(duty,topic)); CREATE TABLE IF NOT EXISTS files(chat TEXT,path TEXT,PRIMARY KEY(chat,path));'
   );
@@ -156,7 +158,25 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   const { judge, choices, connection, publicBot } = modelSettings;
   const assignments=teamAssignments({s,work,queue,bot,publicBot,parts,drain,changed,redact:auth.redact,guard:readablePathGuard(root,privatePaths)});
   const teamOperations=createTeamOperations({s,bot,active,queue,assignments,stop,drain,changed});
-  const checkpoints = chatCheckpoints({s,active,changed,drain,reset:async key=>{
+  const checkpoints = chatCheckpoints({s,active,changed,drain,nativeCompact:chatId=>{
+    const sessionId=s.sessionBinding(chatId,chatId)?.get(), owner=bot(chatId);
+    if(!host || !sessionId || owner?.engine!=='kodax')return;
+    const c=connection(owner);
+    return async()=>{
+      let limit=contextUsage.get(chatId)?.limit;
+      const record=usage.events(chatId,owner,'compact',c);
+      const result=await host.compact(sessionId,event=>{
+        if(event.type==='context_snapshot')limit=event.limit;
+        else record(event);
+      },c);
+      if(result.compacted){
+        if(limit>0)contextUsage.set(chatId,{used:result.tokensAfter,limit,ratio:result.tokensAfter/limit,source:'host'});
+        else contextUsage.delete(chatId);
+        changed();
+      }
+      return result;
+    };
+  },reset:async key=>{
     await resetSession(key);
     contextUsage.delete(key.chatId);
   },redact:auth.redact,clock,summarize:(chatId,members,previous,text,signal)=>{
@@ -309,7 +329,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       turnId:entry.turnId, progress:entry.progress });
   }
   const overview=teamOverview({s,pending,active,live,redact:auth.redact});
-  const permit = toolPolicy({ bot, chat, engineFor, connection, judgeBot: () => judge() && s.one('SELECT id AS connection,engine FROM connections WHERE id=?', judge()), auth, pending, event, changed, activity, usageEvents:usage.events, clock });
+  const permit = toolPolicy({bot,chat,engineFor,auth,pending,event,changed,activity,clock});
   const botAdmin = botAdministration({s,bot,work,modelSettings,pending,management,defaultNewBotMode,setDefaultNewBotMode,
     botCreation,prepareProfile,writeProfiles,saveBot});
   const execute = turnRunner({
@@ -466,7 +486,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           goal: text,
           links,
           chain: [member.id],
-          denied: new Set(), review: { denials: 0 },
+          denied: new Set(),
           signal: controller.signal,
           deferReplyStream: Boolean(scheduled),
           duty: scheduled?.id,
@@ -798,6 +818,32 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       const names=new Set(JSON.parse(s.one('SELECT v FROM settings WHERE k=?',key)?.v || '[]'));
       if(enabled)names.delete(name);else names.add(name);
       s.run('INSERT OR REPLACE INTO settings VALUES(?,?)',key,JSON.stringify([...names]));catalogs.delete(botId);integrationVersion++;changed();
+    },
+    async longItems(chatId){
+      const sessionId=s.sessionBinding(chatId,chatId)?.get();
+      return sessionId && host?host.longItems(sessionId):[];
+    },
+    async itemPage({chat:chatId,itemId,part,cursor}){
+      const sessionId=s.sessionBinding(chatId,chatId)?.get();
+      if(!sessionId || !host)throw Error('此会话没有可读取的 Host 条目');
+      if(!['text','output'].includes(part))throw Error('条目类型无效');
+      let offset=0;
+      if(cursor){
+        if(!pagedItem || cursor.id!==pagedItem.id || pagedItem.sessionId!==sessionId || pagedItem.itemId!==itemId || pagedItem.part!==part ||
+          !Number.isSafeInteger(cursor.offset) || cursor.offset<0)throw Error('条目已变更，请重新打开');
+        offset=cursor.offset;
+      }else{
+        const raw=await host.readItem(sessionId,itemId,part);
+        pagedItem={id:randomUUID(),sessionId,itemId,part,text:auth.redact(raw)};
+      }
+      const {id,text}=pagedItem;
+      const end=Math.min(text.length,offset+16000);
+      return {text:text.slice(offset,end),total:text.length,...(end<text.length && {nextCursor:{id,offset:end}})};
+    },
+    async diagnostics({chat:chatId}={}){
+      const sessionId=chatId && s.sessionBinding(chatId,chatId)?.get();
+      const result=await host.diagnostics(sessionId);
+      return redactDiagnostics(result,auth.redact,root);
     },
     async listGrants({botId}={}){
       const result=await host.query('permission.grant.list');

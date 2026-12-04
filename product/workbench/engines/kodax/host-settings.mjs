@@ -2,6 +2,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {join} from 'node:path';
 import {createCustomProvider,createStoredProviderApiKeyReader,getModelCapabilities,getProvider,isProviderName,
   registerModelProvider,runWithProviderCredential,verifyProviderCredential} from '@kodax-ai/kodax/llm';
+import {readItem,sessionUsage,statsPages} from './host-runtime.mjs';
 import {nativeSkills} from './host-skills.mjs';
 import {profile} from './host-turn.mjs';
 
@@ -17,7 +18,7 @@ function config(c) {
 
 export async function profileAdapter(root,engine) {
   const host=await profile(root);
-  const query=(method,params={})=>host.client.call(method,params);
+  const query=(method,params={})=>host.call(method,params);
   const {command}=host;
   const reader=createStoredProviderApiKeyReader(join(root,'kodax-host','auth.json'));
   const presets=engine.listProviders();
@@ -42,12 +43,26 @@ export async function profileAdapter(root,engine) {
       if(remove) await command('provider.custom.remove',{name});
     } catch(error){if(error.kodaxCode!=='not_found')throw error;}
   }
+  async function recoveryAlias(c) {
+    if(c.provider!=='deepseek')return;
+    const name=config(c).name+'-chat';
+    if((await query('provider.custom.list')).items.some(item=>item.name===name))return name;
+  }
+  async function forget(c,remove) {
+    const alias=await recoveryAlias(c);
+    if(alias)await forgetName(alias,remove);
+    await forgetName(config(c).name,remove);
+  }
   async function syncConnection(c) {
     const provider=config(c);
     if(c.credentialSource!=='env'){
       await command('provider.custom.upsert',{provider});
-      if(c.apiKey) await command('provider.key.set',{provider:provider.name,key:c.apiKey});
-    } else await forgetName(provider.name,true);
+      if(c.apiKey){
+        await command('provider.key.set',{provider:provider.name,key:c.apiKey});
+        const alias=await recoveryAlias(c);
+        if(alias)await command('provider.key.set',{provider:alias,key:c.apiKey});
+      }
+    } else await forget(c,true);
     await loadEfforts(c);
   }
   async function verifyConnection(c) {
@@ -64,7 +79,28 @@ export async function profileAdapter(root,engine) {
     const {items}=await query('provider.custom.list');
     for(const item of items)if(/^kbot-workbench-[a-f0-9]{64}(?:-chat)?$/.test(item.name))await forgetName(item.name,true);
   }
+  async function compact(sessionId,onEvent,connection){
+    const result=await command('session.compact',{sessionId});
+    try{await sessionUsage(host.client,sessionId,null,onEvent,connection);}
+    catch{onEvent?.({type:'stats_unavailable'});}
+    return result;
+  }
+  async function longItems(sessionId){
+    let items=[];
+    const sub=await host.client.observeSession(sessionId,{onView:view=>{
+      items=view.items.filter(i=>i.textTotal || i.tool?.outputSaved).map(i=>({id:i.id,label:i.tool?.name || i.type,
+        total:i.textTotal,part:i.tool?.outputSaved?'output':'text'}));
+    }});
+    sub.close();return items;
+  }
+  async function diagnostics(sessionId){
+    const {entries}=await query('host.logs');
+    if(!sessionId)return {logs:entries};
+    const [session,{stats},tools]=await Promise.all([query('session.diagnostics',{sessionId}),
+      query('stats.get',{sessionId}),statsPages(host.client,'stats.tools',sessionId)]);
+    return {logs:entries,session:session.diagnostics,stats,tools:tools.map(({name,state,result})=>({name,state,result}))};
+  }
   const skills=await nativeSkills(root,query);
-  return {...engine,discoverSkillCatalog:skills.discoverSkillCatalog,listProviders:()=>providers,hostSettings:{skillsHome:skills.home,migrateSkillLinks:skills.migrateLinks,query,command,savedKey,syncConnection,forget:(c,remove)=>forgetName(config(c).name,remove),retireRunProviders,verifyConnection,
+  return {...engine,discoverSkillCatalog:skills.discoverSkillCatalog,listProviders:()=>providers,hostSettings:{compact,diagnostics,longItems,readItem:(sessionId,itemId,part)=>readItem(host.client,sessionId,itemId,part),skillsHome:skills.home,migrateSkillLinks:skills.migrateLinks,query,command,savedKey,syncConnection,forget,retireRunProviders,verifyConnection,
     route:c=>c.credentialSource==='env'?c.provider:config(c).name,efforts:id=>efforts.get(id)}};
 }

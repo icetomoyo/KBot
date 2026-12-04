@@ -141,15 +141,18 @@ test('连接检查只发送一次；失败脱敏，独立裁判与执行连接�
   await assert.rejects(app.testConnection(actor), { message: '拒绝 [已隐藏]' });
   app.saveBot({ id: 'kbot', name: 'KBot', connection: actor, mode: 'auto[llm]' });
   app.setJudge(judge);
-  await app.run({ chat: 'kbot', text: '写一份' });
+  async function approved(text){
+    const result=app.run({chat:'kbot',text});
+    while(!app.snapshot().pending.length)await new Promise(r=>setTimeout(r,5));
+    app.decide({id:app.snapshot().pending[0].id,chat:'kbot',allow:true});return result;
+  }
+  await approved('写一份');
   assert.equal(app.snapshot().judgeConnection, judge);
   app.removeConnection(judge);
-  await app.run({ chat: 'kbot', text: '再写一份' });
+  await approved('再写一份');
   assert.deepEqual(calls, [
     ['actor', true],
     ['actor', true],
-    ['actor', false],
-    ['judge', false],
     ['actor', false],
     ['actor', false],
   ]);

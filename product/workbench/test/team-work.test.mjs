@@ -496,13 +496,13 @@ test('普通群编辑遵守本人权限，完全访问可在原群加入并更�
     const group=app.createGroup({title:mode,members:[owner]});
     action={group,addMembers:[owner,actor]};
     const run=app.run({chat:actor,text:'加入原群'});
-    if(mode==='ask-on-write'){
+    if(mode!=='full-access'){
       await until(()=>app.snapshot(actor).pending.length===1);
       assert.deepEqual(app.snapshot().chats.find(c=>c.id===group).members,[owner]);
       app.decide({chat:actor,id:app.snapshot(actor).pending[0].id,allow:true});
     }
     assert.deepEqual(JSON.parse(await run).members,[owner,actor]);
-    assert.equal(judgments,mode==='full-access'?0:1);
+    assert.equal(judgments,0);
   }
   app.saveBot({id:'kbot',name:'KBot',mode:'full-access'});
   const group=app.createGroup({title:'私聊核对',members:[owner]});

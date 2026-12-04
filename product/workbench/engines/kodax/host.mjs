@@ -41,7 +41,14 @@ export async function openWorkbenchHost(root, activate) {
     await host.close();
     throw error;
   }
-  const command = (method, params) => client.call(method,{...params,requestId:randomUUID()});
+  const call=async(method,params)=>{
+    try{return await client.call(method,params);}
+    catch(error){
+      if(error.kodaxCode==='internal' && error.incidentId)throw Object.assign(Error(error.message+'（事件编号 '+error.incidentId+'）',{cause:error}),{kodaxCode:error.kodaxCode,incidentId:error.incidentId});
+      throw error;
+    }
+  };
+  const command=(method,params)=>call(method,{...params,requestId:randomUUID()});
 
   async function useSession(turn, policy, run) {
     const binding = turn.sessionBinding;
@@ -126,7 +133,12 @@ export async function openWorkbenchHost(root, activate) {
     try { return await useSession(turn,policy,run); }
     finally { busy.delete(id); }
   }
-  return {client,command,withSession,close:async() => {client.close(); await host.close();}};
+  return {client,call,command,withSession,
+    forkSession:params=>command('session.fork',params),rewindSession:params=>command('session.rewind',params),
+    selectBranch:params=>command('session.branch.select',params),openSideChat:params=>command('session.side.open',params),
+    goalGet:params=>call('session.goal.get',params),goalCreate:params=>command('session.goal.create',params),
+    goalPause:params=>command('session.goal.pause',params),goalResume:params=>command('session.goal.resume',params),goalClear:params=>command('session.goal.clear',params),
+    close:async() => {client.close(); await host.close();}};
 }
 
 export async function waitForRun(client,runId) {

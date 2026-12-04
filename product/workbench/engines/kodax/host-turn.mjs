@@ -5,10 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openWorkbenchHost,waitForRun } from './host.mjs';
 import { hostTools } from './host-tools.mjs';
-import { shellEnvironment } from './managed.mjs';
+import { shellEnvironment } from './native-tools.mjs';
 import { RunSkillRegistry } from './skills.mjs';
 import { resolveToolOutputDir } from '@kodax-ai/kodax/coding';
 import { shellOutput } from './shell-output.mjs';
+import {readItem,sessionUsage} from './host-runtime.mjs';
 import { reportUsage } from './token-usage.mjs';
 
 const profiles=new Map();
@@ -65,7 +66,7 @@ async function execute(host,turn,instructions) {
   if (provider!==connection.hostProvider && provider!==connection.provider) {
     await host.command('provider.custom.upsert',{provider:{
       name:provider,model:connection.model,protocol:connection.protocol,baseUrl:connection.baseUrl,
-      apiKeyEnv:'KBOT_'+createHash('sha256').update(provider).digest('hex').toUpperCase(),
+      apiKeyEnv:connection.apiKeyEnv || 'KBOT_'+createHash('sha256').update(provider).digest('hex').toUpperCase(),
       imageInput:!!connection.imageInput,
       ...(connection.contextWindow && {contextWindow:connection.contextWindow}),
       ...(connection.maxOutputTokens && {maxOutputTokens:connection.maxOutputTokens}),
@@ -76,7 +77,10 @@ async function execute(host,turn,instructions) {
   const policy={tools:[...entries.keys()],interactions:'wait',prompt:{kodaxGuidance:'omit'},
     agentProfile:{id:bot.id,name:bot.name,surface:'kbot',version:'1',instructions}};
   return host.withTools(turn,()=>host.withSession(turn,policy,async ({client,command,sessionId,resumed})=>{
-    const patch={provider,model:connection.model,workMode:'agent',permissionMode:
+    const patch={provider,model:connection.model,workMode:'agent',
+      ...(turn.sessionBinding && turn.compactionTriggerPercent!=null && {compactionTriggerPercent:turn.compactionTriggerPercent}),
+      ...(turn.sessionBinding && turn.compactionTriggerTokens!=null && {compactionTriggerTokens:turn.compactionTriggerTokens}),
+      autoModeClassifierModel:turn.classifierModel ?? null,permissionMode:
       bot.mode==='auto[llm]'?'auto':bot.mode==='full-access'?'full-access':'accept-edits',
       effort:!bot.effort || bot.effort==='default'?(connection.defaultEffort ?? (connection.reasoning?'medium':null)):bot.effort,
       shellExecution:{version:1,shell:{kind:process.platform==='win32'?'cmd':'bash',profile:'none'},environment:shellEnvironment()}};
@@ -93,7 +97,8 @@ async function execute(host,turn,instructions) {
     let observation;
     try {
       let plan='',outputLimit=false;
-      const seen=new Map();
+      const seen=new Map(),truncated=new Map();
+      let lastAssistantId;
       const started=new Set();
       const render=view=>{
         for (const item of view.items) {
@@ -102,6 +107,8 @@ async function execute(host,turn,instructions) {
             outputLimit=true;
             stop();
           }
+          if(item.type==='assistant')lastAssistantId=item.id;
+          if(item.textTotal>item.text.length){truncated.set(item.id,item);continue;}
           if (item.type==='assistant' || item.type==='thinking') {
             const previous=seen.get(item.id) ?? '';
             if (item.text===previous) continue;
@@ -127,21 +134,31 @@ async function execute(host,turn,instructions) {
           plan=JSON.stringify(todos);
           turn.onEvent?.({type:'plan_update',items:todos});
         }
-        const used=view.activity?.context?.tokenCount,limit=view.contextBudget?.contextWindow;
+        const budget=view.contextBudget ?? view.activity?.contextBudget;
+        const used=view.activity?.context?.tokenCount,limit=budget?.contextWindow;
         if (used>0 && limit>0) turn.onEvent?.({type:'context_snapshot',used,limit,ratio:used/limit});
       };
       turn.syncView=async()=>{(await client.observeSession(sessionId,{onView:render})).close();};
       observation=await client.observeSession(sessionId,{onView:render});
       const {outcome}=await waitForRun(client,runId);
       await turn.syncView();
+      let recorded=false;
+      try{recorded=await sessionUsage(client,sessionId,runId,turn.onEvent,{...connection,hostProvider:provider});}
+      catch{turn.onEvent?.({type:'stats_unavailable'});}
+      if(!recorded)reportUsage(outcome?.usage,turn.onEvent);
       if (outputLimit) throw Error('模型达到输出上限，回复未完成');
-      reportUsage(outcome?.usage,turn.onEvent);
       turn.signal?.throwIfAborted();
       if (turn.finishWithoutReply?.()) return '';
       if (outcome?.status!=='completed' || outcome.limitReached)
         throw Error(turn.redact(outcome?.failure?.safeMessage || outcome?.message || 'Host 回合未完成'));
+      let finalText=outcome.finalText ?? '';
+      if(lastAssistantId && (outcome.finalTextTruncated || truncated.has(lastAssistantId))){
+        finalText=await readItem(client,sessionId,lastAssistantId);
+        const previous=seen.get(lastAssistantId) || '';
+        if(finalText.startsWith(previous))turn.output.push(finalText.slice(previous.length));
+      }
       turn.output.finish();
-      return turn.redact(outcome.finalText ?? '');
+      return turn.redact(finalText);
     } finally {
       observation?.close();
       turn.signal?.removeEventListener('abort',stop);
@@ -175,7 +192,14 @@ export async function runHostTurn(input,providerName,instructions,toolFailure) {
     if (!containsToolEnvelope(result) && !turn.output.malformed) return result;
     const formatError=()=>Object.assign(Error('模型返回的工具调用格式有误，本轮未形成答复。'),{code:'E_TOOL_FORMAT'});
     if (turn.replayUnsafe || (turn.attemptedTool && !turn.recovery)) throw formatError();
-    const retryTools=turn.attemptedTool ? tools.filter(tool=>tool.effect==='read') : tools;
+    const retryTools=turn.attemptedTool ? tools.flatMap(tool=>{
+      if(tool.effect==='read')return [tool];
+      if(!tool.readonlyActions?.length)return [];
+      const schema=tool.inputSchema,action=schema.properties.action;
+      if(!action)return [];
+      return [{...tool,effect:'read',allowedActions:tool.readonlyActions,inputSchema:{...schema,
+        properties:{...schema.properties,action:{...action,enum:tool.readonlyActions}}}}];
+    }) : tools;
     const correction='上一次将工具调用写成了正文。请使用结构化工具调用，已有足够依据时直接回答。';
     const retry={...turn,entries:new Map(retryTools.map(t=>[t.name,t])),tools:retryTools,receipts:new Map(),
       messages:[...turn.messages,{role:'user',content:correction+(turn.readEvidence?.length?'\n本轮已取得的只读回执：'+JSON.stringify(turn.readEvidence):'')}],

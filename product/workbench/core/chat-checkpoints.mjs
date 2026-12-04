@@ -6,8 +6,8 @@ const formal = `seq NOT IN (SELECT n.value FROM reply_links l JOIN messages r ON
 const keepMessages = 6;
 const batchChars = 12000;
 
-export function chatCheckpoints({ s, active, changed, drain, reset, summarize, redact, clock }) {
-  const latest = chat => s.one('SELECT * FROM chat_checkpoints WHERE chat=? ORDER BY cutoffSeq DESC,createdAt DESC LIMIT 1', chat);
+export function chatCheckpoints({ s, active, changed, drain, reset, summarize, nativeCompact, redact, clock }) {
+  const latest = chat => s.one("SELECT * FROM chat_checkpoints WHERE chat=? AND title<>'Host 压缩' ORDER BY cutoffSeq DESC,createdAt DESC LIMIT 1", chat);
   const list = chat => s.all('SELECT cutoffSeq,kind,createdAt,title FROM chat_checkpoints WHERE chat=? ORDER BY cutoffSeq,createdAt', chat);
   const history = (chat, cutoff) => s.all(`SELECT m.seq,m.author,m.body,p.layout FROM (
     SELECT * FROM messages WHERE chat=? AND seq>? AND ${formal} ORDER BY seq DESC LIMIT 80
@@ -18,7 +18,8 @@ export function chatCheckpoints({ s, active, changed, drain, reset, summarize, r
     if (active.has(chat)) throw Error('请先等待本对话的工作结束');
     const previous = latest(chat);
     const since = previous?.cutoffSeq ?? 0;
-    const retain = kind === 'compact' ? keepMessages : 0;
+    const native=kind==='compact' && nativeCompact?.(chat);
+    const retain = kind === 'compact' && !native ? keepMessages : 0;
     const cutoff = s.one(`SELECT seq FROM messages WHERE chat=? AND seq>? AND ${formal}
       ORDER BY seq DESC LIMIT 1 OFFSET ?`, chat, since, chat, retain)?.seq;
     if (!cutoff) {
@@ -32,7 +33,10 @@ export function chatCheckpoints({ s, active, changed, drain, reset, summarize, r
     changed();
     try {
       let summary = kind === 'compact' && previous?.kind === 'compact' ? previous.summary : '';
-      if (kind === 'compact') {
+      if(native){
+        const result=await native();
+        if(!result.compacted)return result;
+      }else if (kind === 'compact') {
         let batch = '';
         // Bound each model request even when an old message spans many pages.
         const flush = async () => {
@@ -56,11 +60,11 @@ export function chatCheckpoints({ s, active, changed, drain, reset, summarize, r
         if (batch) await flush();
       }
       controller.signal.throwIfAborted();
-      await reset({ chatId:chat });
+      if(!native)await reset({ chatId:chat });
       controller.signal.throwIfAborted();
       s.atomic(() => {
-        s.run('INSERT INTO chat_checkpoints(id,chat,cutoffSeq,kind,summary,createdAt) VALUES(?,?,?,?,?,?)',
-          id, chat, cutoff, kind, summary, clock());
+        s.run('INSERT INTO chat_checkpoints(id,chat,cutoffSeq,kind,summary,createdAt,title) VALUES(?,?,?,?,?,?,?)',
+          id, chat, cutoff, kind, summary, clock(),native?'Host 压缩':'');
         // tool_notes are transient reminders without a message FK.
         s.run('DELETE FROM tool_notes WHERE chat=?', chat);
       });

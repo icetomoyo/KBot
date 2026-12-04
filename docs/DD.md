@@ -25,11 +25,21 @@
 
 ### 引擎、权限和回合生命周期
 
-Host 从 `engines/registry.mjs` 装配适配器。私聊、群内选人和发言、受托执行、长期职责均按接单 Bot 的 `engine` 路由。连接属于对应引擎；自行登录的引擎可在没有工作台 API Key 的情况下接单。独立裁判若已配置，使用裁判连接所属的引擎。清空会话和归档 Bot 分别向适配器传递会话或身份范围的重置通知。
+Host 从 `engines/registry.mjs` 装配适配器。私聊、群内选人和发言、受托执行、长期职责均按接单 Bot 的 `engine` 路由。连接属于对应引擎；自行登录的引擎可在没有工作台 API Key 的情况下接单。自动审批使用 Host 的分类模型设置。清空会话和归档 Bot 分别向适配器传递会话或身份范围的重置通知。
 
-原生 Shell 经 SDK 判定为只读且能够核对本机作用范围时可直接运行，例如工作目录下的普通列目录命令。重定向、复合语句和无法核对作用范围的命令按 exec 走权限策略。自动裁判返回 allow、ask 或 deny 的 JSON，无法解析时询问本人。同一工作回合连续三次裁判拒绝，从第三次起由本人审批，已被本人拒绝的相同动作仍保持拒绝。
+原生 Shell 经 SDK 判定为只读且能够核对本机作用范围时可直接运行，例如工作目录下的普通列目录命令。重定向、复合语句和无法核对作用范围的命令按 exec 走权限策略。`auto[llm]` 映射为原生 `permissionMode: 'auto'`。Host 按已配置的模型审查调用，并通过同一审批卡请求本人决定。
 
 Bot 资料保存思考强度，默认继承模型配置。rc.7 用 `edit({edits})` 暴露批量编辑，用 `todo_list({id})` 暴露单项查询；底层原生别名也纳入闸门。撤销使用 SDK 本轮的文件备份，文件交付取实际还原路径。临时 Session 完成后清理。
+
+### 历史、用量和诊断
+
+一对一私聊保留原 Host Session，自动压缩沿用该 Session 的 `compactionTriggerPercent` 与 `compactionTriggerTokens`。手动整理调用 `session.compact`，实际压缩后将 `tokensAfter` 显示在上下文水位中，并在时间线上登记检查点。短历史可能无需压缩。群聊继续按参与人的工作台消息生成摘要。
+
+`stats.requests` 提供模型、请求开始时间与缓存用量，`usage_ledger` 按 Host 请求 ID 去重。`stats.tools` 的调用结果在临时 Session 释放前入库。用量页可按同事、模型、工具和日期查看。对话水位取自 Host 视图的 `contextBudget` 和 `stats.get` 的根上下文。
+
+带 `textTotal` 的截断条目和保存的工具结果通过 `item.read` 按游标取回，完整脱敏后供桌面分段查看。`web_fetch` 遵循 SDK 的 24 KiB 输出上限。设置页可导出 `host.logs` 与 `session.diagnostics` 的结构化状态、计数及故障标识。Host 内部错误保留 `incidentId` 以便核对。
+
+引擎提供 `forkSession`、`rewindSession`、`selectBranch`、`openSideChat` 和目标管理接口，供后续 Phase 4 接入。
 
 ## 每个 Bot 共享的工作方式
 

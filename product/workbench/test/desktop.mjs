@@ -1821,7 +1821,7 @@ async function verifyOffline(ev) {
   try {
     await click('contextGauge');
     await click('compactChat');
-    await until(async () => (await snapshot()).checkpoints.some(c => c.kind === 'compact'), '桌面压缩未保存摘要');
+    await until(async () => (await snapshot()).checkpoints.some(c => c.kind === 'compact') || await ev('document.querySelector("#notice").innerText.includes("目前无需压缩")'), '桌面未显示 Host 压缩结果');
   } finally { verifyCheckpoint = false; }
   await click('contextGauge');
   await click('startNewTopic');
@@ -1886,10 +1886,14 @@ async function verifyOffline(ev) {
   }
   await btn('#panel .file-group:first-of-type .file-action','预览');
   await until(()=>ev('document.querySelector("#delivery").open && document.querySelector("#deliveryBody h1")?.textContent==="附件验收日报"'),'日报未打开 Markdown 预览');
-  await click('closeDelivery');
-  await ev('const q=document.querySelector(".file-filter");q.value="ctx";q.dispatchEvent(new Event("input"))');
-  assert.deepEqual(await ev('[...document.querySelectorAll("#panel .file-name")].map(n=>n.textContent)'),['ctx.py']);
-  await btn('#panel .file-action','预览');
+  const filtered=await ev(`(() => {
+    document.querySelector('#closeDelivery').click();
+    const filter=document.querySelector('.file-filter');filter.value='ctx';filter.dispatchEvent(new Event('input'));
+    const files=[...document.querySelectorAll('#panel .file-name')].map(n=>n.textContent);
+    document.querySelector('#panel .file-action').click();
+    return files;
+  })()`);
+  assert.deepEqual(filtered,['ctx.py']);
   await until(()=>ev('document.querySelector("#delivery").open && document.querySelector("#deliveryBody").textContent.includes("辅助脚本")'),'脚本无法预览');
   await click('closeDelivery'); await click('dismiss');
   await send('绘制附件样图');

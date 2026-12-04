@@ -24,6 +24,30 @@ export function contextControls({editor,refresh}) {
     const disabled=inFlight.has(selected) || state.busyChats.includes(selected) || !state.messages.length;
     compact.disabled=$('startNewTopic').disabled=disabled;
   }
+  const history=$('longItems'),entries=history.querySelector('div');
+  history.ontoggle=action(async()=>{
+    entries.replaceChildren();
+    if(!history.open)return;
+    const chat=selected, items=await call('longItems',chat);
+    if(chat!==selected || !history.open)return;
+    if(!items.length)entries.textContent='此会话暂无长输出。';
+    for(const item of items){
+      const button=document.createElement('button'),output=document.createElement('pre');
+      button.textContent=item.label+(item.total?' · '+item.total+' 字符':'');
+      let cursor;
+      button.onclick=action(async()=>{
+        button.disabled=true;
+        try{
+          const page=await call('itemPage',{chat,itemId:item.id,part:item.part,cursor});
+          if(chat!==selected)return;
+          cursor=page.nextCursor;output.append(document.createTextNode(page.text));
+          button.textContent=cursor?'读取下一页':'已读完';button.disabled=!cursor;
+        }catch(error){button.disabled=false;throw error;}
+      });
+      entries.append(button,output);
+    }
+  });
+  $('contextMenu').addEventListener('toggle',()=>{if(!$('contextMenu').matches(':popover-open'))history.open=false;});
   for (const op of ['compactChat','startNewTopic']) {
     $(op).onclick=action(async () => {
       const chat=selected, recover=op==='compactChat' && state.contextUsage?.overflow;
@@ -34,6 +58,7 @@ export function contextControls({editor,refresh}) {
         const changed=await call(op,chat);
         if (selected!==chat) return;
         $('contextMenu').hidePopover();
+        if(changed?.compacted===false){notice('Host 已检查上下文，目前无需压缩。');return;}
         if (!changed) {notice('当前已是新话题。');return;}
         if (recover && !editor.parts().length) {
           editor.set(['请从上一条请求中断处继续，先核实已完成的操作，再处理剩余部分。']);

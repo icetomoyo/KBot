@@ -88,7 +88,7 @@ test('切换引擎会撤销旧写入审批，并等待原引擎清除绑定', as
   } finally { app.close(); }
 });
 
-test('SDK read classification and structured judge share one policy gate, consecutive denials ask the user', async t => {
+test('非 Host 适配器自动模式只跳过已分类的只读操作，写入逐次询问', async t => {
   const root = await profile(t);
   const replies = [], decisions = [], judged = [];
   const verdicts = ['```json\n{"decision":"allow","reason":"目标内"}\n```', 'not json', ...Array(3).fill('{"decision":"deny","reason":"范围外"}')];
@@ -111,9 +111,9 @@ test('SDK read classification and structured judge share one policy gate, consec
     const c = app.saveConnection({ name: 'API', protocol: 'openai', baseUrl: 'http://localhost', model: 'test', apiKey: 'fixture' });
     app.saveBot({ id: 'kbot', name: 'KBot', mode: 'auto[llm]', connection: c });
     await app.run({ chat: 'kbot', text: '测试' });
-    assert.equal(judged.length, 5);
-    assert.deepEqual(decisions, ['rm note', 'run one', 'run two']);
-    assert.deepEqual(replies.map(r => r === '已执行'), [true,true,true,false,true,true,false,false,true,true]);
+    assert.equal(judged.length,0);
+    assert.deepEqual(decisions,['echo value > note','rm note','run one','run one','run one','run two']);
+    assert.deepEqual(replies.map(r=>r==='已执行'),[true,true,true,false,true,true,true,true,true,true]);
   } finally { app.close(); }
 });
 

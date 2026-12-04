@@ -38,7 +38,7 @@ const allowed = new Set([
   'updateDuty',
   'toggleDuty',
   'suggestion',
-  'setSkillEnabled','listGrants','revokeGrant','mcpTools','saveIntegrations',
+  'longItems','itemPage','diagnostics','setSkillEnabled','listGrants','revokeGrant','mcpTools','saveIntegrations',
   'changeIntegration','installSkill','importMcp',
   'testConnection',
   'setJudge',
@@ -60,7 +60,7 @@ process.on('message', async (m) => {
     if (!allowed.has(m.op)) throw Error('未知操作');
     send({ id: m.id, value: await app[m.op==='snapshot'?'desktopSnapshot':m.op](m.args) });
   } catch (e) {
-    send({ id: m.id, error: app.redact(e.message).slice(0, 600) });
+    send({ id: m.id, error: app.redact(e.message).slice(0, 600)+(e.kodaxCode==='internal' && e.incidentId && !e.message.includes(e.incidentId)?'（事件编号 '+e.incidentId+'）':'') });
   }
 });
 const timer = setInterval(() => app.tick().catch(() => {}), 3000);

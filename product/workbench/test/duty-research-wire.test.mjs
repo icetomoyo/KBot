@@ -39,7 +39,7 @@ test('职责独立请求、实时进度、网页与 MCP 分段检索及跨日交
   server.listen(0,'127.0.0.1'); await once(server,'listening');
   const baseUrl='http://127.0.0.1:'+server.address().port;
   const url=baseUrl+'/article';
-  const extras={tools:async()=>[{name:'call_mcp',description:'调用本地测试服务',effect:'read',
+  const extras={tools:async()=>[{name:'mcp_call',description:'调用本地测试服务',effect:'read',
     inputSchema:{type:'object',properties:{}},execute:async()=>article}]};
   app=workbench({root,engine,extras,enginePrivatePaths:engine.initializeHost(root),emit(e){
     events.push(structuredClone(e));
@@ -64,9 +64,7 @@ test('职责独立请求、实时进度、网页与 MCP 分段检索及跨日交
   }
   actions=[
     ()=>['web_fetch',{url},'核对资料来源。'],
-    ()=>['grep',{pattern:'UNIQUE-END',path:pointer()}],
-    ()=>['read',{path:pointers[0],offset:1,limit:18}],
-    ()=>['call_mcp',{}],
+    ()=>['mcp_call',{}],
     ()=>['grep',{pattern:'UNIQUE-END',path:pointer()}],
     ()=>['write',{path:report,content:'# 今日专题\n## 新材料结论\n已核对。'}],
     ()=>['duty_submit_suggestion',{topic:'补充样本',body:'需要确认样本范围。'}],
@@ -86,13 +84,11 @@ test('职责独立请求、实时进度、网页与 MCP 分段检索及跨日交
   assert.ok(steps.some(s=>s.tool==='write_file' && s.status==='已完成'));
   assert.ok(events.some(e=>e.steps?.some(s=>s.tool==='web_fetch' && s.status==='执行中')));
   assert.ok(JSON.parse(links.find(l=>l.kind==='progress').ref).notes.some(n=>n.text==='核对资料来源。'));
-  for(const index of [0,3]){
-    const receipt=receipts[index];
-    assert.ok(receipt.length<4000 && receipt.includes('完整脱敏结果'),receipt.slice(0,400));
-    assert.ok(!receipt.includes(key));
-    assert.match(receipts[index+1],/UNIQUE-END/);
-  }
-  assert.match(receipts[2],/Article: \[已隐藏\]/);
+  assert.match(receipts[0],/Article: \[已隐藏\]/);
+  assert.ok(Buffer.byteLength(receipts[0])<32*1024);
+  assert.ok(receipts[1].length<4000 && receipts[1].includes('完整脱敏结果'));
+  assert.ok(!receipts[1].includes(key));
+  assert.match(receipts[2],/UNIQUE-END/);
   for(const path of pointers) await assert.rejects(access(path),{code:'ENOENT'});
   assert.match(await readFile(report,'utf8'),/新材料结论/);
   assert.deepEqual(snap.contextUsage,usage);

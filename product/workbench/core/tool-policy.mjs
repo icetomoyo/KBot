@@ -11,15 +11,7 @@ export function isDirectUserTurn(ctx, bot) {
     !ctx.synthesis && ctx.userInitiated !== false;
 }
 
-function decision(raw) {
-  const text = String(raw).trim().replace(/^```(?:json)?\s*|\s*```$/gi, '');
-  try {
-    const value = JSON.parse(text);
-    return typeof value?.decision === 'string' ? value.decision.trim().toLowerCase() : 'ask';
-  } catch { return 'ask'; }
-}
-
-export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, pending, event, changed, activity, usageEvents, clock = Date.now }) {
+export function toolPolicy({ bot, chat, engineFor, auth, pending, event, changed, activity, clock = Date.now }) {
   function approve(ctx, b, label, detail, grantSuggestions) {
     return new Promise((resolve, reject) => {
       const id = randomUUID(),
@@ -78,53 +70,6 @@ export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, p
     if (hostAdmission) {
       if (requireConfirmation || mode==='ask-on-write') hostAdmission.ask(label,detail,step);
       return true;
-    }
-    if (!requireConfirmation && mode === 'auto[llm]' && ctx.review.denials < 3) {
-      try {
-        const judge = judgeBot() || b;
-        const judgeConnection = connection(judge);
-        const verdict = await engineFor(judge).runTurn({
-          lightweight: true, workspace: scope?.workspace,
-          bot: {
-            ...b,
-            ...judge,
-            role: '你评估这项具体工具动作。遵照用户目标和明确限制；仅返回一个 JSON 对象，例如 {"decision":"ask","reason":"需要确认写入目标"}。decision 取 allow（允许）、deny（禁止）或 ask（询问本人）。',
-          },
-          connection: judgeConnection,
-          messages: [
-            {
-              role: 'user',
-              content: auth.redact(
-                JSON.stringify({
-                  goal: ctx.policyGoal || ctx.goal,
-                  ...(ctx.policyGoal ? {assignedGoal:ctx.goal} : {}),
-                  action: t.name,
-                  target: label,
-                  effect,
-                  arguments: args,
-                })
-              ),
-            },
-          ],
-          tools: [],
-          signal: ctx.signal,
-          onEvent: usageEvents?.(ctx.chat,b,'judge',judgeConnection) ?? (()=>{}),
-        });
-        ctx.signal.throwIfAborted();
-        if (chain.some((id, i) => bot(id)?.mode !== participants[i]))
-          return permit(t, args, ctx, b, label, detail, step, scope, requireConfirmation);
-        if (ctx.review.denials < 3) {
-          const outcome = decision(verdict);
-          if (outcome === 'deny') {
-            if (++ctx.review.denials < 3) return false;
-          } else {
-            ctx.review.denials = 0;
-            if (outcome === 'allow') return true;
-          }
-        }
-      } catch {
-        ctx.signal.throwIfAborted();
-      }
     }
     step.status = '待确认';
     activity(ctx, b, '等你确认', 'waiting');

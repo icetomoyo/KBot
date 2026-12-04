@@ -29,6 +29,10 @@ export function openStore(root) {
       chat TEXT,bot TEXT NOT NULL,provider TEXT,model TEXT,kind TEXT NOT NULL,
       inputTokens INTEGER NOT NULL DEFAULT 0,outputTokens INTEGER NOT NULL DEFAULT 0,
       cacheReadTokens INTEGER NOT NULL DEFAULT 0,cacheWriteTokens INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS usage_tools(
+      session TEXT NOT NULL,id TEXT NOT NULL,day TEXT NOT NULL,chat TEXT,bot TEXT NOT NULL,
+      name TEXT NOT NULL,state TEXT NOT NULL,result TEXT,PRIMARY KEY(session,id));
+    CREATE INDEX IF NOT EXISTS usage_tools_day ON usage_tools(day);
     CREATE INDEX IF NOT EXISTS usage_ledger_day ON usage_ledger(day);
     CREATE INDEX IF NOT EXISTS usage_ledger_bot_day ON usage_ledger(bot,day);
     CREATE TABLE IF NOT EXISTS pinned_chats(chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE);
@@ -56,6 +60,9 @@ export function openStore(root) {
     INSERT OR IGNORE INTO bot_memories SELECT lower(hex(randomblob(16))),id,'默认记忆',memory,unixepoch()*1000 FROM bots WHERE trim(memory)<>'';
     UPDATE bots SET memory='' WHERE memory<>'';
     COMMIT;`);
+  if(!db.prepare('PRAGMA table_info(usage_ledger)').all().some(c=>c.name==='hostRequest'))
+    db.exec('ALTER TABLE usage_ledger ADD COLUMN hostRequest TEXT');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS usage_host_request ON usage_ledger(hostRequest)');
   const run = (s, ...p) => db.prepare(s).run(...p);
   const all = (s, ...p) => db.prepare(s).all(...p);
   const one = (s, ...p) => db.prepare(s).get(...p);

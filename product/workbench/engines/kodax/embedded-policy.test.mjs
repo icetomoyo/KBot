@@ -6,8 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { nativeTools, runTurn } from './index.mjs';
-import { managedTurn } from './managed.mjs';
-import { createCustomProvider } from '@kodax-ai/kodax/llm';
+import {runHostTurn} from './host-turn.mjs';
 
 test('嵌入式团队使用真实权限提示、单次命令审批及跨工作区文本写入授权', async t => {
   const root = await mkdtemp(join(tmpdir(), 'kbot-embedded-permission-'));
@@ -118,15 +117,14 @@ test('格式纠正只重放已核实的读动作，聚合工具的写动作不�
   server.listen(0,'127.0.0.1');await once(server,'listening');
   t.after(async()=>{server.closeAllConnections();await new Promise(done=>server.close(done));
     await rm(root,{recursive:true,force:true,maxRetries:4});});
-  const connection={model:'fixture',apiKey:'fixture-only'};
-  const provider=createCustomProvider({name:'kbot-workbench-recovery-fixture',model:'fixture',protocol:'openai',
-    baseUrl:'http://127.0.0.1:'+server.address().port,apiKeyEnv:'KBOT_FIXTURE'});
-  const answer=await managedTurn({bot:{id:'fixture',name:'专员',mode:'ask-on-write'},connection,workspace:root,
+  const connection={model:'fixture',apiKey:'fixture-only',protocol:'openai',baseUrl:'http://127.0.0.1:'+server.address().port};
+  const provider='kbot-workbench-recovery-fixture';
+  const answer=await runHostTurn({recovery:{name:provider,connection},bot:{id:'fixture',name:'专员',mode:'ask-on-write'},connection,workspace:root,
     engineHome:root,signal:AbortSignal.timeout(20000),messages:[{role:'user',content:'核对本人的记忆'}],
     tools:[{name:'memory',description:'同事记忆',effect:'write',readonlyActions:['list'],
       inputSchema:{type:'object',properties:{action:{type:'string',enum:['list','save','delete']}},required:['action']},
       execute:async ({action})=>{executions.push(action);return '已核实的记忆';}}]},
-    provider,'使用团队工具',e=>e.message,e=>e,()=>provider);
+    provider,'使用团队工具',e=>e.message);
   assert.deepEqual(executions,['list']);
   assert.equal(requests.length,4);
   assert.deepEqual(requests[0].tools.find(t=>t.function.name==='bot_memory').function.parameters.properties.action.enum,['list','save','delete']);

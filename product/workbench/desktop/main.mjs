@@ -143,6 +143,13 @@ async function start() {
       if (await shell.openPath(root)) throw Error('无法打开工作台数据目录。');
       return;
     }
+    if(op==='exportDiagnostics'){
+      const file=await dialog.showSaveDialog(win,{title:'导出脱敏诊断',defaultPath:'KBot-diagnostics.json',filters:[{name:'诊断 JSON',extensions:['json']}]});
+      if(file.canceled || !file.filePath)return null;
+      const report=await invoke('diagnostics',{chat:args?.chat});
+      await (await import('node:fs/promises')).writeFile(file.filePath,JSON.stringify(report,null,2),{mode:0o600});
+      return file.filePath;
+    }
     if (op === 'exportBackup') {
       const includeCredentials = args?.includeCredentials === true;
       const file = await dialog.showSaveDialog(win,{title:includeCredentials?'导出包含明文 API 密钥的工作台备份':'导出工作台备份',

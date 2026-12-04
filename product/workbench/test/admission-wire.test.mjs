@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
 import { workbench } from '../core/workbench.mjs';
 import * as engine from '../engines/kodax/index.mjs';
 
@@ -41,7 +40,8 @@ test('配置、派单和随单只读路径校验通过工具结果反馈，两�
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const app = workbench({ root, engine });
+  const events=new EventEmitter();
+  const app = workbench({ root, engine, emit: e=>{if(e.type==='changed')events.emit('changed');} });
   t.after(async () => {
     await app.close();
     server.closeAllConnections();
@@ -55,10 +55,10 @@ test('配置、派单和随单只读路径校验通过工具结果反馈，两�
   app.saveBot({ id: 'kbot', name: 'KBot', mode: 'full-access', connection: connection('manager') });
   peer = app.saveBot({ name: '核验员', mode: 'full-access', connection: connection('specialist') });
   app.submit({ chat: 'kbot', parts: ['请核对材料', { kind: 'file', value: path }] });
-  for (let attempts = 0; attempts < 300; attempts++) {
-    if (app.snapshot(peer).messages.some(m => m.author === peer) && !app.snapshot().busyChats.length) break;
-    await delay(20);
-  }
+  const signal=AbortSignal.timeout(45000);
+  const finished=id=>app.snapshot(id).messages.some(m=>m.author===id && m.body==='核验结束');
+  while (!finished('kbot') || !finished(peer) || app.snapshot().busyChats.length)
+    await once(events,'changed',{signal});
   function reply(run, turn) {
     const message = run[turn]?.messages.at(-1);
     assert.equal(message?.role, 'tool', '续轮请求中应收到工具结果 #' + turn);

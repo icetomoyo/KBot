@@ -14,7 +14,7 @@ test('大回执只授权本轮的脱敏副本，硬链接或替换后的同名�
   t.after(()=>rm(root,{recursive:true,force:true,maxRetries:4}));
   const logs=shellOutput(root,root,s=>s.replaceAll('fixture-key','[已隐藏]'));
   const data='fixture-key\n'+'x'.repeat(20000)+'fixture-key';
-  const receipt=await logs.boundedResult('call_mcp',data);
+  const receipt=await logs.mcpResult(data);
   const copy=join(root,'mcp-1.txt');
   assert.ok(receipt.includes(copy) && logs.allows(copy));
   assert.ok(!(await readFile(copy,'utf8')).includes('fixture-key'));

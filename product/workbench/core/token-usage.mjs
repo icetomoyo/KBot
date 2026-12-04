@@ -6,13 +6,19 @@ const withRate = row => ({...row,cacheHitRate:row.inputTokens ? row.cacheReadTok
 export function tokenUsage(s, clock, redact) {
   function events(chat, bot, kind, connection) {
     return e => {
+      const stamp = Number.isSafeInteger(e.stamp) ? e.stamp : clock();
+      if (e.type === 'tool_usage') {
+        s.run(`INSERT INTO usage_tools(session,id,day,chat,bot,name,state,result) VALUES(?,?,?,?,?,?,?,?)
+          ON CONFLICT(session,id) DO UPDATE SET day=excluded.day,state=excluded.state,result=excluded.result`,
+          e.sessionId,e.id,dayKey(new Date(stamp)),chat,bot.id,redact(e.name),e.state,e.result ?? null);
+        return;
+      }
       if (e.type !== 'usage') return;
       const counts = fields.map(k => Number.isSafeInteger(e[k]) && e[k] >= 0 ? e[k] : 0);
       if (!counts.some(Boolean)) return;
-      const stamp = clock();
-      s.run(`INSERT INTO usage_ledger(stamp,day,chat,bot,provider,model,kind,inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?)`, stamp, dayKey(new Date(stamp)), chat, bot.id,
-        redact(String(e.provider || connection?.provider || bot.engine || '')),redact(String(e.model || connection?.model || bot.model || '')),kind,...counts);
+      s.run(`INSERT INTO usage_ledger(stamp,day,chat,bot,provider,model,kind,inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens,hostRequest)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(hostRequest) DO NOTHING`, stamp, dayKey(new Date(stamp)), chat, bot.id,
+        redact(String(e.provider || connection?.provider || bot.engine || '')),redact(String(e.model || connection?.model || bot.model || '')),e.kind ?? kind,...counts,e.requestId ?? null);
     };
   }
   function summary({days = 7} = {}) {
@@ -32,7 +38,9 @@ export function tokenUsage(s, clock, redact) {
     const byModel = s.all('SELECT u.provider,u.model,'+totals+' FROM usage_ledger u'+range+'GROUP BY u.provider,u.model'+rank,...bounds);
     const daily = new Map(s.all('SELECT u.day,'+totals+' FROM usage_ledger u'+range+'GROUP BY u.day',...bounds).map(row=>[row.day,row]));
     const zero = Object.fromEntries(fields.map(k=>[k,0]));
-    return {days,...withRate(total),byBot:byBot.map(row=>withRate({...row,name:redact(row.name)})),byModel:byModel.map(withRate),
+    const byTool=s.all(`SELECT u.name,COUNT(*) AS calls,SUM(CASE WHEN u.result='failed' THEN 1 ELSE 0 END) AS failed
+      FROM usage_tools u`+range+'GROUP BY u.name ORDER BY calls DESC,u.name',...bounds);
+    return {days,byTool,...withRate(total),byBot:byBot.map(row=>withRate({...row,name:redact(row.name)})),byModel:byModel.map(withRate),
       daily:dates.map(day=>withRate(daily.get(day) || {day,...zero}))};
   }
   return {events,summary};

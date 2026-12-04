@@ -42,12 +42,12 @@ test('只读零次策略推理，重开后只有原同事取回拒写的目标�
       return tool(t, 'write_file', { path: file, content: 'draft-unique-40' });
     },
   };
-  let app = workbench({ root, engine });
+  let app = workbench({ root, engine,emit:e=>{if(e.type==='approval_needed')queueMicrotask(()=>app.decide({id:e.id,chat:e.chat,allow:false}));} });
   connect(app, 'default');
   const actor = app.saveBot({ name: '作者', mode: 'auto[llm]' });
   const group = app.createGroup({ title: '讨论', members: [actor, 'kbot'] });
   await app.run({ chat: group, actor, text: '拟稿' });
-  assert.equal(judges, 1);
+  assert.equal(judges, 0);
   app.close();
   phase = 1;
   app = workbench({ root, engine });
@@ -455,8 +455,10 @@ test('auto 判断不确定时在同一工具入口询问，拒绝不改文件', 
   app.decide({ id: app.snapshot(id).pending[0].id, chat: id, allow: false });
   assert.match(await done, /拒绝/);
   await assert.rejects(stat(file));
-  verdict = '{"decision":"allow"}';
-  await app.run({ chat: id, actor: id, text: '请写入该文件' });
+  const retry=app.run({ chat: id, actor: id, text: '请写入该文件' });
+  while(!app.snapshot(id).pending.length)await new Promise(r=>setTimeout(r,5));
+  app.decide({id:app.snapshot(id).pending[0].id,chat:id,allow:true});
+  await retry;
   assert.equal(await readFile(file, 'utf8'), '内容');
   assert.equal(app.snapshot(id).pending.length, 0);
   app.close();

@@ -471,12 +471,13 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
   }
   $('closeDelivery').onclick = () => $('delivery').close();
   $('openOriginal').onclick = action(() => call('openFile', delivery));
-  $('delivery').onclose = () => {
-    if($('delivery').open) return;
+  // Invalidate the old read during close, before a subsequent preview can start.
+  $('delivery').addEventListener('beforetoggle',event=>{
+    if(event.newState!=='closed')return;
     previewRevision++;
     $('deliveryBody').replaceChildren();
     delivery = null;
-  };
+  });
   function liveEvent(e) {
     if (e.chat !== selected) return;
     const live = state?.live.find(l => l.chat === e.chat && l.bot === e.bot);

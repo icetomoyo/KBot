@@ -82,11 +82,11 @@ export function shellOutput(taskDir, outputDir, redact, redactStream, signal) {
         info.ctimeNs === expected.ctimeNs && realpathSync.native(path) === join(directory, basename(path));
     } catch { return false; }
   }
-  async function boundedResult(name, raw) {
+  async function mcpResult(raw) {
     const content=redact(raw);
     if(content.length<=20000) return content;
     signal?.throwIfAborted();
-    const path=join(taskDir,(name==='web_fetch'?'web':'mcp')+'-'+(++sequence)+'.txt');
+    const path=join(taskDir,'mcp-'+(++sequence)+'.txt');
     const file=await open(path,'wx',0o600);
     try {
       await file.writeFile(content);
@@ -96,7 +96,7 @@ export function shellOutput(taskDir, outputDir, redact, redactStream, signal) {
     for(let i=0;i<content.length;i++) if(content.charCodeAt(i)===10) lines++;
     // Keep the SDK retrieval status header at the beginning for source and failure attribution.
     return content.slice(0,2500)+'\n\n…（摘录）\n完整脱敏结果：'+path+'（'+content.length+' 字符，'+lines+' 行）。'+
-      '用 grep 按关键词筛选，或用 read(offset, limit) 分段读取。勿重复抓取同一地址。';
+      '用 grep 按关键词筛选，或用 read(offset, limit) 分段读取。';
   }
   async function describe(call, result) {
     const prefix = 'Command: ' + call.input.command + '\n';
@@ -139,5 +139,5 @@ export function shellOutput(taskDir, outputDir, redact, redactStream, signal) {
     return { content: redact(content), failed, detail: details.filter(Boolean).join(' · '),
       replacedRecovery: recovery && content !== result.content };
   }
-  return { allows, inDirectory, describe, boundedResult };
+  return { allows, inDirectory, describe, mcpResult };
 }

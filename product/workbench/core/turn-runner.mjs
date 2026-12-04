@@ -60,7 +60,6 @@ function toolTarget(name, args, bot, plan, native) {
   if (name.startsWith('todo_')) return [args.subject,args.id,args.status].filter(Boolean).join(' · ');
   if (['delegate_to_bot','assign_task','get_bot_work','schedule_task'].includes(name) && args.botId) return bot(args.botId)?.name;
   if (name==='mcp_call' || name==='mcp_describe' || name==='mcp_search') return args.id || args.query || args.server;
-  if (name === 'call_mcp' || name === 'list_mcp_tools') return [args.server,args.tool].filter(Boolean).join(' / ');
   if (name==='manage_bot' || ['cancel_task','run_duty_now','decide_duty_suggestion'].includes(name)) return plan?.label;
   if (name==='read_group_recent') return args.group;
   if (name==='skill') return args.skill || args.name;
@@ -102,7 +101,7 @@ function withSkillReferences(messages,skills) {
 }
 
 export function turnRunner({ root, s, auth, active, live, parts, integrations, skillsFor, extras, privatePaths,
-  engineFor, memories, work, pending, assignments, management, botAdmin, teamOperations, modelSettings: { connection, publicBot }, bot, chat,
+  engineFor, memories, work, pending, assignments, management, botAdmin, teamOperations, modelSettings: { connection, publicBot,judge:chosenJudge }, bot, chat,
   permit, activity, event, changed, clock, dutyActions, toolsVersion, onContextUsage, usageEvents, extractDocument }) {
   const mk = (name, effect, description, fields, execute, required) => ({
     name,
@@ -512,6 +511,8 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, s
     const currentConnection = connection(b);
     const kind = ctx.nested ? 'delegation' : ctx.assignment || ctx.synthesis ? 'assignment' : ctx.duty ? 'duty' : 'chat';
     const recordUsage = usageEvents?.(ctx.chat,b,kind,currentConnection);
+    const judgeId=chosenJudge();
+    const judge=judgeId && connection({connection:judgeId,engine:b.engine},true);
     const context = turnContext(clock(), memories.summary(b.id), notes,
         ctx.duty ? [] : work.selfIndex(ctx,b.id,protectedOutput.redact),
         ctx.duty ? [] : work.deliverables({botId:b.id},3,ctx,false).map(({name,path})=>({name,path})),
@@ -528,13 +529,14 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, s
       sessionKey: ctx.duty ? null : { chatId: ctx.chat, botId: b.id },
       finishWithoutReply: () => ctx.dutyQuiet === true && !ctx.links.files.size,
       delegated: !!ctx.nested || !!ctx.assignment || !!ctx.synthesis, group: !ctx.nested && chat(ctx.chat)?.kind === 'group',
+      classifierModel:judge?.hostProvider?judge.hostProvider+':'+judge.model:null,
       connection: currentConnection,
       messages: engine.acceptsTurnContext && context.length<=8000 ? messages : withTurnContext(messages,context),
       turnContext: engine.acceptsTurnContext && context.length<=8000 ? context : undefined,
       tools,
       signal: ctx.signal,
       onEvent: (e) => {
-        if (e.type === 'usage') { recordUsage?.(e); return; }
+        if (e.type === 'usage' || e.type === 'tool_usage') { recordUsage?.(e); return; }
         if (e.type === 'context_snapshot' && !ctx.nested && !ctx.duty && !ctx.assignment && !ctx.synthesis && !ctx.signal.aborted) {
           const { used, limit, ratio, overflow, source } = e;
           onContextUsage?.(ctx.chat,{ used, limit, ratio, overflow, source });

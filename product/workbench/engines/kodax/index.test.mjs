@@ -200,7 +200,7 @@ for (const protocol of ['openai', 'anthropic']) {
     const context = events.find(e=>e.type==='context_snapshot');
     assert.ok(context?.used > 0 && context.limit > 0);
     assert.equal(context.ratio,context.used / context.limit);
-    const streamed=events.filter(e=>!['context_snapshot','usage'].includes(e.type));
+    const streamed=events.filter(e=>!['context_snapshot','usage','tool_usage'].includes(e.type));
     const preamble=streamed.findIndex(e=>e.type==='tool_preamble');
     assert.equal(streamed.slice(0,preamble).map(e=>e.text).join(''),'先读取两份材料。');
     assert.deepEqual(streamed.slice(preamble),[
@@ -433,7 +433,7 @@ test('custom provider names are stable per connection and tool failures are safe
     } : {}),
   })));
   assert.deepEqual(outputs, ['处理 a', '处理 b']);
-  assert.deepEqual(events.filter(e=>!['context_snapshot','usage'].includes(e.type)), [{ type: 'tool_preamble', text: '' }, { type: 'text_delta', text: '处理 a' }]);
+  assert.deepEqual(events.filter(e=>!['context_snapshot','usage','tool_usage'].includes(e.type)), [{ type: 'tool_preamble', text: '' }, { type: 'text_delta', text: '处理 a' }]);
   const [aFirst, aSecond] = observedNames.get('a');
   const [bFirst] = observedNames.get('b');
   assert.ok(aFirst && aSecond && bFirst);

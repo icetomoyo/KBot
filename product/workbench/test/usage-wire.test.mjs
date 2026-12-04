@@ -47,7 +47,10 @@ test('SDK HTTP 回包逐次核对用量，覆盖协作、职责、路由、独�
         prompt_tokens_details:{cached_tokens:30,cache_write_tokens:5}}})+'data: [DONE]\n\n');
   });
   server.listen(0,'127.0.0.1'); await once(server,'listening');
-  const app=workbench({root,engine,clock:()=>now});
+  // Keep Host timestamps and the workbench calendar on the same simulated clock.
+  const timedEngine={...engine,runTurn:turn=>engine.runTurn({...turn,onEvent:event=>turn.onEvent?.(
+    Number.isSafeInteger(event.stamp)?{...event,stamp:now+(event.stamp-Date.now())}:event)})};
+  const app=workbench({root,engine:timedEngine,clock:()=>now});
   const store=openStore(root);
   t.after(async()=>{await app.close();store.db.close();server.closeAllConnections();await new Promise(done=>server.close(done));
     await rm(root,{recursive:true,force:true,maxRetries:5});});
@@ -87,6 +90,7 @@ test('SDK HTTP 回包逐次核对用量，覆盖协作、职责、路由、独�
   assert.equal(summary.cacheReadTokens,requests.length*30);
   assert.equal(summary.cacheWriteTokens,requests.length*5);
   assert.equal(summary.cacheHitRate,0.3);
+  assert.ok(summary.byTool.some(t=>t.name==='delegate_to_bot' && t.calls===1));
   assert.equal(summary.byBot.find(b=>b.bot===peer).inputTokens,300);
   assert.equal(summary.byModel.find(m=>m.model==='manager').inputTokens,requests.filter(m=>m==='manager').length*100);
   assert.equal(summary.daily.length,7);

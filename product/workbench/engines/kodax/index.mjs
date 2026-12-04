@@ -259,6 +259,7 @@ async function runSdk(turn) {
       : provider.name);
     const recovery=provider.name==='deepseek' && ['deepseek-flash','deepseek-v4-pro'].includes(model)
       ? {name:name+'-chat',connection:{...route,protocol:'openai',baseUrl:'https://api.deepseek.com',
+        ...(connection.credentialSource==='env' && {apiKeyEnv:'DEEPSEEK_API_KEY'}),
         reasoningPreset:model==='deepseek-flash'?'deepseek-v4-flash-openai':'deepseek-v4-pro-openai'}} : null;
     return runHostTurn({...turn,connection:route,recovery},name,instructions,toolFailure);
   }
@@ -276,4 +277,4 @@ async function runSdk(turn) {
   return result.textBlocks.map(b => b.text).join('');
 }
 export { discoverSkillCatalog, listSkills, prepareSkillManifest } from './skills.mjs';
-export { nativeTools, initializeHost } from './managed.mjs';
+export { nativeTools, initializeHost } from './native-tools.mjs';

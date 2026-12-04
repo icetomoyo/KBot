@@ -23,6 +23,7 @@ export function hostTools() {
         const {skill}=await turn.readSkill(name);
         if(!skill || skill.path!==entry.path)return '技能目录已改变，请刷新后重试。';
       }
+      if(tool.allowedActions && !tool.allowedActions.includes(input.action))return '本次恢复只可查询。';
       if (['todo_create','todo_update'].includes(call.name) && (input.evaluator || input.items?.some(item=>item.evaluator)))
         return '请通过命令工具执行检查。';
       turn.attemptedTool=true;
@@ -48,7 +49,6 @@ export function hostTools() {
       name:tool.name,description:tool.description,input_schema:tool.inputSchema,
       sideEffect:tool.effect==='external'?'mutates-network':
         ['read','internal'].includes(tool.effect)?'readonly':'mutates-state',
-      toClassifierInput:()=>tool.name,
     };
     return api.registerTool({...definition,handler:async(input,ctx)=>{
       const turn=turns.get(ctx.sessionId);
@@ -62,12 +62,12 @@ export function hostTools() {
           const raw=await receipt.perform();
           if (turn.finishWithoutReply?.()) turn.stop();
           const text=typeof raw==='string'?raw:JSON.stringify(raw);
-          if (turn.recovery && tool.effect==='read') {
+          if (turn.recovery && (tool.effect==='read' || tool.readonlyActions?.includes(input.action))) {
             turn.readEvidence ??= [];
             turn.readEvidence.push({tool:tool.name,result:turn.redact(text).slice(0,4000)});
             if (turn.readEvidence.length>3) turn.readEvidence.shift();
           }
-          return tool.name==='call_mcp'?await turn.logs.boundedResult(tool.name,text):turn.redact(text);
+          return tool.name==='mcp_call'?await turn.logs.mcpResult(text):turn.redact(text);
         }
         const restoredPath=tool.name==='undo' ? [...ctx.backups.keys()].at(-1) : undefined;
         if (restoredPath) turn.assertHostPath(restoredPath,true);
@@ -88,7 +88,7 @@ export function hostTools() {
           const source=tool.name==='web_fetch' && /^Summary: Fetched (https?:\/\/\S+) \(2\d\d\)\.$/m.exec(text)?.[1];
           receipt.completed?.(text,restoredPath,source);
         }
-        return tool.name==='web_fetch' ? turn.logs.boundedResult(tool.name,text) : text;
+        return tool.name==='mcp_call' ? turn.logs.mcpResult(text) : text;
       } catch(error) {
         if (builtin) receipt.failed?.(error);
         return '[Error] '+turn.redact(turn.toolFailure(error,tool.name));
