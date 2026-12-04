@@ -125,6 +125,7 @@ export function openStore(root) {
       run('UPDATE bots SET avatarShape=?,avatarColor=? WHERE id=?',look.avatarShape,look.avatarColor,id);
     }
   });
+  const historicalBots=all("SELECT id FROM bots").map(b=>b.id);
   if (!one("SELECT id FROM bots WHERE id='kbot'"))
     createBot({ name: 'KBot', role: '个人助理与团队协调' }, 'kbot');
   function createGroup(title, members) {
@@ -158,5 +159,5 @@ export function openStore(root) {
       forget: id => run('DELETE FROM kodax_sessions WHERE chat=? AND kodax_session_id=?',chat,id),
     };
   }
-  return { db, run, all, one, atomic, append, createBot, createGroup, sessionBinding };
+  return { db, run, all, one, historicalBots, atomic, append, createBot, createGroup, sessionBinding };
 }

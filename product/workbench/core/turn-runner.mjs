@@ -100,7 +100,7 @@ function withSkillReferences(messages,skills) {
   return messages.with(i,{...m,content:typeof m.content==='string'?m.content+text:[...m.content,{type:'text',text}]});
 }
 
-export function turnRunner({ root, s, auth, active, live, goals, parts, integrations, skillsFor, extras, privatePaths,
+export function turnRunner({ root, s, auth, active, live, goals, parts, integrations, capabilities, skillsFor, extras, privatePaths,
   engineFor, memories, work, pending, assignments, management, botAdmin, teamOperations, modelSettings: { connection, publicBot,judge:chosenJudge }, bot, chat,
   permit, activity, event, changed, clock, dutyActions, toolsVersion, onContextUsage, usageEvents, extractDocument }) {
   const mk = (name, effect, description, fields, execute, required) => ({
@@ -119,7 +119,7 @@ export function turnRunner({ root, s, auth, active, live, goals, parts, integrat
     const workspace = join(root, 'bots', b.id, 'workspace');
     mkdirSync(workspace, { recursive: true });
     const toolVersion = toolsVersion(),
-      settings = integrations.resolved();
+      globalSettings = integrations.resolved();
     const guard = readablePathGuard(workspace, privatePaths);
     function assignedRead(path) {
       if (ctx.nested) return false;
@@ -129,6 +129,11 @@ export function turnRunner({ root, s, auth, active, live, goals, parts, integrat
         (job.selected?.includes(path) || work.sharedPath(path,{chat:job.origin,group:chat(job.origin)?.kind==='group'}));
     }
     const catalog=await skillsFor(b.id);
+    const enabledMcp=new Set(capabilities.names('mcp',b.id));
+    const settings={...globalSettings,servers:Object.fromEntries(Object.entries(globalSettings.servers || {}).filter(([name])=>enabledMcp.has(name))),
+      skills:Object.fromEntries(Object.entries(globalSettings.skills || {}).filter(([name])=>catalog.skills.some(s=>s.name===name && !s.disabled)))};
+    const allowedMcp=Object.keys(settings.servers);
+    const enabledSkills=catalog.skills.filter(s=>!s.disabled && !s.disableModelInvocation);
     function checkAudience(path,input,write) {
       if (ctx.synthesis && (write || !assignments.summaryFiles(ctx.synthesis,ctx.chat,b.id).includes(path)))
         throw Object.assign(Error('汇总只能读取本派单已交回原会话的附件'), {code:'E_PATH_AUDIENCE'});
@@ -156,7 +161,7 @@ export function turnRunner({ root, s, auth, active, live, goals, parts, integrat
       assertPath,sharedPath:path=>skillResource(catalog,workspace,path,installedResource(path,false,false) ?? guard(path)) || work.sharedPath(path,ctx) || assignedRead(path),
       workspace, privatePaths, signal:ctx.signal, redact:protectedOutput.redact,
     };
-    const engineTools = [...(engine.nativeTools?.(toolContext) || [])];
+    const engineTools = (engine.nativeTools?.(toolContext) || []).filter(t=>t.name!=='skill' || enabledSkills.length);
     if(engine.hostSettings && Object.keys(settings.servers||{}).length)
       for(const name of ['mcp_search','mcp_describe','mcp_call'])engineTools.push({name,native:true,effect:name==='mcp_call'?'external':'read'});
     const summaryFiles=ctx.synthesis && assignments.summaryFiles(ctx.synthesis,ctx.chat,b.id);
@@ -184,8 +189,8 @@ export function turnRunner({ root, s, auth, active, live, goals, parts, integrat
       mk(
         'delegate_to_bot',
         'internal',
-        '同步咨询同事，可并行；缺资料会返回问题。',
-        { botId: '同事 ID', goal: '目标与限制', material: '所需材料',
+        '同步请教同事。',
+        { botId: {type:'string'}, goal: {type:'string'}, material: {type:'string'},
           imageRefs: { type: 'array', items: { type: 'string' }, description: '本会话原图引用' } },
         async (a) => {
           const h = bot(a.botId);
@@ -281,7 +286,7 @@ export function turnRunner({ root, s, auth, active, live, goals, parts, integrat
         if (['read_file','write_file','edit_file','multi_edit','insert_after_anchor'].includes(kind) && args.path && !engineTextPage && !hostAdmission) assertPath(args.path,kind!=='read_file');
         if (kind==='read_file' && !engineTextPage && isOfficeDocument(args.path))
           throw Object.assign(Error('请引用此文档，并用 read_document 按页或工作表读取。'),{code:'E_DOCUMENT_TOOL'});
-        const groupPlan = entry.prepare?.(args);
+        const groupPlan = await entry.prepare?.(args);
         if (groupPlan?.noChange) t.effect = 'read';
         const hint =
           groupPlan?.label || targetHint || args.title || args.path ||
@@ -343,7 +348,7 @@ export function turnRunner({ root, s, auth, active, live, goals, parts, integrat
           action: titles[t.name] || t.name,
           target: t.effect === 'exec'
             ? protectedOutput.redact((args.run_in_background ? '后台执行：' : '') + args.command)
-            : protectedOutput.redact(target).slice(0, 4096),
+            : t.name==='manage_bot' && groupPlan?.changes?.some(c=>c.grants.length) ? protectedOutput.redact(target) : protectedOutput.redact(target).slice(0, 4096),
           preview: safePreview.slice(0, 1200),
           truncated: safePreview.length > 1200,
         };
@@ -462,6 +467,7 @@ export function turnRunner({ root, s, auth, active, live, goals, parts, integrat
     const tools = selectTeamTools({b,ctx,tools:admittedTools,engineNames:new Set(engineTools.map(t=>t.name)),direct:isDirectUserTurn(ctx,b)});
     const prompt = [
       b.role,
+      allowedMcp.length && '可用 MCP 服务（mcp_search 请指定 server）：'+allowedMcp.join('、'),
       '执行有多个步骤的工作时，可用当前引擎提供的待办跟踪进度，实际办完再标记完成。用户只要方案或说先别开工时，给出拟议步骤并等待。',
       '约 1500 字以上的长报告写入工作区 Markdown 文件，聊天仅汇报关键结论、亮点和路径（附预览卡片）；用户明确要求贴全文时除外。创建日报或调研职责时把此交付方式写入目标。',
       '核算交付应按原始条款的单位、数量和适用范围计算；额外安全余量等假设另列为建议。汇总时核对不等式边界和各项实际出处。',
@@ -508,7 +514,7 @@ export function turnRunner({ root, s, auth, active, live, goals, parts, integrat
     });
     const progress = live.get(ctx.chat)?.progress;
     if(!engineTools.some(t=>t.name==='skill') && ctx.selectedSkills?.length) {
-      const selected=catalog.skills.filter(s=>ctx.selectedSkills.includes(s.name));
+      const selected=catalog.skills.filter(s=>!s.disabled && ctx.selectedSkills.includes(s.name));
       messages=withSkillReferences(messages,selected);
     }
     const currentConnection = connection(b);
@@ -520,6 +526,7 @@ export function turnRunner({ root, s, auth, active, live, goals, parts, integrat
         ctx.duty ? [] : work.selfIndex(ctx,b.id,protectedOutput.redact),
         ctx.duty ? [] : work.deliverables({botId:b.id},3,ctx,false).map(({name,path})=>({name,path})),
         summaryFiles?.length ? '只读本单已交付的附件，按需核对末页和异议' : ctx.noTools ? '仅交流' : ctx.discussion ? '只读共享交付，可先查索引再读取原文' : '',ctx.debate,waiting);
+    ctx.signal.throwIfAborted();
     const answer = await engine.runTurn({
       workspace, workbenchRoot:root, engineHome: join(root, 'engine-state', b.id),
       goalHold:ctx.longGoal && !ctx.nested ? ()=>[
@@ -532,7 +539,7 @@ export function turnRunner({ root, s, auth, active, live, goals, parts, integrat
       onHostTurn: kind==='chat' && !ctx.nested ? ctx.onHostTurn : undefined,
       assertHostPath,
       requestPermission:(interaction,signal,ask)=>permit.hostApproval({...ctx,signal},b,interaction,ask),
-      assertPath,skills:catalog.skills,
+      assertPath,allowedMcp,currentCapabilities:kind=>capabilities.names(kind,b.id),skills:enabledSkills,
       redact: protectedOutput.redact,
       redactStream: protectedOutput.stream,
       bot: { ...b, mode:leastPermission([...(ctx.policyChain || []),...ctx.chain].map(id=>bot(id).mode)),role:prompt },

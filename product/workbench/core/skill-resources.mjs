@@ -9,6 +9,8 @@ function within(dir,path) {
 export function skillResource(catalog,workspace,input,actual,write=false) {
   const requested=resolve(workspace,input);
   const roots=catalog.roots;
+  if(catalog.skills.some(s=>s.disabled && (s.entryPath===actual || (!s.legacyBody && within(s.path,actual)))))
+    throw Object.assign(Error('当前同事未启用此技能'),{code:'E_SKILL_PATH'});
   if(roots.some(({alias,path})=>(within(alias,requested) || within(path,requested)) && !within(path,actual)))
     throw Object.assign(Error('技能资源路径不能离开所属目录'),{code:'E_SKILL_PATH'});
   for(const {path,readable} of roots) {

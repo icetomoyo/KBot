@@ -87,6 +87,7 @@ export function backupData(root, guard, mcpBackup) {
       const {default:JSZip} = await import('jszip');
       const zip = new JSZip();
       const snapshot = join(temp,'workbench.sqlite');
+      // The same SQLite snapshot restores each Bot's allowlists and their migration version together.
       await snapshotDatabase(database,snapshot);
       let entries = 0;
       function add(name,path,info,validate) {

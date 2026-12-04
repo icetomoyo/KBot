@@ -276,6 +276,7 @@ test('MCP 请求头和子进程变量独立存储，更新保留掩码、换址�
       }),
     /重新填写/
   );
+  await app.setBotCapabilities({botId:'kbot',kind:'mcp',enabledNames:['docs','fs']});
   await app.run({ chat: 'kbot', text: '查看' });
   assert.equal(resolved.servers.docs.headers.Authorization, 'Bearer ' + remote);
   assert.equal(resolved.servers.fs.env.MCP_TEST_KEY, local);
@@ -397,6 +398,7 @@ test('技能文件夹与套一层目录的 ZIP 安装完整资源，重名与无
   assert.equal(await app.installSkill(dir),'review');
   const first=(await app.desktopSnapshot()).skills.find(s=>s.name==='review').entryPath;
   assert.notEqual(first,join(dir,'SKILL.md'));
+  await app.setSkillEnabled({botId:'kbot',name:'review',enabled:true});
   const reply=await app.run({chat:'kbot',text:'使用 review'});
   assert.equal(reply,'第一版指南');
   assert.equal(await readFile(join(dirname(first),'references','guide.md'),'utf8'),'第一版指南');

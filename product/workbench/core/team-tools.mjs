@@ -54,7 +54,7 @@ function aggregate(name, available, selection) {
     const {description:original,...type}=schema;
     const hint=fieldHints[name]?.[field];
     if (hint) type.description=subset?'('+subset+') '+hint:hint;
-    else if (subset) {
+    else if (subset && !['botId','chatId','group','id','query','topic','content','limit'].includes(field)) {
       if(!groups.has(subset)) groups.set(subset,[]);
       groups.get(subset).push(field);
     }

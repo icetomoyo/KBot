@@ -4,9 +4,35 @@ import { createKodaXHost } from '@kodax-ai/kodax/runtime';
 import pkg from '../../package.json' with { type: 'json' };
 
 const writes = new Set(['write','edit','multi_edit','insert_after_anchor','undo']);
+export function checkCapabilities(turn,name,input) {
+  if (name==='skill' && turn.currentCapabilities && !turn.currentCapabilities('skill').includes(input.skill ?? input.name)) return '该技能已停用。';
+  if (name==='skill' && !turn.skills?.some(s=>s.name===(input.skill ?? input.name) && !s.disabled && !s.disableModelInvocation))
+    return '本轮未启用该技能。';
+  if (['mcp_search','mcp_describe','mcp_call'].includes(name) && turn.allowedMcp) {
+    const now=turn.currentCapabilities?.('mcp') ?? turn.allowedMcp;
+    const allowed=turn.allowedMcp.filter(n=>now.includes(n));
+    const denied='本轮未启用该 MCP 服务。可用服务：'+allowed.join('、');
+    if (input.server!==undefined && !allowed.includes(input.server)) return denied;
+    if (name==='mcp_search') {
+      let server=input.server;
+      if (input.cursor) {
+        try { server=JSON.parse(Buffer.from(input.cursor,'base64url').toString()).server; } catch { return denied; }
+      }
+      if (!allowed.includes(server)) return '请在 mcp_search 指定获准的 server：'+allowed.join('、');
+    } else {
+      if (input.ids!==undefined && !Array.isArray(input.ids)) return denied;
+      for(const id of [input.id,...(input.ids || [])]) {
+        const match=typeof id==='string' && /^(?:mcp:)?([^:]+):(?:tool|resource|prompt):.+$/.exec(id);
+        try { if(!match || !allowed.includes(decodeURIComponent(match[1]))) return denied; } catch { return denied; }
+      }
+    }
+  }
+}
 function checkTool(turn, {name,input}) {
   if (!turn || turn.signal?.aborted) return '回合已结束。';
   if (!turn.tools.some(tool => tool.name===name)) return '本轮未开放该工具。';
+  const denied=checkCapabilities(turn,name,input);
+  if(denied)return denied;
   if (name==='bash' && (input.monitor || input.run_in_background)) return '工作台不支持跨回合监听，请在当前回合执行命令。';
   if (name==='glob' && (isAbsolute(input.pattern ?? '') || win32.isAbsolute(input.pattern ?? '') ||
       /(?:^|[\\/{,(|])\.\.(?:[\\/},)|]|$)/.test(input.pattern ?? ''))) return '文件匹配范围必须位于所选目录内。';

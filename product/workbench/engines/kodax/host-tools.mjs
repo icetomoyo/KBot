@@ -1,3 +1,4 @@
+import {checkCapabilities} from './host.mjs';
 import {checkSkillResources} from './host-skills.mjs';
 import { replyText } from './reply-text.mjs';
 // The Host snapshots extension registrations at the start of each Run. Keep the
@@ -58,6 +59,8 @@ export function hostTools() {
       if (!admission || turn.signal?.aborted) return '[Error] 本轮未获授权。';
       turn.receipts.delete(ctx.toolCallId);
       const {receipt,ask}=admission;
+      const denied=checkCapabilities(turn,tool.name,input);
+      if (denied) {receipt.failed?.(Error(denied),denied);return '[Error] '+denied;}
       if (ask) ask.step.approved=true;
       try {
         if (!builtin) {

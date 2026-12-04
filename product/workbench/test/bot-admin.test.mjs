@@ -96,6 +96,22 @@ test('直接私聊管理团队：同级批量授权、默认偏好跨重开、�
   allow=true;
   await run(async admin=>{await admin('update',{botId:'kbot',mode:'full-access'});});
   assert.equal(approvals.length,2);
+  await app.importMcp({mcpServers:{design:{url:'http://localhost/design'}}});
+  const batch={items:ids.map(botId=>({botId,addMcp:['design']}))};
+  await run(async(admin,roster)=>{
+    const catalog=JSON.parse(await roster({includeCapabilities:true}));
+    assert.equal(catalog.capabilities.mcp[0].name,'design');
+    assert.deepEqual(catalog.bots.find(b=>b.id===ids[0]).enabledMcp,[]);
+    await assert.rejects(admin('batch_update',{items:[batch.items[0],{botId:ids[1],addMcp:['unknown']}]}),/目录/);
+    allow=false;await admin('batch_update',batch);
+    assert.deepEqual((await app.desktopSnapshot()).enabledMcp[ids[0]],[]);
+  });
+  await run(async admin=>{
+    allow=true;await admin('batch_update',batch);
+    const {enabledMcp}=await app.desktopSnapshot();
+    for(const id of ids) assert.deepEqual(enabledMcp[id],['design']);
+    assert.match(approvals.at(-1).target,/甲.*\+ MCP\(design\).*乙.*丙/);
+  });
   assert.equal(app.snapshot().bots.find(b=>b.id==='kbot').mode,'full-access');
   await run(async(_a,_r,turn)=>assert.ok(!turn.tools.some(tool=>tool.name==='manage_bot')),manual);
 });

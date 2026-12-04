@@ -226,7 +226,7 @@ const server = createServer(async (req, res) => {
   }
   else if (history.some((m) => m.role === 'user' && String(m.content).includes('引用验收') && String(m.content).includes('[引用 MCP 服务 资料查询'))) {
     const lastTool = history.at(-2)?.tool_calls?.[0]?.function?.name;
-    if (latest.role !== 'tool') out = tool('mcp_search', { query:'lookup_note' });
+    if (latest.role !== 'tool') out = tool('mcp_search', { server:'资料查询', query:'lookup_note' });
     else if (lastTool === 'mcp_search' && latest.content.includes('lookup_note'))
       out = tool('mcp_call', { id:'mcp:资料查询:tool:lookup_note', args: {} });
     else if (lastTool === 'mcp_call' && latest.content.includes('note-41')) {
@@ -294,6 +294,7 @@ const server = createServer(async (req, res) => {
       out = tool('skill', { skill: '会议速记' });
     } else if (history.at(-2)?.tool_calls?.[0]?.function?.name === 'skill') {
       if (String(latest.content).includes('交付日')) skillReads++;
+      else throw Error('技能验收失败 '+String(latest.content).slice(0,250));
       out = tool('read', {
         path: prompt
           .split('\n')
@@ -747,6 +748,7 @@ async function verifyOffline(ev) {
   await btn('#settingsBody button','从文件夹安装技能');
   assert.ok(await ev('!!document.querySelector("#pick-skill")'));
   await save({source:skillFolder});
+  await ev('window.kbot.call("setBotCapabilities",{botId:"kbot",kind:"skill",enabledNames:["会议速记","shared-summary"]})');
   const installed=(await snapshot()).skills.find(s=>s.name==='会议速记').entryPath;
   assert.equal(await readFile(join(installed,'..','templates','note.md'),'utf8'),'交付日：周五');
   const archive=new JSZip();
@@ -811,6 +813,7 @@ async function verifyOffline(ev) {
     return (await snapshot()).bots.find((b) => b.name === name).id;
   };
   ids.writer = await addBot('图文专员', 'writer', 'ask-on-write');
+  await ev('window.kbot.call("setBotCapabilities",{botId:'+JSON.stringify(ids.writer)+',kind:"skill",enabledNames:["会议速记","shared-summary"]})');
   async function send(text) {
     await until(()=>ev('!document.querySelector("#delta") && !document.querySelector("#send").disabled'), '对话尚未就绪');
     await ev(
@@ -974,6 +977,7 @@ async function verifyOffline(ev) {
       '工作过程未显示非零退出与长日志状态');
   }
   ids.publisher = await addBot('发布专员', 'publisher', 'full-access');
+  await ev('window.kbot.call("setBotCapabilities",{botId:'+JSON.stringify(ids.publisher)+',kind:"skill",enabledNames:["会议速记","shared-summary"]})');
   await ev.screen(true);
   await click('profile');
   await ev('const role=document.querySelector("#botForm [name=role]");role.focus();role.select()');
@@ -1545,6 +1549,7 @@ async function verifyOffline(ev) {
   }}})});
   await click('returnChat');
   await ev('document.getElementById("input").focus()');
+  await invoke('setMcpEnabled',{botId:'kbot',name:'资料查询',enabled:true});
   await ev.typeText('引用验收请$');
   await until(() => ev('document.querySelector("#attachMenu").innerText.includes("预算 说明.md")'), '裸 $ 没有文件候选');
   assert.ok(!await ev('document.querySelector("#attachMenu").innerText.match(/图文专员|会议速记/)'));

@@ -19,6 +19,7 @@ import { openStore } from './store.mjs';
 import { authStore } from './auth-store.mjs';
 import { modelConnections } from './model-connections.mjs';
 import { MODE_RANK, toolPolicy } from './tool-policy.mjs';
+import {botCapabilities} from './bot-capabilities.mjs';
 import { botAdministration } from './bot-admin.mjs';
 import { previewFile } from './file-preview.mjs';
 import { completeNames } from './local-tools.mjs';
@@ -127,19 +128,17 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     updatingSkills=next.catch(()=>{});
     return next.finally(()=>{catalogs.clear();integrationVersion++;changed();});
   }
-  function skillsFor(botId) {
+  function discover(botId) {
     if(!catalogs.has(botId)) {
       const pending=discovery?.discoverSkillCatalog({dataRoot:root,workspace:botId ? join(root,'bots',botId,'workspace') : undefined,
         sharedSkillsDir,legacySkills:integrations.visible().skills,guard:dataGuard}) || Promise.resolve({skills:[],roots:[]});
-      const filtered=pending.then(catalog=>{
-        const disabled=new Set(JSON.parse(s.one('SELECT v FROM settings WHERE k=?','disabledSkills:'+botId)?.v || '[]'));
-        return {...catalog,skills:catalog.skills.map(skill=>({...skill,disabled:disabled.has(skill.name)}))};
-      });
-      catalogs.set(botId,filtered);
-      filtered.catch(()=>{if(catalogs.get(botId)===filtered) catalogs.delete(botId);});
+      catalogs.set(botId,pending);
+      pending.catch(()=>{if(catalogs.get(botId)===pending) catalogs.delete(botId);});
     }
     return catalogs.get(botId);
   }
+  const capabilities=botCapabilities(s,bot,discover,integrations,()=>{integrationVersion++;changed();});
+  const skillsFor=capabilities.catalog;
   function skillOwner(v) {
     const target=chat(v.chat);
     const members=JSON.parse(target?.members || '[]');
@@ -275,9 +274,10 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     validateAppearance({avatarShape,avatarColor});
     return {id:v.id,name:v.name.trim(),role:v.role ?? '',mode,engine:adapter.id,effort,model:model || null,connection:v.connection || null,avatarShape,avatarColor};
   }
-  function writeProfiles(profiles) {
+  function writeProfiles(profiles,capabilityChanges=[]) {
     const changedModes = new Set(profiles.filter(p => bot(p.id)?.mode !== p.mode).map(p => p.id));
     s.atomic(() => {
+      for (const change of capabilityChanges) capabilities.write(change);
       for (const p of profiles) {
         s.run('UPDATE bots SET name=?,role=?,connection=?,model=?,mode=?,engine=?,effort=?,avatarShape=?,avatarColor=? WHERE id=?',
           p.name,p.role,p.connection,p.model,p.mode,p.engine,p.effort,p.avatarShape,p.avatarColor,p.id);
@@ -342,9 +342,9 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   const sides=sideChats({s,root,host,bot,engineFor,connection,privatePaths,work,auth,event,active,usage});
   const permit = toolPolicy({bot,chat,engineFor,auth,pending,event,changed,activity,clock});
   const botAdmin = botAdministration({s,bot,work,modelSettings,pending,management,defaultNewBotMode,setDefaultNewBotMode,
-    botCreation,prepareProfile,writeProfiles,saveBot});
+    botCreation,prepareProfile,writeProfiles,saveBot,capabilities,integrations,skillsFor,mcpTools});
   const execute = turnRunner({
-    root, s, auth, active, live, goals, parts, integrations, skillsFor, extras, privatePaths, engineFor, modelSettings, memories, work, pending, assignments,
+    root, s, auth, active, live, goals, parts, integrations, capabilities, skillsFor, extras, privatePaths, engineFor, modelSettings, memories, work, pending, assignments,
     management, bot, chat, botAdmin, permit, activity, event, changed, clock,
     extractDocument, onContextUsage:(chat,usage)=>{contextUsage.set(chat,usage);changed();}, usageEvents:usage.events,
     teamOperations, dutyActions: {create:v=>scheduler.create(v,true),update:v=>scheduler.update(v),toggle:toggleDuty,remove:deleteDuty,suggestion}, toolsVersion: () => integrationVersion,
@@ -711,7 +711,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       const { skills = {}, servers = {} } = integrations.visible();
       const colleagues = c.kind === 'group' ? members.map(bot).filter(Boolean)
         : s.all('SELECT id,name FROM bots WHERE id NOT IN (SELECT id FROM archived_bots)');
-      prepared = parts.prepare(v.parts, catalog ? Object.fromEntries(catalog.skills.filter(s=>!s.disabled && !s.disableModelInvocation).map(s=>[s.name,true])) : skills, servers, colleagues);
+      prepared = parts.prepare(v.parts, catalog ? Object.fromEntries(catalog.skills.filter(s=>!s.disabled && !s.disableModelInvocation).map(s=>[s.name,true])) : skills, Object.fromEntries(Object.entries(servers).filter(([name])=>capabilities.names('mcp',skillOwner(v)).includes(name))), colleagues);
       v = { ...v, text: prepared.text };
     }
     if (!clean(v.text)) throw Error('请输入内容');
@@ -830,10 +830,21 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     s.run('UPDATE suggestions SET state=? WHERE duty=? AND topic=?', choice, duty, topic);
     changed();
   }
+async function mcpTools({server,refresh}){
+      if(!host) return {items:[]};
+      const {items}=await (refresh?host.command('mcp.tool.refresh',{server}):host.query('mcp.tool.list',{server}));
+      return {items:items.map(item=>({server:auth.redact(item.server),error:item.error && auth.redact(item.error),
+        tools:item.tools?.map(t=>({name:auth.redact(t.name),summary:auth.redact(t.summary)}))}))};
+    }
   function saveIntegrations(v) {
+    const previous=Object.keys(integrations.visible().servers || {});
+    const done=()=>{
+      for(const name of previous) if(!Object.hasOwn(integrations.visible().servers || {},name)) capabilities.forget('mcp',name);
+      integrationsChanged();
+    };
     const saved=integrations.save(!host && typeof v==='function'?v(integrations.visible()):v);
-    if(saved)return saved.then(integrationsChanged);
-    integrationsChanged();
+    if(saved)return saved.then(done);
+    done();
   }
   function integrationsChanged(){
     catalogs.clear();
@@ -842,14 +853,10 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     changed();
   }
   return {
-    ready:Promise.all([modelSettings.ready,integrations.ready,branches.recover().then(goals.recover)]),
-    async setSkillEnabled({botId,name,enabled}){
-      if(!bot(botId) || !(await skillsFor(botId)).skills.some(s=>s.name===name))throw Error('同事或技能不存在');
-      const key='disabledSkills:'+botId;
-      const names=new Set(JSON.parse(s.one('SELECT v FROM settings WHERE k=?',key)?.v || '[]'));
-      if(enabled)names.delete(name);else names.add(name);
-      s.run('INSERT OR REPLACE INTO settings VALUES(?,?)',key,JSON.stringify([...names]));catalogs.delete(botId);integrationVersion++;changed();
-    },
+    ready:Promise.all([capabilities.ready,modelSettings.ready,integrations.ready,branches.recover().then(goals.recover)]),
+    setSkillEnabled:({botId,name,enabled})=>capabilities.update(botId,'skill',enabled?{add:[name]}:{remove:[name]}),
+    setMcpEnabled:({botId,name,enabled})=>capabilities.update(botId,'mcp',enabled?{add:[name]}:{remove:[name]}),
+    setBotCapabilities:({botId,kind,enabledNames})=>capabilities.update(botId,kind,{set:enabledNames}),
     async longItems(chatId){
       const sessionId=s.sessionBinding(chatId,chatId)?.get();
       return sessionId && host?host.longItems(sessionId):[];
@@ -883,11 +890,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       return {...result,items:result.items.filter(g=>sessionId && g.sessionId===sessionId)};
     },
     revokeGrant:({grantId,ifRevision})=>host.command('permission.grant.revoke',{grantId,ifRevision}),
-    async mcpTools({server,refresh}){
-      const {items}=await (refresh?host.command('mcp.tool.refresh',{server}):host.query('mcp.tool.list',{server}));
-      return {items:items.map(item=>({server:auth.redact(item.server),error:item.error && auth.redact(item.error),
-        tools:item.tools?.map(t=>({name:auth.redact(t.name),summary:auth.redact(t.summary)}))}))};
-    },
+    mcpTools,
     ...backupData(root,dataGuard,integrations.backup),
     ...management,
     ...search,
@@ -924,13 +927,25 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       const skillBot=skillOwner({chat,actor:request.actor});
       const catalog=await skillsFor(skillBot);
       await branches.restore(chat);
-      return {...snapshot(chat),longGoal:await goals.view(chat),skillBot,skills:catalog.skills,sharedSkillsDir:catalog.sharedDir,sharedSkillsExist:catalog.sharedExists};
+      const maps=capabilities.maps();
+      const botCatalogs=await Promise.all(Object.keys(maps.enabledSkills).map(async id=>[id,(await discover(id)).skills]));
+      const globalSkills=[...new Map(botCatalogs.flatMap(([,list])=>list.map(skill=>[skill.name,skill]))).values()];
+      return {...snapshot(chat),...maps,globalSkills,projectSkills:Object.fromEntries(botCatalogs.map(([id,list])=>[id,list.filter(s=>s.source==='project')])),longGoal:await goals.view(chat),skillBot,skills:catalog.skills,sharedSkillsDir:catalog.sharedDir,sharedSkillsExist:catalog.sharedExists};
     },
     async sharedSkillsPath(){
       const {sharedDir}=await skillsFor('kbot');
       return sharedDir && dataGuard(sharedDir);
     },
-    refreshSkills(){catalogs.clear();integrationVersion++;changed();},
+    async refreshSkills(){
+      catalogs.clear();
+      await capabilities.ready;
+      for(const {id} of s.all('SELECT id FROM bots')) {
+        const available=new Set((await discover(id)).skills.map(s=>s.name));
+        const before=capabilities.names('skill',id),after=before.filter(name=>available.has(name));
+        if(before.length!==after.length) capabilities.write({kind:'skill',id,before,after});
+      }
+      integrationVersion++;changed();
+    },
     validatedFile,
     async previewDelivery({ chat, path }) {
       const validate=()=>validatedFile({chat,path});
@@ -1022,6 +1037,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         const item=(await skillsFor('kbot')).skills.find(s=>s.name===name && s.source==='workbench');
         if(!item && !registered) throw Error('只能移除工作台安装或登记的技能');
         if(item) await packages.discard(item.entryPath);
+        capabilities.forget('skill',name);
         if(registered) {
           await saveIntegrations(all=>{const next={...all.skills};delete next[name];return {...all,skills:next};});
         }

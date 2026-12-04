@@ -5,26 +5,44 @@ const fields = {
   mode:{type:'string',enum:Object.keys(MODE_RANK)}, effort:{type:'string',description:'模型支持的思考强度或 default'},
   avatarShape:{type:'string'}, avatarColor:{type:'string'},
 };
+const capabilityFields={enabledSkills:'skill',addSkills:'skill',removeSkills:'skill',enabledMcp:'mcp',addMcp:'mcp',removeMcp:'mcp'};
 const actions = ['create','update','batch_update','archive','restore','set_defaults'];
 const adminError = message => Object.assign(Error(message), {code:'E_BOT_ACTION'});
 const names = {name:'姓名',role:'职责',connection:'连接',model:'模型',mode:'权限',effort:'思考强度',avatarShape:'头像形状',avatarColor:'头像颜色'};
 const own = (o,k) => Object.hasOwn(o,k);
 
 export function botAdministration({s,bot,work,modelSettings,pending,management,defaultNewBotMode,setDefaultNewBotMode,
-  botCreation,prepareProfile,writeProfiles,saveBot}) {
+  botCreation,prepareProfile,writeProfiles,saveBot,capabilities,integrations,skillsFor,mcpTools}) {
   function tools(mk,b,ctx) {
     const canManage = () => b.id === 'kbot' && isDirectUserTurn(ctx,b) && !!bot(b.id);
-    function roster(a) {
+    async function roster(a) {
       const rows = s.all('SELECT b.*,a.id IS NOT NULL AS archived FROM bots b LEFT JOIN archived_bots a ON a.id=b.id WHERE a.id IS NULL OR ?',
         a.includeArchived === true ? 1 : 0);
       const profiles = rows.map(row => ({...modelSettings.publicBot(row),
         connection:modelSettings.connection(row,true)?.id || null,effort:row.effort,archived:!!row.archived,
         avatarShape:row.avatarShape,avatarColor:row.avatarColor}));
-      return JSON.stringify({bots:work.roster(profiles,pending,true,ctx),
+      let catalog;
+      if(a.includeCapabilities) {
+        if(!canManage()) throw adminError('团队能力目录仅限主 Bot 私聊');
+        const allSkills=new Map();
+        for(const profile of profiles) {
+          const list=await skillsFor(profile.id);
+          for(const {name,source,description} of list.skills) allSkills.set(name,{name,source,description});
+          profile.enabledSkills=capabilities.names('skill',profile.id);
+          profile.enabledMcp=capabilities.names('mcp',profile.id);
+        }
+        const mcp=[];
+        for(const [name,server] of Object.entries(integrations.visible().servers || {})) {
+          const result=await mcpTools({server:name});
+          mcp.push({name,transport:server.type || 'stdio',target:server.url || server.command,tools:result.items.flatMap(item=>item.tools || [])});
+        }
+        catalog={skills:[...allSkills.values()],mcp};
+      }
+      return JSON.stringify({bots:work.roster(profiles,pending,true,ctx),...(catalog && {capabilities:catalog}),
         ...(a.includeConnections ? {connections:modelSettings.availableModels()} : {}),
         ...(a.includeDefaults ? {defaultNewBotMode:defaultNewBotMode()} : {})});
     }
-    function prepare(args) {
+    async function prepare(args) {
       if (!canManage()) throw adminError('同事管理仅限用户与主 Bot 的直接私聊。');
       const callerMode = bot(b.id).mode;
       const confirmMode = mode => MODE_RANK[mode] > MODE_RANK[callerMode];
@@ -54,13 +72,18 @@ export function botAdministration({s,bot,work,modelSettings,pending,management,d
       const items=action==='update'?[args]:args.items;
       if (!Array.isArray(items) || !items.length || new Set(items.map(i=>i?.botId)).size!==items.length)
         throw adminError('请列出同事 ID，且每位同事只出现一次');
-      const changes=items.map(item=>{
+      const changes=await Promise.all(items.map(async item=>{
         const old=bot(item?.botId??null);
         if (!old) throw adminError('找不到该具名同事');
-        if (action==='batch_update' && Object.keys(item).some(k=>k!=='botId' && !own(fields,k)))
+        if (action==='batch_update' && Object.keys(item).some(k=>k!=='botId' && !own(fields,k) && !own(capabilityFields,k)))
           throw adminError('批量更新包含不支持的字段');
         const patch=patchOf(item);
-        if (!Object.keys(patch).length) throw adminError('请指定要修改的设置');
+        const grants=[];
+        for(const [kind,suffix] of [['skill','Skills'],['mcp','Mcp']]) {
+          if(['enabled','add','remove'].some(prefix=>own(item,prefix+suffix)))
+            grants.push(await capabilities.plan(old.id,kind,{set:item['enabled'+suffix],add:item['add'+suffix],remove:item['remove'+suffix]}));
+        }
+        if (!grants.length && !Object.keys(patch).length) throw adminError('请指定要修改的设置');
         if (own(patch,'connection') && patch.connection!==old.connection && !own(patch,'model')) patch.model=null;
         if (patch.model && !own(patch,'connection') && !old.connection) {
           const inherited=modelSettings.connection(old,true);
@@ -69,13 +92,14 @@ export function botAdministration({s,bot,work,modelSettings,pending,management,d
         const before=old;
         const after=prepareProfile({...old,...patch});
         const describe=p=>Object.fromEntries(Object.keys(patch).map(k=>[k,p[k]]));
-        return {botId:old.id,before:describe(before),after:describe(after),profile:after};
-      });
-      return {callerMode,changes,confirm:changes.some(i=>confirmMode(i.profile.mode)),
-        label:changes.map(c=>c.profile.name+' · '+Object.entries(c.after).map(([k,v])=>names[k]+' → '+(v??'跟随默认')).join('、')).join('；')};
+        return {botId:old.id,expected:old,before:describe(before),after:describe(after),profile:after,grants};
+      }));
+      return {callerMode,changes,confirm:changes.some(i=>confirmMode(i.profile.mode) || i.grants.some(g=>g.added.length)),
+        label:changes.map(c=>c.profile.name+' · '+[...Object.entries(c.after).map(([k,v])=>names[k]+' → '+(v??'跟随默认')),
+          ...c.grants.flatMap(g=>[['+',g.added],['-',g.removed]].filter(([,list])=>list.length).map(([sign,list])=>sign+' '+(g.kind==='skill'?'技能':'MCP')+'('+list.join(', ')+')'))].join('、')).join('；')};
     }
     async function execute(args,plan) {
-      const fresh=prepare(args);
+      const fresh=await prepare(args);
       if (!plan || JSON.stringify(plan)!==JSON.stringify(fresh)) throw adminError('设置已变化，请重新核对后操作');
       switch(args.action) {
         case 'set_defaults':return setDefaultNewBotMode(plan.mode);
@@ -83,16 +107,17 @@ export function botAdministration({s,bot,work,modelSettings,pending,management,d
         case 'archive':await management.archiveBot(plan.id);return plan.id;
         case 'restore':management.restoreBot(plan.id);return plan.id;
         default:
-          writeProfiles(plan.changes.map(c=>c.profile));
+          if(plan.changes.some(c=>JSON.stringify(bot(c.botId))!==JSON.stringify(c.expected))) throw adminError('同事设置已变化，请重新核对');
+          writeProfiles(plan.changes.map(c=>c.profile),plan.changes.flatMap(c=>c.grants));
           return args.action==='update' ? args.botId : {items:plan.changes.map(({botId,before,after})=>({botId,before,after}))};
       }
     }
-    const list=mk('team_roster','internal','查同事身份、模型、权限、状态与近期交付。',
-      {includeArchived:{type:'boolean'},includeConnections:{type:'boolean'},includeDefaults:{type:'boolean'}},roster,[]);
+    const list=mk('team_roster','internal','查询团队名册与能力。',
+      {...(canManage() && {includeCapabilities:{type:'boolean'}}),includeArchived:{type:'boolean'},includeConnections:{type:'boolean'},includeDefaults:{type:'boolean'}},roster,[]);
     list.defer=false;
     if (!canManage()) return [list];
     return [list,{...mk('manage_bot','write','管理同事资料、头像与默认权限。',
-      {action:{type:'string',enum:actions},botId:{type:'string'},...fields,
+      {action:{type:'string',enum:actions},botId:{type:'string'},...fields,...Object.fromEntries(Object.keys(capabilityFields).map(key=>[key,{type:'array',items:{type:'string'}}])),
         items:{type:'array',items:{type:'object',description:'{botId,...update 字段}',properties:{botId:{type:'string'}},required:['botId']}},
         defaultNewBotMode:fields.mode},execute,['action']),prepare,defer:true}];
   }

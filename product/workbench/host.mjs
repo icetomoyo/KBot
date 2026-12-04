@@ -38,7 +38,7 @@ const allowed = new Set([
   'updateDuty',
   'toggleDuty',
   'suggestion',
-  'longItems','itemPage','diagnostics','setSkillEnabled','listGrants','revokeGrant','mcpTools','saveIntegrations',
+  'longItems','itemPage','diagnostics','setSkillEnabled','setMcpEnabled','setBotCapabilities','listGrants','revokeGrant','mcpTools','saveIntegrations',
   'changeIntegration','installSkill','importMcp',
   'testConnection',
   'setJudge',

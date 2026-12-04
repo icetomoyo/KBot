@@ -188,9 +188,9 @@ export async function runHostTurn(input,providerName,instructions,toolFailure) {
     await mkdir(privateDir,{recursive:true});
     spill=await mkdtemp(join(privateDir,'run-'));
     const tools=(input.tools||[]).map(t=>t.name==='memory'?{...t,name:'bot_memory'}:t);
-    const registry=input.connection.hostProvider?null:new RunSkillRegistry(input.skills||[],input.assertPath);
+    const registry=new RunSkillRegistry(input.skills||[],input.assertPath);
     const turn={...input,workspace:input.workspace || root,tools,entries:new Map(tools.map(t=>[t.name,t])),receipts:new Map(),
-      assertHostPath:input.assertHostPath ?? input.assertPath,skillRegistry:registry,
+      assertHostPath:input.assertHostPath ?? input.assertPath,skillRegistry:input.connection.hostProvider?null:registry,
       readSkill:name=>host.client.call('skill.get',{name,projectRoot:input.workspace || root}),
       providerName,toolFailure,redact:input.redact || (text=>String(text).replaceAll(input.connection.apiKey,'[已隐藏]'))};
     turn.logs=shellOutput(spill,resolveToolOutputDir(),turn.redact,input.redactStream,input.signal);

@@ -28,7 +28,7 @@ export function messageParts(store) {
         return { kind: p.kind, value: p.value, label: p.value };
       }
       if (p.kind === 'mcp') {
-        if (!Object.hasOwn(servers, p.value)) throw Error('引用的 MCP 服务已移除，请重新选择');
+        if (!Object.hasOwn(servers, p.value)) throw Error('MCP 服务已移除或当前同事未启用，请检查同事能力设置');
         return { kind: 'mcp', value: p.value, label: p.value };
       }
       if (p.kind === 'bot') {

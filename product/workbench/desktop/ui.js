@@ -310,6 +310,9 @@ function checkImageInput() {
     }
   }, 80);
 }
+function composerOwner() {
+  return current()?.kind==='direct' ? selected : $('speaker').value || editor.parts().find(p=>p.kind==='bot')?.value;
+}
 const editor = composer({
   input: $('input'),
   menu: $('attachMenu'),
@@ -318,8 +321,12 @@ const editor = composer({
   keepDraft: (id, items) => {
     if (state.chats.some((c) => c.id === id)) drafts.set(id, [...(drafts.get(id) || []), ...items]);
   },
-  skills: () => (state.skills || []).filter(s=>!s.disabled && !s.disableModelInvocation),
-  servers: () => Object.keys(state.integrations.servers || {}),
+  skills: () => {
+    const owner=composerOwner();
+    const catalog=owner===state.skillBot ? state.skills : [...(state.projectSkills?.[owner] || []),...state.globalSkills.filter(s=>s.source!=='project')];
+    return catalog.filter(s=>!s.disableModelInvocation && state.enabledSkills[owner]?.includes(s.name));
+  },
+  servers: () => state.enabledMcp?.[composerOwner()] || [],
   colleagues: (q) => findTeam(directoryBots().filter((b) => current()?.kind === 'group' ? current().members.includes(b.id) : b.id !== current()?.members[0]), q, recentChats),
   memberRow: (b) => [botFace(b.id, 29), resultLabel('@' + b.name, b.role)],
   group: () => current()?.kind === 'group',

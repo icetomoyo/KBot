@@ -55,6 +55,7 @@ test('原生技能目录优先级、共享联接、受保护入口与有界资�
   const connection=app.saveConnection({name:'技能测试',model:'fixture',protocol:'openai',baseUrl:'http://127.0.0.1:'+provider.address().port,apiKey:'skill-wire-key'});
   app.saveBot({id:'kbot',name:'核实员',model:'fixture',connection,mode:'full-access'});
   const {skills}=await app.desktopSnapshot('kbot');
+  await app.setBotCapabilities({botId:'kbot',kind:'skill',enabledNames:skills.map(s=>s.name)});
   assert.deepEqual(skills.map(s=>[s.name,s.source,s.description]),[['report','workbench','工作台版本'],['digest','shared','提炼数据'],['outline','project','项目目录']]);
   assert.equal(skills[1].argumentHint,'item');
   await assert.rejects(app.changeIntegration({section:'skills',name:'digest',remove:true}),/只能移除/);

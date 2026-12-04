@@ -467,12 +467,15 @@ test('auto 判断不确定时在同一工具入口询问，拒绝不改文件', 
 test('原生 MCP 的发现、拒绝、执行与脱敏使用同一档案',async t=>{
   const root=await profile(),receipt=join(root,'mcp-called.txt'),secret='fixture-stdio-secret';
   const target='mcp:alternate:tool:lookup_note';
+  const wire=[]; let probes;
   const outputs=[];
   const server=createServer(async(req,res)=>{
     const chunks=[];for await(const chunk of req)chunks.push(chunk);
-    const last=JSON.parse(Buffer.concat(chunks)).messages.at(-1);
+    const body=JSON.parse(Buffer.concat(chunks)), last=body.messages.at(-1);
     let call;
-    if(last.role==='user')call=['mcp_search',{query:'lookup_note'}];
+    wire.push(body);
+    if(probes) call=probes.shift();
+    else if(last.role==='user')call=['mcp_search',{server:'alternate',query:'lookup_note'}];
     else if(last.content.includes('lookup_note') && !last.content.includes('note-41') && outputs.length<5)call=['mcp_call',{id:target,args:{}}];
     if(last.role==='tool')outputs.push(last.content);
     const delta=call?{tool_calls:[{index:0,id:'call-'+outputs.length,type:'function',function:{name:call[0],arguments:JSON.stringify(call[1])}}]}:{content:'完成'};
@@ -487,6 +490,16 @@ test('原生 MCP 的发现、拒绝、执行与脱敏使用同一档案',async t
   const connection=await app.saveConnection({name:'local',model:'fixture',protocol:'openai',baseUrl:'http://127.0.0.1:'+server.address().port,apiKey:'fake-key'});
   await app.changeIntegration({section:'servers',name:'alternate',value:{command:process.execPath,
     args:[fileURLToPath(new URL('./mcp-fixture.mjs',import.meta.url)),receipt],env:{KBOT_TEST_NOTE_KEY:secret},type:'stdio'}});
+  probes=[];
+  app.saveBot({id:'kbot',name:'KBot',connection,mode:'full-access'});
+  await app.run({chat:'kbot',text:'核对工具清单'});
+  assert.ok(!wire.at(-1).tools.some(t=>['mcp_search','mcp_describe','mcp_call'].includes(t.function.name)));
+  await app.changeIntegration({section:'servers',name:'other',value:{type:'http',url:'http://127.0.0.1:1/mcp'}});
+  await app.setMcpEnabled({botId:'kbot',name:'alternate',enabled:true});
+  probes=[['mcp_search',{server:'other'}],['mcp_describe',{id:target,ids:['mcp:other:tool:test']}],['mcp_call',{id:'mcp:other:tool:test',args:{}}]];
+  await app.run({chat:'kbot',text:'测试未授权服务'});
+  assert.equal(outputs.filter(text=>text.includes('未启用该 MCP')).length,3);
+  outputs.length=0;probes=undefined;
   app.saveBot({id:'kbot',name:'KBot',connection,mode:'ask-on-write'});
   await app.run({chat:'kbot',text:'查资料'});
   await assert.rejects(stat(receipt),{code:'ENOENT'});
