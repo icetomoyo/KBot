@@ -51,7 +51,7 @@ test('原生技能目录优先级、共享联接、受保护入口与有界资�
   });
   provider.listen(0,'127.0.0.1');await once(provider,'listening');
   const app=workbench({root,engine,sharedSkillsDir:shared});
-  t.after(async()=>{app.close();provider.closeAllConnections();await new Promise(done=>provider.close(done));await rm(base,{recursive:true,force:true});});
+  t.after(async()=>{await app.close();provider.closeAllConnections();await new Promise(done=>provider.close(done));await rm(base,{recursive:true,force:true});});
   const connection=app.saveConnection({name:'技能测试',model:'fixture',protocol:'openai',baseUrl:'http://127.0.0.1:'+provider.address().port,apiKey:'skill-wire-key'});
   app.saveBot({id:'kbot',name:'核实员',model:'fixture',connection,mode:'full-access'});
   const {skills}=await app.desktopSnapshot('kbot');

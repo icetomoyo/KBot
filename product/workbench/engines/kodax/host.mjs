@@ -1,0 +1,137 @@
+import { createHash,randomUUID } from 'node:crypto';
+import { isAbsolute, join, resolve, win32 } from 'node:path';
+import { createKodaXHost } from '@kodax-ai/kodax/runtime';
+import pkg from '../../package.json' with { type: 'json' };
+
+const writes = new Set(['write','edit','multi_edit','insert_after_anchor','undo']);
+function checkTool(turn, {name,input}) {
+  if (!turn || turn.signal?.aborted) return '回合已结束。';
+  if (!turn.tools.some(tool => tool.name===name)) return '本轮未开放该工具。';
+  if (name==='bash' && (input.monitor || input.run_in_background)) return '工作台不支持跨回合监听，请在当前回合执行命令。';
+  if (name==='glob' && (isAbsolute(input.pattern ?? '') || win32.isAbsolute(input.pattern ?? '') ||
+      /(?:^|[\\/{,(|])\.\.(?:[\\/},)|]|$)/.test(input.pattern ?? ''))) return '文件匹配范围必须位于所选目录内。';
+  if (typeof input.path==='string' && turn.logs?.inDirectory(input.path)) {
+    if (['read','grep'].includes(name) && turn.logs.allows(input.path)) return;
+    return '本轮工具日志只允许按原路径只读访问。';
+  }
+  if (writes.has(name) || ['read','grep','glob'].includes(name)) {
+    if (!turn.assertHostPath) return '本轮没有可用的文件访问范围。';
+    try { turn.assertHostPath(input.path ?? '.',writes.has(name),name==='grep' || name==='glob'); }
+    catch (error) { return turn.toolFailure?.(error,name,null) || '文件路径超出本轮可读或可写范围。'; }
+  }
+}
+
+/** One owner connection and one private Host home for this workbench profile. */
+export async function openWorkbenchHost(root, activate) {
+  const turns = new Map();
+  const busy = new Set();
+  const host = await createKodaXHost({
+    home: join(resolve(root),'kodax-host'),
+    extensions: [api => {
+      api.hook('tool:before',call => checkTool(turns.get(call.sessionId),call));
+      return activate?.(api, turns);
+    }],
+    permissionTimeoutMs: 0,
+    userInputTimeoutMs: 0,
+  });
+  let client;
+  try {
+    client = await host.connect({client:{name:'kbot-workbench',version:pkg.version,instanceId:createHash('sha256').update(resolve(root)).digest('hex')}});
+  } catch (error) {
+    await host.close();
+    throw error;
+  }
+  const command = (method, params) => client.call(method,{...params,requestId:randomUUID()});
+
+  async function useSession(turn, policy, run) {
+    const binding = turn.sessionBinding;
+    let sessionId = binding?.get();
+    if (sessionId) {
+      try {
+        await command('session.policy.update',{sessionId,policy});
+      } catch (error) {
+        if (error.kodaxCode !== 'not_found') throw error;
+        binding.forget(sessionId);
+        sessionId = undefined;
+      }
+    }
+    const resumed = Boolean(sessionId);
+    if (!resumed) {
+      const {session} = await command('session.create',{
+        title:turn.bot.name,projectRoot:turn.workspace,policy,...(!binding && {temporary:true}),
+      });
+      sessionId = session.id;
+      try { binding?.save(sessionId); }
+      catch (error) {
+        await command('session.delete',{sessionId});
+        throw error;
+      }
+    }
+    turns.set(sessionId,turn);
+    let observation;
+    const questions = new Map();
+    const answers = new Set();
+    const failure = Promise.withResolvers();
+    let interrupted = false;
+    try {
+      if (turn.requestPermission) {
+        observation=await client.observeSession(sessionId,{onView(view) {
+          const open = new Set(view.interactions.map(item=>item.id));
+          for (const [id,controller] of questions) {
+            if (!open.has(id)) controller.abort();
+          }
+          for (const item of view.interactions) {
+            if (item.kind!=='permission' || questions.has(item.id)) continue;
+            const controller=new AbortController();
+            questions.set(item.id,controller);
+            const signal=turn.signal ? AbortSignal.any([turn.signal,controller.signal]) : controller.signal;
+            const answer=Promise.resolve().then(()=>turn.requestPermission(item,signal,turn.receipts?.get(item.request.toolCallId)?.ask))
+              .then(decision=>!signal.aborted && command('interaction.respond',{
+                interactionId:item.id,response:{kind:'permission',decision},
+              })).catch(error=>{if (!signal.aborted) failure.reject(error);});
+            answers.add(answer);
+            answer.finally(()=>answers.delete(answer));
+          }
+        }});
+      }
+      return await Promise.race([failure.promise,run({client,command,sessionId,resumed})]);
+    } catch (error) {
+      interrupted = true;
+      try {
+        const {runId}=await client.call('session.get',{sessionId});
+        if (runId) {
+          await command('run.stop',{runId});
+          await waitForRun(client,runId);
+        }
+      } catch (cleanup) {
+        if (cleanup.kodaxCode!=='not_found') throw new AggregateError([error,cleanup],error.message,{cause:error});
+      }
+      throw error;
+    } finally {
+      observation?.close();
+      for (const controller of questions.values()) controller.abort();
+      await Promise.allSettled(answers);
+      turns.delete(sessionId);
+      if (!binding) {
+        try { await command('session.delete',{sessionId}); }
+        catch (error) { if (!interrupted && error.kodaxCode!=='not_found') throw error; }
+      }
+    }
+  }
+  async function withSession(turn, policy, run) {
+    if (!turn.sessionBinding) return useSession(turn,policy,run);
+    const id=turn.bot.id;
+    if (busy.has(id)) throw Error('这位同事的私聊已有回合正在运行');
+    busy.add(id);
+    try { return await useSession(turn,policy,run); }
+    finally { busy.delete(id); }
+  }
+  return {client,command,withSession,close:async() => {client.close(); await host.close();}};
+}
+
+export async function waitForRun(client,runId) {
+  for (;;) {
+    try { return (await client.call('run.wait',{runId,timeoutMs:60000})).run; }
+    catch (error) { if (error.kodaxCode!=='timeout') throw error; }
+  }
+}

@@ -17,14 +17,11 @@
 
 核心只需要一个执行入口，可记为 `runTurn({ bot, conversation, input, sessionRef, tools, signal, onEvent })`。工具来自 Host，适配器提供对 SDK 会话的不透明引用。最初只返回文本／文件引用、完成／中断／失败状态及后续所需的会话引用。取消走 signal。历史消息可读、业务工作可续办、进程被杀后外部操作能否确定完成，分别验收。保存会话记录本身不证明能安全重放工具。
 
-适配器在本机 Host 调用 `@kodax-ai/kodax@0.7.97-rc.7` 的公开 `/coding.runManagedTask`。设置 `workMode: 'agent'` 与 `context.workModePolicy: 'intersect'`，在执行前通过 `resolveWorkMode` 核验。Bot 的身份、职责、模型能力和会话角色边界构成稳定的系统前缀，进入 `agentProfile`，提示词使用 `kodaxGuidance: 'omit'`。KBot 投入该会话允许的历史和图片，由 SDK 管理回合内的工具循环及上下文压缩。供应商凭据按请求绑定。内置模型沿用 SDK 的推理能力配置，自定义模型可以在连接资料中声明推理能力。桌面只展示思考活动状态。
+适配器通过 `createKodaXHost` 打开工作台专属的 `kodax-host/`。一对一私聊将 Bot 与 Session 的绑定存入 `kodax_sessions`，重开工作台后续接。群聊、派单和职责运行使用临时 Session，结束后释放。首次创建 Session 时补入已有工作台历史。Bot 的身份和职责进入稳定的 `agentProfile`，本机时间、长期记忆摘要和工具活动作为当轮 `prompt.context` 提交。
 
-Host 只在发给引擎的副本中，把本机时间、当前同事的长期记忆摘要和本会话内可见的历史工具摘要追加到最后一条用户输入，标明仅供参考。图片输入追加独立文本块。聊天记录保存原文，下一轮复用此前已成为历史的消息前缀。Claude 私聊续接也收到当轮上下文。切换引擎时清除该同事在原引擎的会话绑定，保留工作台对话。接入 KodaX 嵌入式引擎后继续沿用这一分层，届时只移除 Host 拼装的历史工具摘要（`tool_notes`）。
+适配器通过 `api.registerTool` 注册进程内工具，用 `policy.tools` 限定当轮可见工具。工作台记忆工具名为 `bot_memory`。排除 Host 的三个记忆工具后，Host 同时关闭记忆索引注入和回合结束后的后台整理。
 
-SDK 执行原生 `read/write/edit/glob/grep/web_search/web_fetch/skill`。技能目录按工作台安装、旧版外部登记、本机共享、当前项目的顺序去重。模型先看到名称与描述，调用时才加载正文和参数。技能内联命令关闭，配套文件经路径校验后只读访问。同事协作、记忆、职责和工作台配置的 MCP 以本次运行的扩展工具注入。`beforeToolExecute` 将实际动作交给同一项 Bot 策略，拒绝发生在工具启动前。对获准的外部文本写入，向该回合的 SDK 文本事务登记目标所在目录，每次后续操作仍需单独通过策略。SDK 内部子 Agent 与工作流工具从可见范围排除。
-
-原生 `bash` 作为 exec 动作经过当前 Bot 的工具权限闸门。SDK 按已放行的具体调用在本机用户权限下运行，命令输出向模型返回前会隐藏已登记凭据。专用文件工具另行校验私有路径，通用 Shell 具有当前系统账号的文件访问权限。验证记录和复跑入口见[托管执行验收](execution/workbench-managed-rc7.md)。
-
+`tool:before` 对相对路径检查工作区边界，对文件工具检查工作台私有路径、递归扫描根和会话受众。外部绝对路径遵循 Bot 权限和 Host 审批；获准的外部编辑与撤销分别执行。Host 管理自身凭据文件的系统访问权限。审批卡根据 `grantSuggestions` 显示可用的授权期限；主动询问与高危删除仅提供单次批准和拒绝。
 
 ### 引擎、权限和回合生命周期
 
@@ -32,7 +29,7 @@ Host 从 `engines/registry.mjs` 装配适配器。私聊、群内选人和发言
 
 原生 Shell 经 SDK 判定为只读且能够核对本机作用范围时可直接运行，例如工作目录下的普通列目录命令。重定向、复合语句和无法核对作用范围的命令按 exec 走权限策略。自动裁判返回 allow、ask 或 deny 的 JSON，无法解析时询问本人。同一工作回合连续三次裁判拒绝，从第三次起由本人审批，已被本人拒绝的相同动作仍保持拒绝。
 
-Bot 资料保存思考强度，默认继承模型配置。rc.7 用 `edit({edits})` 暴露批量编辑，用 `todo_list({id})` 暴露单项查询；底层原生别名也纳入闸门。撤销使用 SDK 本轮的文件备份，文件交付取实际还原路径。每轮排空 SDK 收尾写入后清理临时目录。持久化 Session 与 Lineage、上下文压缩、原生 Skills、按需 MCP 和结构化 Memory 留给官方嵌入式引擎接管。
+Bot 资料保存思考强度，默认继承模型配置。rc.7 用 `edit({edits})` 暴露批量编辑，用 `todo_list({id})` 暴露单项查询；底层原生别名也纳入闸门。撤销使用 SDK 本轮的文件备份，文件交付取实际还原路径。临时 Session 完成后清理。
 
 ## 每个 Bot 共享的工作方式
 
@@ -48,20 +45,9 @@ Bot 资料保存思考强度，默认继承模型配置。rc.7 用 `edit({edits}
 
 同事资料管理和默认权限调整仅在主 Bot 的直接用户私聊开放。目标权限超过调用者时需要人工批准，批量更新整体校验后在一个事务内提交；删除群单独确认。后台取消以派单 ID 或具体在途回合为准。职责试跑进入负责同事原会话的队列，由原调度器执行。
 
-### 后续嵌入式引擎对接
+### SDK 构建来源
 
-当前 SDK 使用 `KodaX-next-dev@5a1d3d6c4` 的本地构建，含 Issue 458。生产回合继续通过进程内 `runManagedTask` 执行。KodaX 适配器排除原生 Session 消息、唤醒和调度工具；工作台的条目化记忆在 KodaX 报文中使用 `bot_memory`，归属与权限仍由 Core 控制。
-
-v2 契约探针覆盖隔离 home、注册本机自定义供应商、创建会话和关闭后释放锁。生产迁移仍需对齐 `ask-on-write`、`readableRoots/denyReadPaths`、`host_tool.isError/defer` 和 `afterTool` 输出脱敏；届时还需验证并行凭据隔离及自定义 baseUrl 的实际模型请求。
-
-| 当前接点 | 官方嵌入式门面 |
-|---|---|
-| `runManagedTask` | `createKodaXHost({ home })` |
-| `extensionRuntime.listRunTools` | `lease.register({ kind: 'host_tool' })` 与 `host.answerToolCalls` |
-| 虚拟凭据环境名及每请求凭据作用域 | `lease.register({ kind: 'credential' })` |
-| 末尾动态上下文 | `input.submit({ prompt: { context } })` |
-
-权限、来源与团队动作由 Core 决定。领域工具的 defer 元数据已预留，当前适配器仍按本轮完整工具清单发送。接入后再评估官方 Session、Compaction 和 Skills/MCP 是否覆盖现有接口。
+当前 vendor 包从 `KodaX-next-dev@339284e0b` 构建。工作台使用其中的记忆白名单、Windows 工作区外撤销和 Host Auto 模型配置修复（Issues 459、463、469）。打包前执行 `npm run build:native`，随包提供支持 `%LOCALAPPDATA%` 和 `%APPDATA%` 下嵌套工作区的 Windows 沙箱与 SHA-256 manifest。SDK 调用集中于 `engines/kodax/`，Core 与桌面通过引擎接口调用。
 
 ## 工具执行前的一次策略检查
 
@@ -75,6 +61,4 @@ v2 契约探针覆盖隔离 home、注册本机自定义供应商、创建会话
 
 接单时的明确限制随委托传递，不能借权限更宽的专员绕过。暂停、拒绝、修改参数或撤权后，过时的工具确认不能执行。进程中断后先查文件、外部系统结果或已保存状态；无法核实时显示待核对，不自动重做有副作用的动作。此处只保存继续工作需要的决定和结果。
 
-本地构建使用指定提交的 JavaScript 和 Windows 原生产物。生成声明时需将 `@kodax-ai/repl/headless` 解析到 `packages/repl/src/headless.ts`。该提交的浏览器专用类型夹具仍会引入 Node 类型；KBot 的 Node/Electron 消费路径由回环 Host 探针和桌面回归覆盖。
-
-官方发布包含 `5a1d3d6c4` 能力与修复的正式 SDK 后，切回 npm 版本依赖，更新锁文件，删除 `product/workbench/vendor/kodax-0.7.97-rc.7-5a1d3d6c4.tgz`，清理对应的 Git 忽略例外及二进制属性规则。
+官方 SDK 发布包含上述修复的版本后，可切回 npm 依赖，并清理本地 tarball 和对应 Git 忽略例外。

@@ -85,11 +85,11 @@ export function botAdministration({s,bot,work,modelSettings,pending,management,d
           return args.action==='update' ? args.botId : {items:plan.changes.map(({botId,before,after})=>({botId,before,after}))};
       }
     }
-    const list=mk('team_roster','internal','查询同事 id/name/role/connection/model/permissionMode/effort、状态、recentWork 和最近交付。',
+    const list=mk('team_roster','internal','查同事身份、模型、权限、状态与近期交付。',
       {includeArchived:{type:'boolean'},includeConnections:{type:'boolean'},includeDefaults:{type:'boolean'}},roster,[]);
     list.defer=false;
     if (!canManage()) return [list];
-    return [list,{...mk('manage_bot','write','管理同事与默认权限。update 只传改动项；batch_update 用 items 批量更新。',
+    return [list,{...mk('manage_bot','write','管理同事与默认权限。update 传改动项，batch_update 传 items。',
       {action:{type:'string',enum:actions},botId:{type:'string'},...fields,
         items:{type:'array',items:{type:'object',description:'{botId,...update 字段}',properties:{botId:{type:'string'}},required:['botId']}},
         defaultNewBotMode:fields.mode},execute,['action']),prepare,defer:true}];

@@ -20,7 +20,7 @@ function decision(raw) {
 }
 
 export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, pending, event, changed, activity, usageEvents, clock = Date.now }) {
-  function approve(ctx, b, label, detail) {
+  function approve(ctx, b, label, detail, grantSuggestions) {
     return new Promise((resolve, reject) => {
       const id = randomUUID(),
         signal = ctx.signal;
@@ -45,6 +45,7 @@ export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, p
         chain: [...(ctx.policyChain || []),...ctx.chain],
         label,
         detail,
+        ...(grantSuggestions && {grantSuggestions}),
         createdAt:clock(),
         settle: finish,
       });
@@ -59,7 +60,7 @@ export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, p
       changed();
     });
   }
-  async function permit(t, args, ctx, b, label, detail, step, scope, requireConfirmation = false) {
+  async function permit(t, args, ctx, b, label, detail, step, scope, requireConfirmation = false, hostAdmission) {
     ctx.signal.throwIfAborted();
     const effect = engineFor(b).classifyToolAction?.(t, args, scope) ?? t.effect;
     if (effect === 'deny') return false;
@@ -68,6 +69,16 @@ export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, p
     const participants = chain.map((id) => bot(id).mode);
     const mode = leastPermission(participants);
     if (!requireConfirmation && (effect === 'internal' || mode === 'full-access')) return true;
+    if (new Set(chain).size > 1) {
+      const names = [...new Set(chain.filter((id,i) => participants[i] === mode))].map(id=>auth.redact(bot(id).name));
+      detail.policyReason = mode === 'ask-on-write'
+        ? names.join('、') + ' 设置了「写入需确认」'
+        : names.join('、') + ' 的自动评估需要你确认';
+    }
+    if (hostAdmission) {
+      if (requireConfirmation || mode==='ask-on-write') hostAdmission.ask(label,detail,step);
+      return true;
+    }
     if (!requireConfirmation && mode === 'auto[llm]' && ctx.review.denials < 3) {
       try {
         const judge = judgeBot() || b;
@@ -117,15 +128,18 @@ export function toolPolicy({ bot, chat, engineFor, connection, judgeBot, auth, p
     }
     step.status = '待确认';
     activity(ctx, b, '等你确认', 'waiting');
-    if (new Set(chain).size > 1) {
-      const names = [...new Set(chain.filter((id,i) => participants[i] === mode))].map(id=>auth.redact(bot(id).name));
-      detail.policyReason = mode === 'ask-on-write'
-        ? names.join('、') + ' 设置了「写入需确认」'
-        : names.join('、') + ' 的自动评估需要你确认';
-    }
     const allowed = await approve(ctx, b, label, detail);
     step.approved = allowed;
     return allowed;
   }
+  permit.hostApproval = async (ctx, b, interaction, ask) => {
+    const {request} = interaction;
+    const grants = (request.grantSuggestions ?? []).map(({id,kind,label})=>({id,kind,label:auth.redact(label)}));
+    const result = await approve(ctx,b,ask?.label ?? auth.redact(request.toolName),ask?.detail ?? {
+      target:auth.redact(request.inputPreview ?? ''),policyReason:auth.redact(request.reason ?? ''),
+    },grants);
+    if (typeof result === 'object') return result;
+    return {type:result ? 'allow_once' : 'reject'};
+  };
   return permit;
 }

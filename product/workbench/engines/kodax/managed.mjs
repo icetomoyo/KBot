@@ -55,7 +55,7 @@ const excluded = [
   'memory', 'memory_recall', 'memory_intent', // The workbench owns each named colleague's memory.
 ];
 
-function shellEnvironment() {
+export function shellEnvironment() {
   const set = {};
   const windows = process.platform === 'win32';
   if (windows && process.env.APPDATA?.trim()) set.APPDATA = process.env.APPDATA;

@@ -208,7 +208,7 @@ const server = createServer(async (req, res) => {
   else if (latest.role === 'tool' && latest.content.includes('desktop-diagnostic-summary'))
     out = {content:'已收到命令的长日志回执。'};
   else if (latest.role === 'tool' && history.at(-2)?.tool_calls?.[0]?.function.name === 'bash')
-    out = { content: latest.content.includes('拒绝') ? '命令未执行' : latest.content.trim() };
+    out = { content: /拒绝|cancelled/i.test(latest.content) ? '命令未执行' : latest.content.trim() };
   else if (latest.content === 'OK?' && !body.tools?.length) out = { content: 'OK' };
   else if (latest.role === 'user' && latest.content === '预算 $500') out = { content: '已收到预算金额。' };
   else if (latest.role === 'user' && String(latest.content).startsWith('请 @预算专员')) {

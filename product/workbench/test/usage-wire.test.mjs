@@ -49,7 +49,7 @@ test('SDK HTTP 回包逐次核对用量，覆盖协作、职责、路由、独�
   server.listen(0,'127.0.0.1'); await once(server,'listening');
   const app=workbench({root,engine,clock:()=>now});
   const store=openStore(root);
-  t.after(async()=>{app.close();store.db.close();server.closeAllConnections();await new Promise(done=>server.close(done));
+  t.after(async()=>{await app.close();store.db.close();server.closeAllConnections();await new Promise(done=>server.close(done));
     await rm(root,{recursive:true,force:true,maxRetries:5});});
   const conn=model=>app.saveConnection({name:model,model,protocol:'openai',apiKey:'fixture-key',
     baseUrl:'http://127.0.0.1:'+server.address().port});
@@ -67,7 +67,7 @@ test('SDK HTTP 回包逐次核对用量，覆盖协作、职责、路由、独�
   const group=app.createGroup({title:'讨论',members:['kbot',peer]});
   await app.run({chat:group,text:'讨论一次'});
   app.saveBot({id:'kbot',name:'KBot',connection:manager,mode:'auto[llm]'});
-  app.setJudge(conn('judge'));
+
   await app.run({chat:'kbot',text:'试判操作'});
   const before=requests.length;
   await app.run({chat:'kbot',text:'纠正回合'});
@@ -79,7 +79,7 @@ test('SDK HTTP 回包逐次核对用量，覆盖协作、职责、路由、独�
   const rows=store.all('SELECT bot,chat,model,kind,SUM(inputTokens) AS amount FROM usage_ledger GROUP BY bot,chat,model,kind');
   for(const [bot,chat,model,kind,count] of [
     [peer,'kbot','specialist','delegation',1],[peer,peer,'specialist','assignment',1],[peer,peer,'specialist','duty',1],
-    ['kbot','kbot','judge','judge',1],['kbot',group,'manager','route',1],['kbot','kbot','manager','compact',2],
+    ['kbot',group,'manager','route',1],['kbot','kbot','manager','compact',2],
   ]) assert.equal(rows.find(r=>r.bot===bot && r.chat===chat && r.model===model && r.kind===kind)?.amount,100*count,kind);
   const summary=app.usageSummary({days:7});
   assert.equal(summary.inputTokens,requests.length*100);

@@ -68,7 +68,7 @@ const timer = setInterval(() => app.tick().catch(() => {}), 3000);
 void app.tick({ wake: true }).catch(() => {});
 process.on('disconnect', async () => {
   clearInterval(timer);
-  app.close();
+  await app.close();
   await extras.close();
   process.exit(0);
 });

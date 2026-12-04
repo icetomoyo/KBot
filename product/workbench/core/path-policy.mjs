@@ -28,6 +28,7 @@ export function workbenchPrivatePaths(root) {
     'mcp-cache',
     'doc-cache',
     'engine-state',
+    'kodax-host',
   ].map((f) => join(root, f));
 }
 
@@ -38,14 +39,14 @@ function containsIdentity(path, target) {
   if (info.isFile()) return info.dev === target.dev && info.ino === target.ino;
   return info.isDirectory() && readdirSync(path).some(name => containsIdentity(join(path, name), target));
 }
-export function readablePathGuard(workspace, protectedPaths) {
+export function workspacePathGuard(workspace, protectedPaths) {
   const denied = [
     ...new Set([
       ...protectedPaths,
       ...protectedPaths.filter((p) => p.endsWith('.sqlite')).map((p) => p + '-journal'),
     ]),
   ];
-  return (input) => {
+  return (input, recursive = false) => {
     const path = resolve(workspace, input);
     if (
       process.platform === 'win32' &&
@@ -63,12 +64,22 @@ export function readablePathGuard(workspace, protectedPaths) {
       [actual, path].some(
         (p) =>
           /^auth\.json(?:\.tmp)?$/i.test(basename(p)) ||
-          denied.some((d) => inside(d, p) || inside(canonical(d), p))
+          denied.some(d => inside(d,p) || inside(canonical(d),p) ||
+            (recursive && (inside(p,d) || inside(p,canonical(d)))))
       )
     )
       throw deniedPath('E_PRIVATE_PATH', '工作台私有路径不可访问');
+    return actual;
+  };
+}
+
+export function readablePathGuard(workspace, protectedPaths) {
+  const guard = workspacePathGuard(workspace,protectedPaths);
+  const denied = new Set([...protectedPaths,...protectedPaths.filter(p=>p.endsWith('.sqlite')).map(p=>p+'-journal')]);
+  return input => {
+    const actual = guard(input);
     const info = lstatSync(actual, { bigint: true, throwIfNoEntry: false });
-    if (info?.isFile() && info.nlink > 1n && denied.some(d => containsIdentity(canonical(d), info)))
+    if (info?.isFile() && info.nlink > 1n && Array.from(denied).some(d => containsIdentity(canonical(d), info)))
       throw deniedPath('E_PRIVATE_PATH', '工作台私有文件不可访问');
     return actual;
   };

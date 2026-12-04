@@ -119,7 +119,7 @@ export function groupTools({mk,s,b,ctx,management,bot,work,changed,teamOperation
         await management.deleteGroup(a.group);
         return '已删除群 ' + a.group;
       }),prepare:a=>mutation(a,true)},
-    {...mk('group_post','write','向已加入的群发消息或交付。notifyMembers 仅邀只读评审；写文件、检索代码库或执行命令用 manage_task(assign)。',
+    {...mk('group_post','write','向本群发消息或交付。notifyMembers 邀只读评审；执行任务用 manage_task(assign)。',
       {group:'群 ID',text:'正文',file:'本会话交付路径',notifyMembers:memberList}, async a => {
         const g = joined(a.group);
         if(typeof a.text!=='string' || !a.text.trim()) throw groupError('请输入群消息');

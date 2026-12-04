@@ -27,7 +27,7 @@ test('供应商实际收到主私聊九个领域工具，派单与职责只携�
   });
   server.listen(0,'127.0.0.1');await once(server,'listening');
   const app=workbench({root,engine});
-  t.after(async()=>{app.close();server.closeAllConnections();await new Promise(r=>server.close(r));
+  t.after(async()=>{await app.close();server.closeAllConnections();await new Promise(r=>server.close(r));
     await rm(root,{recursive:true,force:true,maxRetries:5});});
   const connection=app.saveConnection({name:'loop',model:'fixture',protocol:'openai',apiKey:'test-only',
     baseUrl:'http://127.0.0.1:'+server.address().port});

@@ -1,0 +1,193 @@
+import { containsToolEnvelope } from './reply-text.mjs';
+import { createHash } from 'node:crypto';
+import { mkdir,mkdtemp,rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openWorkbenchHost,waitForRun } from './host.mjs';
+import { hostTools } from './host-tools.mjs';
+import { shellEnvironment } from './managed.mjs';
+import { RunSkillRegistry } from './skills.mjs';
+import { resolveToolOutputDir } from '@kodax-ai/kodax/coding';
+import { shellOutput } from './shell-output.mjs';
+import { reportUsage } from './token-usage.mjs';
+
+const profiles=new Map();
+let transientRoot,transientUsers=0;
+let closing=Promise.resolve();
+async function profile(root) {
+  if (!profiles.has(root)) {
+    const tools=hostTools();
+    const opened=closing.then(()=>openWorkbenchHost(root,tools.activate)).then(host=>({...host,...tools}));
+    profiles.set(root,opened);
+    opened.catch(()=>{if(profiles.get(root)===opened)profiles.delete(root);});
+  }
+  return profiles.get(root);
+}
+export async function resetSession({root,sessionId}) {
+  if (!sessionId) return;
+  const host=await profile(root);
+  try {
+    const {runId}=await host.client.call('session.get',{sessionId});
+    if (runId) {
+      await host.command('run.stop',{runId});
+      await waitForRun(host.client,runId);
+    }
+    await host.command('session.delete',{sessionId});
+  } catch(error) { if(error.kodaxCode!=='not_found') throw error; }
+}
+export function closeHost(root) {
+  const opened=profiles.get(root);
+  if (!opened) return closing;
+  profiles.delete(root);
+  const ending=opened.then(host=>host.close());
+  closing=ending.catch(()=>{});
+  return ending;
+}
+
+function inputFor(messages,resumed) {
+  const last=messages.at(-1).content;
+  let text=typeof last==='string'?last:last.filter(part=>part.type==='text').map(part=>part.text).join('\n');
+  // Group turns and conversations first opened after upgrading have no Host history.
+  if (!resumed && messages.length>1) {
+    const history=messages.slice(0,-1).map(({role,content})=>({role,content:typeof content==='string'
+      ?content:content.filter(part=>part.type==='text').map(part=>part.text).join('\n')}));
+    text='[工作台历史记录]\n'+JSON.stringify(history)+'\n\n'+text;
+  }
+  const localAttachments=Array.isArray(last)?last.filter(part=>part.type==='image').map(part=>({
+    kind:'image',path:part.path,mediaType:part.mediaType,source:'user-inline',
+  })):[];
+  return {text,...(localAttachments.length && {localAttachments})};
+}
+
+async function execute(host,turn,instructions) {
+  const {bot,connection,entries}=turn;
+  const provider=turn.providerName;
+  if (provider!==connection.provider) {
+    await host.command('provider.custom.upsert',{provider:{
+      name:provider,model:connection.model,protocol:connection.protocol,baseUrl:connection.baseUrl,
+      apiKeyEnv:'KBOT_'+createHash('sha256').update(provider).digest('hex').toUpperCase(),
+      imageInput:!!connection.imageInput,
+      ...(connection.contextWindow && {contextWindow:connection.contextWindow}),
+      ...(connection.maxOutputTokens && {maxOutputTokens:connection.maxOutputTokens}),
+      ...(connection.reasoningPreset ? {reasoningPreset:connection.reasoningPreset} : {reasoning:connection.reasoning?{efforts:['off','low','medium','high'],default:'medium'}:'none'}),
+    }});
+  }
+  await host.command('provider.key.set',{provider,key:connection.apiKey});
+  const policy={tools:[...entries.keys()],interactions:'wait',prompt:{kodaxGuidance:'omit'},
+    agentProfile:{id:bot.id,name:bot.name,surface:'kbot',version:'1',instructions}};
+  return host.withTools(turn,()=>host.withSession(turn,policy,async ({client,command,sessionId,resumed})=>{
+    const patch={provider,model:connection.model,workMode:'agent',permissionMode:
+      bot.mode==='auto[llm]'?'auto':bot.mode==='full-access'?'full-access':'accept-edits',
+      effort:!bot.effort || bot.effort==='default'?(connection.defaultEffort ?? (connection.reasoning?'medium':null)):bot.effort,
+      shellExecution:{version:1,shell:{kind:process.platform==='win32'?'cmd':'bash',profile:'none'},environment:shellEnvironment()}};
+    await command('session.settings.update',{sessionId,patch});
+    turn.signal?.throwIfAborted();
+    const prompt=turn.turnContext && {context:[{key:'kbot.turn',kind:'reference',text:turn.turnContext}]};
+    const {input}=await command('input.submit',{sessionId,...inputFor(turn.messages,resumed),...(prompt && {prompt})});
+    const runId=input.runId;
+    if (!runId) throw Error('Host 未启动本轮请求');
+    const stop=()=>{void command('run.stop',{runId}).catch(()=>{});};
+    turn.stop=stop;
+    turn.signal?.addEventListener('abort',stop,{once:true});
+    if (turn.signal?.aborted) stop();
+    let observation;
+    try {
+      let plan='',outputLimit=false;
+      const seen=new Map();
+      const started=new Set();
+      const render=view=>{
+        for (const item of view.items) {
+          if (item.runId!==runId) continue;
+          if (!outputLimit && item.notice?.kind==='retry' && /output budget reached|max_tokens|output token limit/i.test(item.text)) {
+            outputLimit=true;
+            stop();
+          }
+          if (item.type==='assistant' || item.type==='thinking') {
+            const previous=seen.get(item.id) ?? '';
+            if (item.text===previous) continue;
+            seen.set(item.id,item.text);
+            if (item.type==='thinking') turn.onEvent?.({type:'thinking'});
+            else if (item.text.startsWith(previous)) {
+              turn.inTools=false;
+              turn.output.push(item.text.slice(previous.length));
+            }
+          } else if (item.type==='tool' && !started.has(item.id)) {
+            started.add(item.id);
+            if (!turn.inTools) {
+              turn.output.finish();
+              turn.onEvent?.({type:'tool_preamble',text:turn.segment});
+              turn.segment='';
+              turn.resetOutput();
+              turn.inTools=true;
+            }
+          }
+        }
+        const todos=view.activity?.todos;
+        if (todos && JSON.stringify(todos)!==plan) {
+          plan=JSON.stringify(todos);
+          turn.onEvent?.({type:'plan_update',items:todos});
+        }
+        const used=view.activity?.context?.tokenCount,limit=view.contextBudget?.contextWindow;
+        if (used>0 && limit>0) turn.onEvent?.({type:'context_snapshot',used,limit,ratio:used/limit});
+      };
+      turn.syncView=async()=>{(await client.observeSession(sessionId,{onView:render})).close();};
+      observation=await client.observeSession(sessionId,{onView:render});
+      const {outcome}=await waitForRun(client,runId);
+      await turn.syncView();
+      if (outputLimit) throw Error('模型达到输出上限，回复未完成');
+      reportUsage(outcome?.usage,turn.onEvent);
+      turn.signal?.throwIfAborted();
+      if (turn.finishWithoutReply?.()) return '';
+      if (outcome?.status!=='completed' || outcome.limitReached)
+        throw Error(turn.redact(outcome?.failure?.safeMessage || outcome?.message || 'Host 回合未完成'));
+      turn.output.finish();
+      return turn.redact(outcome.finalText ?? '');
+    } finally {
+      observation?.close();
+      turn.signal?.removeEventListener('abort',stop);
+    }
+  }));
+}
+
+export async function runHostTurn(input,providerName,instructions,toolFailure) {
+  const transient=!input.workbenchRoot;
+  if (transient) {
+    transientUsers++;
+    transientRoot ??= mkdtemp(join(tmpdir(),'kbot-host-turn-'));
+  }
+  const root=input.workbenchRoot ?? await transientRoot;
+  let spill;
+  try {
+    const host=await profile(root);
+    const privateDir=join(root,'kodax-host','run-output');
+    await mkdir(privateDir,{recursive:true});
+    spill=await mkdtemp(join(privateDir,'run-'));
+    const tools=(input.tools||[]).map(t=>t.name==='memory'?{...t,name:'bot_memory'}:t);
+    const registry=new RunSkillRegistry(input.skills||[],input.assertPath);
+    const turn={...input,workspace:input.workspace || root,tools,entries:new Map(tools.map(t=>[t.name,t])),receipts:new Map(),
+      assertHostPath:input.assertHostPath ?? input.assertPath,skillRegistry:registry,
+      providerName,toolFailure,redact:input.redact || (text=>String(text).replaceAll(input.connection.apiKey,'[已隐藏]'))};
+    turn.logs=shellOutput(spill,resolveToolOutputDir(),turn.redact,input.redactStream,input.signal);
+    const catalog=tools.some(t=>t.name==='skill')?registry.getSystemPromptSnippet():'';
+    const system=[instructions,catalog].filter(Boolean).join('\n\n');
+    let result=await execute(host,turn,system);
+    if (!containsToolEnvelope(result) && !turn.output.malformed) return result;
+    const formatError=()=>Object.assign(Error('模型返回的工具调用格式有误，本轮未形成答复。'),{code:'E_TOOL_FORMAT'});
+    if (turn.replayUnsafe || (turn.attemptedTool && !turn.recovery)) throw formatError();
+    const retryTools=turn.attemptedTool ? tools.filter(tool=>tool.effect==='read') : tools;
+    const correction='上一次将工具调用写成了正文。请使用结构化工具调用，已有足够依据时直接回答。';
+    const retry={...turn,entries:new Map(retryTools.map(t=>[t.name,t])),tools:retryTools,receipts:new Map(),
+      messages:[...turn.messages,{role:'user',content:correction+(turn.readEvidence?.length?'\n本轮已取得的只读回执：'+JSON.stringify(turn.readEvidence):'')}],
+      connection:turn.recovery?.connection ?? turn.connection,providerName:turn.recovery?.name ?? turn.providerName};
+    result=await execute(host,retry,system);
+    if (containsToolEnvelope(result) || retry.output.malformed) throw formatError();
+    return result;
+  } finally {
+    if (spill) await rm(spill,{recursive:true,force:true,maxRetries:5});
+    if (transient && --transientUsers===0) {
+      transientRoot=undefined;
+      await closeHost(root);
+      await rm(root,{recursive:true,force:true,maxRetries:5});
+    }
+  }
+}

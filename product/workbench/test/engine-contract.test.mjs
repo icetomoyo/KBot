@@ -175,15 +175,15 @@ test('rc.7 native multi-edit, anchor, undo and todos pass the Host gate and repo
     assert.deepEqual(app.snapshot().files.map(f => f.path), [path]);
     for (const label of ['新增待办','查看待办列表','查看待办','更新待办']) assert.ok(events.some(e => e.includes(label)), label);
     for (const response of responses.slice(3,7)) assert.match(response, /"ok"\s*:\s*true/, response);
-    assert.match(responses.at(-1), /未获允许/);
+    assert.match(responses.at(-1), /工作台私有/);
     assert.deepEqual([...new Set(wire)], ['high']);
     for (const [effort, expected] of [['off','none'], ['low','low'], ['medium','medium'], ['default','medium']]) {
       app.saveBot({ id: 'kbot', name: 'KBot', connection, mode: 'ask-on-write', effort });
       await app.run({ chat: 'kbot', text: '只答 done' });
       assert.equal(wire.at(-1), expected, effort);
     }
-    assert.deepEqual((await readdir(join(root,'engine-state','kbot'))).filter(name => name.startsWith('turn-')), []);
+    assert.deepEqual((await readdir(join(root,'kodax-host','run-output'))), []);
   } finally {
-    app.close(); server.closeAllConnections(); await new Promise(done => server.close(done));
+    await app.close(); server.closeAllConnections(); await new Promise(done => server.close(done));
   }
 });

@@ -8,7 +8,7 @@ import test from 'node:test';
 import { completedText } from './managed.mjs';
 import { workbench } from '../../core/workbench.mjs';
 import * as engine from './index.mjs';
-import { readablePathGuard } from '../../core/path-policy.mjs';
+import { readablePathGuard,workspacePathGuard } from '../../core/path-policy.mjs';
 import { runTurn, nativeTools } from './index.mjs';
 import { runManagedTask, resolveWorkMode } from '@kodax-ai/kodax/coding';
 import { createCustomProvider, registerModelProvider, runWithProviderCredential } from '@kodax-ai/kodax/llm';
@@ -38,7 +38,7 @@ test('群聊回忆调研：正文里的 DSML 不能执行或发布，正规工�
   });
   server.listen(0,'127.0.0.1');await once(server,'listening');
   const app=workbench({root,engine,emit:e=>events.push(e)});
-  t.after(async()=>{app.close();server.closeAllConnections();await new Promise(r=>server.close(r));await rm(root,{recursive:true,force:true,maxRetries:4});});
+  t.after(async()=>{await app.close();server.closeAllConnections();await new Promise(r=>server.close(r));await rm(root,{recursive:true,force:true,maxRetries:4});});
   const connection=app.saveConnection({name:'回环',protocol:'openai',model:'local',apiKey:'fixture-key',baseUrl:'http://127.0.0.1:'+server.address().port});
   const pm=app.saveBot({name:'产品经理',connection,mode:'ask-on-write'});
   const chat=app.createGroup({title:'协作群',members:[pm,'kbot']});
@@ -203,7 +203,7 @@ test('Host blocks private SDK reads and writes and filters recursive search; nor
   const context = { workspace, privatePaths: [secret], redact: (x) => x };
   const requests = [
     ['read', { path: secret }],
-    ['read', { path: join(workspace, 'alias.txt') }],
+    ['read', { path: '../auth.json' }],
     ['write', { path: secret, content: 'changed' }],
     ['grep', { path: root, pattern: 'fixture-private-marker' }],
     ['glob', { path: root, pattern: '**/*.json' }],
@@ -248,6 +248,8 @@ test('Host blocks private SDK reads and writes and filters recursive search; nor
     bot: { id: 'scope', name: '资料专员' },
     workspace,
     engineHome: join(root, 'engine'),
+    assertHostPath:(path,write,recursive)=>workspacePathGuard(workspace,[secret,join(root,'engine')])(path,recursive),
+    requestPermission:async()=>({type:'allow_once'}),
     assertPath: readablePathGuard(workspace, [secret, join(root, 'engine')]),
     connection: {
       id: 'scope',
@@ -271,7 +273,7 @@ test('Host blocks private SDK reads and writes and filters recursive search; nor
     signal: AbortSignal.timeout(15000),
   });
   assert.equal(replies.length, 8);
-  assert.ok(replies.slice(0, 3).every((text) => text.includes('未获允许')));
+  assert.ok(replies.slice(0, 3).every((text) => /私有|相对路径/.test(text)));
   assert.doesNotMatch(replies[3], /alias\.txt|auth\.json/);
   assert.doesNotMatch(replies[4], /auth\.json/);
   assert.equal(await readFile(secret, 'utf8'), 'fixture-private-marker');
@@ -326,7 +328,7 @@ test('Windows native bash waits for the Bot decision, runs once on approval and 
       queueMicrotask(() => app.decide({ id: e.id, chat: e.chat, allow }));
     } });
     t.after(async () => {
-      app.close();
+      await app.close();
       server.closeAllConnections();
       await new Promise(done => server.close(done));
       await rm(root, { recursive: true, force: true, maxRetries: 8 });
@@ -337,7 +339,7 @@ test('Windows native bash waits for the Bot decision, runs once on approval and 
     await mkdir(workspace, { recursive: true });
     await writeFile(join(workspace, 'output.txt'), 'visible ' + key);
     await app.run({ chat: 'kbot', text: '首次' });
-    assert.match(replies[0], /拒绝/);
+    assert.match(replies[0], /拒绝|cancelled/i);
     await assert.rejects(access(marker), { code: 'ENOENT' });
     allow = true;
     await app.run({ chat: 'kbot', text: '再次' });

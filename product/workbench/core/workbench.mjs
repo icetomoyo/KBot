@@ -86,7 +86,14 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   const changed = () => event({ type: 'changed' });
   const queue = messageQueue(s);
   const memories = botMemories(s,changed,auth.redact,clock);
-  const resetSession = key => Promise.all(engines.list().map(e => e.resetSession?.(key)));
+  function resetEngine(adapter,key) {
+    const id=key.chatId ?? key.botId;
+    const binding=adapter.id==='kodax' && s.sessionBinding(id,id);
+    const sessionId=binding && binding.get();
+    if (sessionId) binding.forget(sessionId);
+    return adapter.resetSession?.(sessionId ? {...key,root,sessionId} : key);
+  }
+  const resetSession = key => Promise.all(engines.list().map(e=>resetEngine(e,key)));
   const management = chatManagement(s, active, changed, resetSession, id=>{
     assignments.beforeClear(id);
     contextUsage.delete(id);
@@ -253,7 +260,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       for (const task of active.values()) {
         if (task.participants.has(v.id)) task.controller.abort();
       }
-      const reset = engineFor(previous).resetSession?.({ botId: v.id });
+      const reset = resetEngine(engineFor(previous),{botId:v.id});
       if (reset?.then) {
         switching.add(v.id);
         return reset.then(update).finally(() => switching.delete(v.id));
@@ -824,10 +831,14 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       changed();
       return id;
     },
-    decide({ id, chat, allow }) {
+    decide({ id, chat, allow, suggestionId }) {
       const p = pending.get(id);
       if (!p || p.chat !== chat) throw Error('请回到原会话处理有效的决定');
-      p.settle(allow === true);
+      if (suggestionId !== undefined) {
+        const grant=p.grantSuggestions?.find(item=>item.id===suggestionId);
+        if (!grant || allow!==true) throw Error('此授权范围不属于当前审批');
+        p.settle({type:grant.kind==='session'?'allow_session':'allow_always',suggestionId:grant.id});
+      } else p.settle(allow === true);
     },
     stop,
     removeQueued({chat,id}) { assignments.remove(chat,id); changed(); },
@@ -910,6 +921,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       closed = true;
       for (const a of active.values()) a.controller.abort();
       if (!active.size) s.db.close();
+      return Promise.all(engines.list().map(e=>e.closeHost?.(root)));
     },
   };
 }

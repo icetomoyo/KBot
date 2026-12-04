@@ -46,7 +46,7 @@ test('职责独立请求、实时进度、网页与 MCP 分段检索及跨日交
     if(e.type==='activity') liveLabels.push(app.teamOverview().running[0]?.label);
   }});
   const store=openStore(root);
-  t.after(async()=>{app.close();store.db.close();server.closeAllConnections();await new Promise(done=>server.close(done));
+  t.after(async()=>{await app.close();store.db.close();server.closeAllConnections();await new Promise(done=>server.close(done));
     await rm(root,{recursive:true,force:true,maxRetries:5});});
   const connection=app.saveConnection({name:'fixture',model:'fixture',protocol:'openai',apiKey:key,baseUrl});
   app.saveBot({id:'kbot',name:'KBot',mode:'full-access',connection});
@@ -122,7 +122,7 @@ test('群职责按需回看当前群，不能读取别组；静默后仍保留�
     return '注意：水位超限。';
   }};
   const app=workbench({root,engine:adapter}),store=openStore(root);
-  t.after(async()=>{app.close();store.db.close();await rm(root,{recursive:true,force:true,maxRetries:5});});
+  t.after(async()=>{await app.close();store.db.close();await rm(root,{recursive:true,force:true,maxRetries:5});});
   app.saveConnection({name:'组',protocol:'openai',model:'mock',baseUrl:'http://localhost',apiKey:'fixture'});
   group=app.createGroup({title:'工作讨论',members:['kbot']});
   other=app.createGroup({title:'其他讨论',members:['kbot']});
@@ -139,7 +139,7 @@ test('职责交付索引只含本职责最近五次交付和待定主题',async 
     return '[静默]';
   }};
   const app=workbench({root,engine:adapter}), store=openStore(root);
-  t.after(async()=>{app.close();store.db.close();await rm(root,{recursive:true,force:true,maxRetries:5});});
+  t.after(async()=>{await app.close();store.db.close();await rm(root,{recursive:true,force:true,maxRetries:5});});
   app.saveConnection({name:'fixture',model:'test',protocol:'openai',baseUrl:'http://localhost',apiKey:'fixture'});
   const rule={chat:'kbot',bot:'kbot',kind:'timer',seconds:3600};
   const duty=await app.createDuty({...rule,goal:'汇总论文'});

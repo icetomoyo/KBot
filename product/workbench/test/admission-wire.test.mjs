@@ -43,7 +43,7 @@ test('配置、派单和随单只读路径校验通过工具结果反馈，两�
   await once(server, 'listening');
   const app = workbench({ root, engine });
   t.after(async () => {
-    app.close();
+    await app.close();
     server.closeAllConnections();
     await new Promise(done => server.close(done));
     await rm(root, { recursive: true, force: true, maxRetries: 5 });

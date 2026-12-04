@@ -13,6 +13,9 @@ export function openStore(root) {
     CREATE TABLE IF NOT EXISTS bots(id TEXT PRIMARY KEY,name TEXT NOT NULL,role TEXT,connection TEXT REFERENCES connections(id) ON DELETE SET NULL,mode TEXT,engine TEXT DEFAULT 'kodax',memory TEXT DEFAULT '');
     CREATE TABLE IF NOT EXISTS archived_bots(id TEXT PRIMARY KEY REFERENCES bots(id));
     CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY,title TEXT,kind TEXT,members TEXT);
+    CREATE TABLE IF NOT EXISTS kodax_sessions(
+      chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+      kodax_session_id TEXT NOT NULL UNIQUE);
     CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY,chat TEXT REFERENCES chats(id),author TEXT,body TEXT,stamp INTEGER);
     CREATE INDEX IF NOT EXISTS messages_chat_latest ON messages(chat,stamp DESC,seq DESC);
     CREATE INDEX IF NOT EXISTS messages_latest ON messages(stamp DESC,seq DESC);
@@ -111,5 +114,13 @@ export function openStore(root) {
       body,
       Date.now()
     );
-  return { db, run, all, one, atomic, append, createBot, createGroup };
+  function sessionBinding(chat, bot) {
+    if (chat !== bot || !one("SELECT 1 FROM chats WHERE id=? AND kind='direct'", chat)) return null;
+    return {
+      get: () => one('SELECT kodax_session_id FROM kodax_sessions WHERE chat=?',chat)?.kodax_session_id,
+      save: id => run('INSERT INTO kodax_sessions(chat,kodax_session_id) VALUES(?,?)',chat,id),
+      forget: id => run('DELETE FROM kodax_sessions WHERE chat=? AND kodax_session_id=?',chat,id),
+    };
+  }
+  return { db, run, all, one, atomic, append, createBot, createGroup, sessionBinding };
 }

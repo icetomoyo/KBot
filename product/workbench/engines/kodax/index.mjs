@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join, dirname, isAbsolute, relative, sep } from 'node:path';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { classifyBashCommand, isBashReadCommandAutoAllowed } from '@kodax-ai/kodax/coding';
-import { managedTurn } from './managed.mjs';
+import { runHostTurn } from './host-turn.mjs';
+export { closeHost, resetSession } from './host-turn.mjs';
 import {
   classifyStopReason,
   createCustomProvider,
@@ -215,6 +216,7 @@ export function supportsImages(c) {
   if (!Object.hasOwn(KODAX_PROVIDER_SNAPSHOTS,c.provider)) return c.imageInput === true;
   return ['image-input','full'].includes(getModelCapabilities(c.provider,c.model)?.multimodalSupport);
 }
+export const acceptsTurnContext = true;
 export async function runTurn(turn) {
   if(!turn.messages.some(m=>Array.isArray(m.content) && m.content.some(b=>b.type==='image' && b.bytes)))return runSdk(turn);
   if(!supportsImages(turn.connection)) throw Error('此模型未配置图片输入');
@@ -245,17 +247,20 @@ async function runSdk(turn) {
   if (!model || !apiKey) throw new Error('请在此供应商的卡片中配置有效的 API Key');
   const instructions = [`你是 ${bot.name}。`, bot.role].filter(Boolean).join('\n');
   if (!singleRequest && !turn.lightweight) {
-    // DeepSeek serves the same credential and model over both wire formats.
-    // Only the canonical built-in provider may switch. Custom URLs stay pinned.
-    const recoverProvider = provider.name === 'deepseek' && connection.protocol === 'anthropic' &&
-      normalizeBaseUrl(connection.baseUrl) === 'https://api.deepseek.com/anthropic' &&
-      ['deepseek-flash','deepseek-v4-pro'].includes(model) ? () => createCustomProvider({
-        name: 'kbot-workbench-deepseek-chat-' + model, model, protocol:'openai',
-        baseUrl:'https://api.deepseek.com',apiKeyEnv:'KBOT_WORKBENCH_REQUEST_KEY',
-        reasoningPreset:model==='deepseek-flash'?'deepseek-v4-flash-openai':'deepseek-v4-pro-openai',
-        imageInput:supportsImages(connection),maxOutputTokensField:'max_tokens',
-      }) : undefined;
-    return managedTurn(turn, provider, instructions, toolFailure, modelFailure,recoverProvider);
+    const preset=Object.hasOwn(KODAX_PROVIDER_SNAPSHOTS,provider.name) ? KODAX_PROVIDER_SNAPSHOTS[provider.name] : null;
+    const capabilities=preset && getModelCapabilities(provider.name,model);
+    const route={...connection,...(preset && {
+      reasoningPreset:capabilities?.reasoningProfile?.reasoningPreset,defaultEffort:capabilities?.reasoningProfile?.defaultEffort,
+      imageInput:supportsImages(connection),contextWindow:capabilities?.contextWindow ?? preset.contextWindow,
+      maxOutputTokens:capabilities?.maxOutputTokens ?? preset.maxOutputTokens,
+    })};
+    const name=preset && connection.credentialSource!=='env'
+      ? 'kbot-workbench-'+createHash('sha256').update(JSON.stringify([connection.id,provider.name,model])).digest('hex')
+      : provider.name;
+    const recovery=provider.name==='deepseek' && ['deepseek-flash','deepseek-v4-pro'].includes(model)
+      ? {name:name+'-chat',connection:{...route,protocol:'openai',baseUrl:'https://api.deepseek.com',
+        reasoningPreset:model==='deepseek-flash'?'deepseek-v4-flash-openai':'deepseek-v4-pro-openai'}} : null;
+    return runHostTurn({...turn,connection:route,recovery},name,instructions,toolFailure);
   }
   const result = await runWithProviderCredential(provider.name, apiKey, () => provider.stream(
     messages, [], instructions, undefined, {

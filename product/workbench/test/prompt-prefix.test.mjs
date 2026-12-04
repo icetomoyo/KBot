@@ -49,7 +49,7 @@ for (const protocol of ['openai','anthropic']) {
     await once(server,'listening');
     let now = Date.UTC(2026,11,1,5);
     const app = workbench({root,engine:kodax,clock:()=>now});
-    t.after(async () => { app.close(); server.closeAllConnections(); await new Promise(done=>server.close(done)); await rm(root,{recursive:true,force:true}); });
+    t.after(async () => { await app.close(); server.closeAllConnections(); await new Promise(done=>server.close(done)); await rm(root,{recursive:true,force:true}); });
     const connection = app.saveConnection({name:'回环',protocol,baseUrl:'http://127.0.0.1:'+server.address().port,model:'fixture',apiKey:'fixture-key',reasoning:true});
     const bot = {id:'kbot',name:'KBot',role:'核对报告',mode:'full-access',connection};
     app.saveBot(bot);
@@ -69,19 +69,21 @@ for (const protocol of ['openai','anthropic']) {
     assert.deepEqual(bytes(system(first)),bytes(system(next)));
     const history = b => b.messages.filter(m=>m.role!=='system');
     const before = history(first), after = history(next);
-    // rc.7 inserts its own current-task routing context after the settled transcript.
-    assert.deepEqual(before.slice(0,2).map(bodyText),['已有的会话记录',answer]);
-    assert.deepEqual(bytes(before.slice(0,2)),bytes(after.slice(0,2)));
+    // The Host keeps each previous run's reference envelope in its original position.
+    const priorEnd = before.findIndex(m=>m.role==='assistant' && bodyText(m)===answer);
+    assert.ok(priorEnd>=1);
+    assert.equal(bodyText(before[priorEnd-1]),'已有的会话记录');
+    assert.deepEqual(bytes(before.slice(0,priorEnd+1)),bytes(after.slice(0,priorEnd+1)));
     const systemBytes = bytes(protocol === 'openai' ? first.messages.find(m=>m.role==='system') : first.system);
-    const settledBytes = bytes(first.messages.slice(0,first.messages.indexOf(before[1])+1)).subarray(0,-1);
+    const settledBytes = bytes(first.messages.slice(0,first.messages.indexOf(before[priorEnd])+1)).subarray(0,-1);
     for (const payload of [raw[1],raw[3]]) {
-      assert.ok(payload.includes(systemBytes), 'identical serialized system field on the wire');
-      assert.ok(payload.includes(Buffer.concat([Buffer.from('"messages":'), settledBytes])), 'identical wire bytes at the start of messages');
+      assert.ok(payload.includes(systemBytes),'identical serialized system field on the wire');
+      assert.ok(payload.includes(Buffer.concat([Buffer.from('"messages":'),settledBytes])),'identical settled history on the wire');
     }
-    assert.ok(bodyText(before.at(-1)).includes(firstTime));
-    assert.equal(bodyText(after[2]),'记下我的精度偏好');
-    const tail = bodyText(after.at(-1));
-    assert.ok(tail.startsWith('继续处理\n\n'));
+    assert.equal(bodyText(before.at(-1)),'记下我的精度偏好');
+    assert.ok(bodyText(before.at(-2)).includes(firstTime));
+    assert.equal(bodyText(after.at(-1)),'继续处理');
+    const tail=bodyText(after.at(-2));
     for (const part of [new Date(now).toString(), '格式：保留小数两位', '历史工具摘要', 'memory']) assert.ok(tail.includes(part),part);
     if (protocol==='openai') assert.equal(next.reasoning_effort,'high');
     assert.deepEqual(app.snapshot().messages.map(m=>m.body),['已有的会话记录',answer,'记下我的精度偏好',answer,'继续处理',answer]);

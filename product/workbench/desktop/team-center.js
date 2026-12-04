@@ -1,3 +1,4 @@
+import { grantChoices } from './grant-choices.mjs';
 import { $, action, call, notice, state, modeLabels } from './view-elements.js';
 import {showPlan} from './work-plan.js';
 import {visibleSteps} from './work-progress.js';
@@ -72,6 +73,8 @@ export function teamCenter({switchChat,hideInspector,refresh}) {
         extra.append(element('summary','查看操作详情'),element('pre',details.join('\n')));
       }
       meta.push(time(row.createdAt));
+      for (const {text,suggestionId} of grantChoices(row))
+        cmd('grant',text,'decide',{chat,id:row.id,allow:true,suggestionId});
       cmd('allow','允许一次','decide',{chat,id:row.id,allow:true});
       cmd('deny','拒绝','decide',{chat,id:row.id,allow:false});
     } else if(kind==='suggestion') {

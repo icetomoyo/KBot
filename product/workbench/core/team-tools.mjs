@@ -30,9 +30,9 @@ const invalid = message => Object.assign(Error(message),{code:'E_TEAM_ACTION'});
 // Keep semantic hints next to their fields. Group the remaining fields by
 // action once in the tool description instead of repeating a JSON description per field.
 const fieldHints={
-  manage_group:{scope:'默认 joined',includeSelf:'默认 true',addMembers:'加入的 ID',removeMembers:'移出的 ID'},
-  manage_duty:{time:'本机 HH:MM',weekday:'0=周日',separate:'另建同时间职责',topic:'建议主题',choice:'决定'},
-  manage_task:{files:'随单只读文件路径',summarize:'收齐后汇总',taskId:'撤回派单',chatId:'停止会话'},
+  manage_group:{scope:'默认 joined',includeSelf:'默认 true'},
+  manage_duty:{time:'本机 HH:MM',weekday:'0=周日',separate:'另建同时间职责',choice:'决定'},
+  manage_task:{files:'随单只读文件路径',summarize:'收齐后汇总'},
 };
 
 function aggregate(name, available, selection) {
@@ -75,7 +75,7 @@ function aggregate(name, available, selection) {
   const usage=[...groups].map(([subset,items])=>subset+'('+items.join(',')+')').join(' ');
   return {name,description:usage?description+' '+usage:description,readonlyActions,effect:readonlyActions.length===actions.length?'read':'write',
     defer:deferred.has(name),inputSchema:{type:'object',properties,required:[key],additionalProperties:false},
-    admit(input){const {handler,args}=resolve(input);return handler.admit(args);},
+    admit(input,...options){const {handler,args}=resolve(input);return handler.admit(args,...options);},
     execute(input){const {handler,args}=resolve(input);return handler.execute(args);},
   };
 }

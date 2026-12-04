@@ -1,3 +1,4 @@
+import { grantChoices } from './grant-choices.mjs';
 import { replyFiles, previewKind } from './chat-files.mjs';
 import { replyFileRows } from './file-views.js';
 import { appendProgressNotes, foldedNoteIds, liveWorkLog, parallelHeading, processSummary, progressForReplies, visibleSteps } from './work-progress.js';
@@ -377,6 +378,12 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         const reason = document.createElement('small');
         reason.textContent = p.detail.policyReason;
         buttons.before(reason);
+      }
+      for (const {text,suggestionId} of grantChoices(p)) {
+        const b=document.createElement('button');
+        b.textContent=text;
+        b.onclick=action(()=>call('decide',{id:p.id,chat:selected,allow:true,suggestionId}));
+        buttons.append(b);
       }
       for (const allow of [false, true]) {
         const b = document.createElement('button');

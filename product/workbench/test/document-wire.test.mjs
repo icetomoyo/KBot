@@ -31,7 +31,7 @@ test('真实供应商报文按会话挂载办公文档读取，原生误读可�
   });
   server.listen(0,'127.0.0.1'); await once(server,'listening');
   const app=workbench({root,engine});
-  t.after(async()=>{ app.close(); server.closeAllConnections(); await new Promise(done=>server.close(done)); await rm(root,{recursive:true,force:true,maxRetries:5}); });
+  t.after(async()=>{ await app.close(); server.closeAllConnections(); await new Promise(done=>server.close(done)); await rm(root,{recursive:true,force:true,maxRetries:5}); });
   const connection=app.saveConnection({name:'本地',protocol:'openai',model:'fixture',apiKey:secret,baseUrl:'http://127.0.0.1:'+server.address().port});
   app.saveBot({id:'kbot',name:'主同事',connection,mode:'ask-on-write'});
   const offered=r=>r.tools.some(t=>t.function.name==='read_document');

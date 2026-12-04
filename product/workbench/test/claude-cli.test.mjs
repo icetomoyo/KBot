@@ -64,7 +64,7 @@ test('external Claude process streams, resumes per colleague, delegates both way
   const opts={root,engines:engineRegistry([engine,kodax]),clock:()=>now};
   engine.initializeHost(root);
   const events=[]; let app=workbench({...opts,emit:e=>events.push(e)});
-  t.after(async()=>{ app.close(); await rm(root,{recursive:true,force:true,maxRetries:5}); });
+  t.after(async()=>{ await app.close(); await rm(root,{recursive:true,force:true,maxRetries:5}); });
   const id=app.saveBot({name:'CLI同事',role:'处理工作',engine:'claude-cli',mode:'full-access',model:'sonnet'});
   const run=(chat,text)=>app.run({chat,text});
   assert.equal(await run(id,'第一次'),'新办');
@@ -73,7 +73,7 @@ test('external Claude process streams, resumes per colleague, delegates both way
   assert.equal(usage.outputTokens,5);
   assert.equal(usage.cacheReadTokens,11);
   assert.ok(events.some(e=>e.type==='text_delta' && e.bot===id));
-  app.close(); app=workbench(opts);
+  await app.close(); app=workbench(opts);
   const lastInput = async () => JSON.parse(await readFile(join(root,'bots',id,'workspace','last-input.json'),'utf8'));
   now += 90_000;
   app.saveMemory({bot:id,topic:'回复格式',content:'先报日期'});

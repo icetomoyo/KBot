@@ -35,7 +35,7 @@ export function teamOverview({s,pending,active,live,redact}) {
       w.state,json_extract(a.waiting,'$.question') AS preview,'' AS paused FROM work_assignments a
       JOIN bot_work w ON w.id=a.id WHERE w.state='待补件' AND a.waiting IS NOT NULL ORDER BY w.started`));
     return {
-      pending:[...pending.values()].map(({id,chat,bot,label,detail,createdAt})=>present({id,chat,bot,label,detail,createdAt},['label'])),
+      pending:[...pending.values()].map(({id,chat,bot,label,detail,grantSuggestions,createdAt})=>present({id,chat,bot,label,detail,grantSuggestions,createdAt},['label'])),
       suggestions:s.all(`SELECT a.duty,a.topic,a.chat,a.bot,a.body,d.goal AS dutyGoal FROM suggestions a
         JOIN duties d ON d.id=a.duty WHERE a.state='待决定' ORDER BY a.rowid`).map(row=>present(row,['body','dutyGoal'])),
       running,queued:queued.map(row=>present(row,['preview','paused'])),

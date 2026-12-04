@@ -91,7 +91,7 @@ test('v2 本地 Host 隔离配置，按 Session 投递扩展调用和审批，�
         for(const pending of view.interactions) {
           if(pending.kind!=='permission' || seen.has(pending.id)) continue;
           seen.add(pending.id);
-          offered.push(pending.options?.grantSuggestions ?? []);
+          offered.push(pending.request.grantSuggestions ?? []);
           approvals.push(command('interaction.respond',{interactionId:pending.id,response:{kind:'permission',decision:{type:decision}}}));
         }
       }});
@@ -108,11 +108,16 @@ test('v2 本地 Host 隔离配置，按 Session 投递扩展调用和审批，�
     const scope=n=>({input:{turn:n},sessionId,cwd:projectRoot});
     assert.deepEqual(hooks,[scope(1),scope(2)]);
     assert.deepEqual(executions,[scope(2)]);
-    assert.ok(requests.length>=4 && requests.every(r=>r.authenticated));
+    assert.ok(requests.every(r=>r.authenticated));
     assert.deepEqual(requests[0].body.tools.map(t=>t.function.name),[tool]);
     assert.ok((await readdir(home,{recursive:true})).some(p=>basename(p)==='daemon.lock'));
   } finally {await host.close();}
   await client.closed;
+  assert.equal(requests.length,4,'两个持久会话回合各发起两次请求，Host 收尾也不应发起记忆整理');
+  for (const {body} of requests) {
+    assert.deepEqual(body.tools.map(t=>t.function.name),[tool]);
+    assert.doesNotMatch(JSON.stringify(body.messages),/The index below lists notes saved in earlier sessions|You maintain a project's long-term memory|# Session evidence/);
+  }
   assert.ok(!(await readdir(home,{recursive:true})).some(p=>basename(p)==='daemon.lock'));
   await assert.rejects(readdir(other),{code:'ENOENT'});
   assert.deepEqual(uiImports,[]);

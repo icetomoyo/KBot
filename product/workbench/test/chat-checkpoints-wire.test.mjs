@@ -39,7 +39,7 @@ test('KodaX 实际报文遵守压缩和新话题分界，桌面历史保留全�
   const app = workbench({root, engine:kodax});
   t.after(async () => {
     release.resolve();
-    app.close();
+    await app.close();
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
     await rm(root,{recursive:true,force:true});
@@ -84,9 +84,11 @@ test('KodaX 实际报文遵守压缩和新话题分界，桌面历史保留全�
 
   await send('继续核算');
   const compacted = chatMessages();
-  assert.match(compacted[0], /工作台历史对话摘要/);
-  assert.ok(compacted[0].includes(summary));
-  assert.deepEqual(compacted.slice(1,7), history.slice(-6));
+  const seeded=compacted.find(m=>m.startsWith('[工作台历史记录]'));
+  const imported=JSON.parse(seeded.split('\n')[1]).map(m=>m.content);
+  assert.match(imported[0], /工作台历史对话摘要/);
+  assert.ok(imported[0].includes(summary));
+  assert.deepEqual(imported.slice(1,7), history.slice(-6));
   for (const original of history.slice(0,-6)) assert.ok(!compacted.join('\n').includes(original), original);
 
   const cutoff = state().messages.at(-1).seq;

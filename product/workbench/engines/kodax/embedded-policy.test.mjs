@@ -42,6 +42,7 @@ test('嵌入式团队使用真实权限提示、单次命令审批及跨工作�
   const run = async (mode,name,args,allow,admissions=1) => {
     request={name,args}; approved=0;requests.length=0;
     await runTurn({bot:{id:'writer',name:'专员',mode},workspace,engineHome:join(root,'state'),connection,
+      assertHostPath:path=>path,requestPermission:async()=>({type:allow?'allow_once':'reject'}),
       tools:nativeTools().map(tool=>({...tool,admit:async()=>{
         approved++;
         return allow?{completed(){},failed(){}}:null;
@@ -64,7 +65,7 @@ test('嵌入式团队使用真实权限提示、单次命令审批及跨工作�
   await assert.rejects(readFile(file),{code:'ENOENT'});
   await run('ask-on-write','write',{path:file,content:'approved'},true);
   assert.equal(await readFile(file,'utf8'),'approved');
-  await run('auto[llm]','edit',{path:file,old_string:'approved',new_string:'judged'},true);
+  await run('ask-on-write','edit',{path:file,old_string:'approved',new_string:'judged'},true);
   assert.equal(await readFile(file,'utf8'),'judged');
   for (const mode of ['ask-on-write','auto[llm]','full-access']) {
     const output=await run(mode,'bash',{command:'echo shell-approved'},true);

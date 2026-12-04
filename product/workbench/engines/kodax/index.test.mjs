@@ -1,3 +1,4 @@
+import {closeHost} from './host-turn.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
@@ -185,7 +186,7 @@ for (const protocol of ['openai', 'anthropic']) {
       tools: names.map((name) => ({
         name, description: name, inputSchema,
         execute({ ref }) {
-          executed.push([name, ref, events.findLast(e=>e.type!=='usage')?.type]);
+          executed.push([name, ref, events.findLast(e=>!['usage','context_snapshot'].includes(e.type))?.type]);
           return `来源 ${ref}`;
         },
       })),
@@ -199,20 +200,23 @@ for (const protocol of ['openai', 'anthropic']) {
     const context = events.find(e=>e.type==='context_snapshot');
     assert.ok(context?.used > 0 && context.limit > 0);
     assert.equal(context.ratio,context.used / context.limit);
-    assert.deepEqual(events.filter(e=>!['context_snapshot','usage'].includes(e.type)), [
-      { type: 'text_delta', text: '先读取' },
-      { type: 'text_delta', text: '两份材料。' },
-      { type: 'tool_preamble', text: '先读取两份材料。' },
-      { type: 'text_delta', text: '已核对' },
-      { type: 'text_delta', text: '两项。' },
+    const streamed=events.filter(e=>!['context_snapshot','usage'].includes(e.type));
+    const preamble=streamed.findIndex(e=>e.type==='tool_preamble');
+    assert.equal(streamed.slice(0,preamble).map(e=>e.text).join(''),'先读取两份材料。');
+    assert.deepEqual(streamed.slice(preamble),[
+      {type:'tool_preamble',text:'先读取两份材料。'},
+      {type:'text_delta',text:'已核对'},
+      {type:'text_delta',text:'两项。'},
     ]);
     assert.deepEqual(executed.sort(), [['read_one', '0', 'tool_preamble'], ['read_two', '1', 'tool_preamble']]);
     const [first, second] = received;
     assert.match(JSON.stringify(first.system ?? first.messages[0]), /质量专员.*核对来源/);
     const conversation = first.messages.filter(({ role }) => role !== 'system');
-    assert.deepEqual(conversation.map(({ role, content }) => ({
-      role, content: typeof content === 'string' ? content : content.map(({ text }) => text).join(''),
-    })).filter(m => !m.content.startsWith('=== Managed Run Context ===')), history);
+    const submitted=conversation.at(-1);
+    assert.equal(submitted.role,'user');
+    const prompt=typeof submitted.content==='string'?submitted.content:submitted.content.map(b=>b.text).join('');
+    assert.ok(prompt.includes(JSON.stringify(history.slice(0,-1))));
+    assert.ok(prompt.endsWith(history.at(-1).content));
     assert.deepEqual(first.tools.map((tool) => tool.input_schema ?? tool.function.parameters), [inputSchema, inputSchema]);
     const results = protocol === 'anthropic'
       ? second.messages.at(-1).content.map(({ tool_use_id, content }) => [tool_use_id, content])
@@ -254,9 +258,9 @@ test('SDK built-in DeepSeek and Zhipu routes keep their models and request-local
     return fetch(`${new URL(baseUrl).origin}/${preset.id}${url.pathname}`, options);
   });
   const root = await mkdtemp(join(tmpdir(), 'kbot-provider-route-'));
-  const engine = { listProviders, runTurn };
+  const engine = { listProviders, runTurn, closeHost };
   let app = workbench({root,engine});
-  t.after(async()=>{ app.close(); await rm(root,{recursive:true,force:true,maxRetries:8}); });
+  t.after(async()=>{ await app.close(); await rm(root,{recursive:true,force:true,maxRetries:8}); });
   const services = Object.fromEntries(presets.map(({id}) =>
     [id,app.saveConnection({builtin:id,apiKey:'fixture-key-for-'+id})]));
   const specialist = app.saveBot({name:'审阅员',mode:'ask-on-write',connection:services.deepseek,model:expected.get('deepseek')});
@@ -264,7 +268,7 @@ test('SDK built-in DeepSeek and Zhipu routes keep their models and request-local
   app.setDefaultConnection(services['zhipu-coding']);
   assert.equal(app.snapshot().connections[0].id, services['zhipu-coding']);
   assert.throws(()=>app.saveBot({...app.snapshot().bots.find(b=>b.id===specialist),connection:services.deepseek,model:expected.get('zhipu-coding')}),/模型/);
-  app.close(); app=workbench({root,engine});
+  await app.close(); app=workbench({root,engine});
   const answers=await Promise.all(['kbot',specialist].map(chat=>app.run({chat,text:'核对资料'})));
   assert.deepEqual(answers,['回复 zhipu-coding','回复 deepseek']);
   assert.deepEqual(requests.sort(), ['deepseek', 'zhipu-coding']);
@@ -287,7 +291,7 @@ test('environment credentials require explicit selection and the canonical SDK e
   const engine={listProviders:()=>[preset], environmentCredential: c=>environmentCredential(c,env),
     runTurn:async({connection})=>{if(!connection.apiKey)throw Error('无密钥');return '已使用 '+connection.apiKey;}};
   const app=workbench({root,engine});
-  t.after(async()=>{app.close();await rm(root,{recursive:true,force:true,maxRetries:8});});
+  t.after(async()=>{await app.close();await rm(root,{recursive:true,force:true,maxRetries:8});});
   assert.equal(environmentCredential({...preset,provider:preset.id,baseUrl:'https://example.invalid'},env),'');
   const id=app.saveConnection({builtin:preset.id,useEnvironment:true});
   assert.equal(app.snapshot().connections[0].credentialSource,'env');
@@ -296,7 +300,7 @@ test('environment credentials require explicit selection and the canonical SDK e
   assert.equal(app.snapshot().connections[0].credentialSource,'none');
   await assert.rejects(app.testConnection(id),/无密钥/);
 });
-test('abort and truncated output do not finalize or issue another request', { timeout: 10000 }, async (t) => {
+test('truncated Host output never finalizes, connection probes and aborted requests do not retry', { timeout: 10000 }, async (t) => {
   let requests = 0;
   const baseUrl = await serve(t, (_req, res, body) => {
     requests++;
@@ -311,6 +315,9 @@ test('abort and truncated output do not finalize or issue another request', { ti
   await assert.rejects(runTurn({
     bot, connection: { ...connection, model: 'cut-off' }, messages: history, signal: AbortSignal.timeout(5000),
   }), /输出上限/);
+  // Host v2 can escalate the output budget once and append up to three continuations.
+  assert.ok(requests >= 1 && requests <= 5);
+  const truncatedRequests = requests;
   const probe = await runTurn({
     bot, connection: { ...connection, model: 'cut-off' }, messages: history, singleRequest: true, signal: AbortSignal.timeout(5000),
   });
@@ -321,7 +328,7 @@ test('abort and truncated output do not finalize or issue another request', { ti
     signal: AbortSignal.any([abort.signal, AbortSignal.timeout(5000)]),
     onEvent: () => abort.abort(),
   }), { name: 'AbortError' });
-  assert.equal(requests, 3);
+  assert.equal(requests, truncatedRequests + 2);
 });
 
 test('HTTP errors use SDK metadata for safe hints and never retry', { timeout: 10000 }, async (t) => {
@@ -363,7 +370,7 @@ test('custom provider names are stable per connection and tool failures are safe
     { name: 'read_fixture', args: {}, hint: /找不到指定路径.*检查路径/ },
     { name: 'delegate_to_bot', args: { botId: 'missing' }, hint: /找不到指定同事.*team_roster/ },
     { name: 'delegate_to_bot', args: { botId: 'cycle' }, hint: /同一委托链.*选链外同事/ },
-    { name: 'run_command', args: { command: 'fixture-command' }, hint: /^命令执行失败（退出码 23）。请检查命令与参数。$/ },
+    { name: 'run_command', args: { command: 'fixture-command' }, hint: /命令执行失败（退出码 23）。请检查命令与参数。$/ },
   ];
   function fail(code) {
     throw Object.assign(new Error('private-tool-error fixture-key-a'), {

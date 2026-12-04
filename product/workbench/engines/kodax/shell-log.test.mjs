@@ -71,7 +71,7 @@ test('命令退出码、stderr 与同轮脱敏日志在真实工具回传中分�
   await once(server, 'listening');
   const app = workbench({ root, engine, enginePrivatePaths: engine.initializeHost(root) });
   t.after(async () => {
-    app.close();
+    await app.close();
     server.closeAllConnections();
     await new Promise(done => server.close(done));
     await rm(root, { recursive: true, force: true, maxRetries: 4 });
@@ -112,8 +112,8 @@ test('命令退出码、stderr 与同轮脱敏日志在真实工具回传中分�
     await app.run({chat:other, text:'尝试回读另一位同事的日志'});
     return read(logPath || 'missing');
   }, () => ['read', { path: logPath, offset: 3, limit: 2 }], async () => {
-    const dir = join(root, 'engine-state', 'tool-results');
-    const raw = (await readdir(dir)).find(name => name.startsWith('kodax-bash-'));
+    const dir = join(root, 'kodax-host', 'tool-results');
+    const raw = (await readdir(dir)).find(name => name.includes('bash-recovery-manifest'));
     return read(join(dir, raw));
   });
   assert.equal(long[0].status, '已完成');
@@ -124,11 +124,11 @@ test('命令退出码、stderr 与同轮脱敏日志在真实工具回传中分�
   assert.match(replies[1], /diagnostic \[已隐藏\]/);
   assert.match(replies[2], /\[已隐藏\]/);
   assert.match(replies[2], /last diagnostic 中文/);
-  assert.match(replies[3], /未获允许/);
+  assert.match(replies[3], /私有|只允许|未获允许/);
   assert.ok(!replies.join('').includes(key));
-  assert.match(otherReplies[0], /未获允许/);
+  assert.match(otherReplies[0], /私有|只允许|未获允许/);
   await run('kbot', () => read(logPath));
-  assert.match(replies[0], /未获允许/);
+  assert.match(replies[0], /私有|只允许|未获允许/);
   const failed = await run('kbot', bash('long', 7));
   assert.equal(failed[0].status, '失败');
   assert.match(failed[0].change, /退出码 7.*分段/);
