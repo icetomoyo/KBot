@@ -63,7 +63,7 @@ export function privateConversation({refresh}) {
       p.append(who,document.createTextNode(m.text));return p;
     }));
     status(data.running,data.partial,data.approval);
-    if(!panel.open)panel.showModal();
+    if(!panel.open)panel.show();
     $('sideHistory').scrollTop=$('sideHistory').scrollHeight;
     $('sideText').focus();
   }
@@ -73,6 +73,7 @@ export function privateConversation({refresh}) {
     if(panel.open)panel.close();
   }
   $('sideClose').onclick=closeSide;
+  panel.onkeydown=e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeSide();$('sideChat').focus();}};
   panel.oncancel=event=>{event.preventDefault();closeSide();};
   $('sideForm').onsubmit=e=>{
     e.preventDefault();if(!side || $('sideSend').disabled)return;

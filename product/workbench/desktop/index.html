@@ -190,7 +190,7 @@
       <header>
         <b id="panelTitle"></b><button id="dismiss" class="icon-btn" aria-label="关闭资料栏"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       </header>
-      <div id="panel"></div><footer id="profileActions" hidden><button type="button" id="discardProfile">放弃修改</button><button type="submit" form="botForm" id="saveProfile" class="primary" disabled>保存更改</button></footer>
+      <div id="panel"></div><footer id="profileActions" hidden><button type="button" id="discardProfile">放弃修改</button><button type="submit" form="botForm" id="saveProfile" class="primary" disabled>保存设置</button></footer>
     </aside>
     <nav id="settingsNav" hidden aria-label="软件设置">
       <button id="returnChat">
@@ -231,6 +231,7 @@
         <div id="settingsBody"></div>
       </div>
     </main>
+    <dialog id="profileDialog" aria-labelledby="configTitle"><output id="configFeedback" aria-live="polite" hidden></output></dialog>
     <dialog id="delivery"><header><strong id="deliveryName"></strong><button id="closeDelivery" class="icon-btn" aria-label="关闭文件"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></header>
       <article id="deliveryBody" class="message-body"></article><footer><button id="openOriginal">用系统应用打开</button></footer></dialog>
     <dialog id="imageViewer" aria-labelledby="imageName"><header><b id="imageName"></b><button id="closeImage" class="icon-btn" aria-label="关闭图片"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></header><img id="fullImage" alt=""></dialog>

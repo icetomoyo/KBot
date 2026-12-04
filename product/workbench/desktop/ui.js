@@ -5,7 +5,7 @@ import { softwareSettings } from './software-settings.js';
 import { composer } from './composer.js';
 import { renderQueue } from './message-queue.js';
 import { findTeam, resultLabel } from './team-search.mjs';
-import { $, esc, call, state, selected, setSnapshot, selectChat, recentChats, drafts, narrow, notice, action, byId, current, avatar, currentAvatarState, syncActivityAvatars, chart, botFace, option, field, select, botEngine, botConnection, controls, getTheme, setTheme } from "./view-elements.js";
+import { $, esc, call, state, selected, setSnapshot, selectChat, recentChats, drafts, narrow, notice, action, byId, current, avatar, currentAvatarState, syncActivityAvatars, chart, botFace, option, field, select, botEngine, botConnection, controls, getTheme, setTheme, skillsOf } from "./view-elements.js";
 
 import {teamForms} from './team-forms.js';
 import {profilePanel} from './profile-panel.js';
@@ -15,14 +15,14 @@ import {teamCenter} from './team-center.js';
 let serial=0,timer,collapsed=false;
 const sending = new Set();
 let locate;
-const forms=teamForms({refresh,switchChat,hideComposer:()=>editor.hide(),
+const forms=teamForms({refresh,switchChat,recommendCapabilities,hideComposer:()=>editor.hide(),
   openMessage:(chat,seq)=>{locate=seq?{chat,seq,until:0}:null;switchChat(chat);},
   previewFile:(chat,path)=>showDelivery(chat,path,()=>$('directory').open)});
 const {botEditor,groupEditor,directoryBots,providerOptions,bindBotModelFields,openDirectory,confirmAction,drawIntegrations}=forms;
 const goalUI=goalPanel({refresh});
 const privateChat=privateConversation({refresh});
 let currentFiles=[];
-const drawer=profilePanel({forms,refresh,listFiles:()=>currentFiles,previewFile:(chat,path)=>showDelivery(chat,path),clearComposer:()=>editor.set(),openSettings:()=>settings.open()});
+const drawer=profilePanel({forms,refresh,listFiles:()=>currentFiles,previewFile:(chat,path)=>showDelivery(chat,path),clearComposer:()=>editor.set(),openSettings:(page)=>settings.open(page),recommendCapabilities});
 const {panel,drawPanel,drawerFocus}=drawer;
 const center=teamCenter({switchChat,hideInspector:()=>panel(''),refresh,editDuty:row=>forms.dutyEditor(row.bot,row),
   previewFile:(chat,path)=>showDelivery(chat,path,()=>center.visible())});
@@ -310,6 +310,13 @@ function checkImageInput() {
     }
   }, 80);
 }
+async function recommendCapabilities(bot){
+  settings.close();panel('');switchChat('kbot');await refresh();
+  const audience=bot?'同事「'+bot.name+'」（ID '+bot.id+'）':'整个团队';
+  const text='请调用 team_roster(includeCapabilities: true)，结合'+audience+'的职责和现有能力，推荐适合启用或停用的 MCP 服务和技能。列出每位同事的变更，再用 manage_bot 提交方案供我确认。';
+  const parts=editor.parts();
+  editor.set([...parts,...(parts.length?['\n\n']:[]),text]);$('input').focus();
+}
 function composerOwner() {
   return current()?.kind==='direct' ? selected : $('speaker').value || editor.parts().find(p=>p.kind==='bot')?.value;
 }
@@ -323,7 +330,7 @@ const editor = composer({
   },
   skills: () => {
     const owner=composerOwner();
-    const catalog=owner===state.skillBot ? state.skills : [...(state.projectSkills?.[owner] || []),...state.globalSkills.filter(s=>s.source!=='project')];
+    const catalog=skillsOf(owner);
     return catalog.filter(s=>!s.disableModelInvocation && state.enabledSkills[owner]?.includes(s.name));
   },
   servers: () => state.enabledMcp?.[composerOwner()] || [],
@@ -389,7 +396,7 @@ const settings = softwareSettings({
   onOpen: () => center.close(),
   onClose: () => {
     $('sidebar').hidden = collapsed;
-    document.querySelector('aside').hidden = !drawer.mode;
+    drawer.resume();
     drawerFocus();
     const picker = $('botForm')?.elements.connection;
     if (picker) {
@@ -418,7 +425,7 @@ $('dismiss').onclick = () => panel('');
 $('speaker').onchange = () => {render(); refresh().catch(e=>notice(e.message));};
 $('modelChip').onclick = () => {
   const id = current().kind === 'group' ? $('speaker').value : current().id;
-  panel('profile', id);
+  panel('model', id);
   $('botForm')?.elements.connection.focus();
 };
 $('collapse').onclick = $('expand').onclick = () => {
@@ -453,7 +460,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key !== 'Escape' || $('modal').open || $('delivery').open || $('imageViewer').open) return;
   if (settings.isOpen()) settings.close();
-  else if (drawer.mode) panel('');
+  else if (drawer.mode) {e.preventDefault();panel('');}
 });
 $('background').onclick = action(() => call('hide'));
 $('quitApp').onclick = action(() => call('quit'));

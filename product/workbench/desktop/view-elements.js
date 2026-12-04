@@ -64,11 +64,17 @@ const modeLabels = {
   'auto[llm]': '自动判断（LLM）',
   'full-access': '完全访问',
 };
+export function skillsOf(id) {
+  const shared=state.globalSkills.filter(skill=>skill.source!=='project');
+  return [...new Map([...shared,...(state.projectSkills[id]||[])].map(skill=>[skill.name,skill])).values()];
+}
 function notice(s) {
+  const feedback=$('configFeedback');
+  if($('profileDialog').open){feedback.textContent=s;feedback.hidden=false;}
   $('notice').hidden = false;
   $('notice').textContent = s;
   clearTimeout(noticeTimer);
-  noticeTimer = setTimeout(() => ($('notice').hidden = true), 5500);
+  noticeTimer = setTimeout(() => { $('notice').hidden=true;feedback.hidden=true; }, 5500);
 }
 function action(fn) {
   return async (...args) => {

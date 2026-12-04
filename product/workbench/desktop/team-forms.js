@@ -4,7 +4,7 @@ import {shapes,colors} from './bot-avatar/appearance.js';
 import {createBotAvatar} from './bot-avatar/index.js';
 import { directory, findTeam, resultLabel } from './team-search.mjs';
 import { $, esc, call, state, selected, recentChats, current, byId, action, notice, botFace, chart, botConnection, botEngine, field, option, select, area, controls, modeLabels } from "./view-elements.js";
-export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFile}) {
+export function teamForms({refresh,switchChat,recommendCapabilities,hideComposer,openMessage,previewFile}) {
   let returnFromDialog;
   function closeModal() {
     $('modal').close();
@@ -25,6 +25,7 @@ export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFi
       $('save').disabled = true;
       try {
         await submit(Object.fromEntries(new FormData($('form'))));
+        if($('profileDialog').open)notice(title+'已完成');
         closeModal();
         await refresh();
       } catch (err) {
@@ -310,7 +311,11 @@ export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFi
   function confirmAction(title, explain, fn) {
     modal(title, '<p>' + esc(explain) + '</p>', fn, '确认');
   }
+  let lastInstall='';
   function drawIntegrations(container) {
+    const bar=document.createElement('div');bar.className='config-tools';container.append(bar);
+    if(lastInstall){const note=document.createElement('span');note.setAttribute('role','status');note.textContent=lastInstall;bar.append(note);}
+    controls(bar).button('✨ 让主 Bot 为团队分配',()=>{lastInstall='';return recommendCapabilities();});
     for (const [section, title] of [
       ['servers', 'MCP 服务'],
       ['skills', '工作台已安装'],
@@ -325,7 +330,7 @@ export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFi
       block.append(header);
       container.append(block);
       const {button}=controls(actions);
-      const entries=section==='skills' ? (state.skills || []).filter(s=>['workbench','legacy'].includes(s.source)).map(s=>[s.name,s]) :
+      const entries=section==='skills' ? (state.globalSkills || []).filter(s=>['workbench','legacy'].includes(s.source)).map(s=>[s.name,s]) :
         Object.entries(state.integrations.servers ?? {});
       if (!entries.length) controls(block).line(section==='skills' ? '可安装含 SKILL.md 的文件夹或 ZIP 压缩包。' : '可填写服务参数，或粘贴服务提供方的 MCP JSON 配置。');
       for (const [name, config] of entries) {
@@ -347,7 +352,6 @@ export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFi
             tools.textContent=items.flatMap(s=>s.error || (s.tools||[]).map(t=>t.name)).join('、') || '暂无工具';};
           actions.button('查看工具',()=>list(false));actions.button('刷新工具',()=>list(true));
         }
-        if(section==='skills' && state.skillBot)actions.button(config.disabled?'为当前同事启用':'为当前同事停用',async()=>{await call('setSkillEnabled',{botId:state.skillBot,name,enabled:!!config.disabled});await refresh();});
         actions.button('移除 ' + name, () =>
           confirmAction('移除 ' + name, section === 'skills' ? '从工作台移除此技能。你选择的源文件夹或压缩包会保留。' : '将从本档案移除此配置。', () =>
             call('changeIntegration', { section, name, remove: true })
@@ -361,7 +365,7 @@ export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFi
           modal(zip ? '从 ZIP 安装技能' : '从文件夹安装技能',
             field(zip ? 'ZIP 文件' : '包含 SKILL.md 的文件夹','source') +
             '<button type="button" id="pick-skill">浏览…</button><small>技能说明和配套文件会一起复制到本机工作台。</small>',
-            v => call('installSkill',v.source.trim()), '安装');
+            async v=>{await call('installSkill',v.source.trim());lastInstall='已安装技能，可按职责分配。';notice(lastInstall);}, '安装');
           $('pick-skill').onclick = action(async () => {
             const path = zip ? await call('pickSkillZip') : (await call('pickFolder'))[0];
             if (path) $('form').elements.source.value=path;
@@ -370,7 +374,7 @@ export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFi
         button('从文件夹安装技能',()=>install(false));
         button('从 ZIP 安装技能',()=>install(true));
         for(const [source,title] of [['shared','本机共享技能'],['project','项目技能']]) {
-          const skills=(state.skills || []).filter(s=>s.source===source);
+          const skills=(state.globalSkills || []).filter(s=>s.source===source);
           if(source==='project' && !skills.length) continue;
           const group=document.createElement('section'), titleEl=document.createElement('h3');
           group.className='integration-section'; titleEl.textContent=title; group.append(titleEl); container.append(group);
@@ -383,7 +387,6 @@ export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFi
             const row=document.createElement('div'),name=document.createElement('strong'),detail=document.createElement('small');
             row.className='skill-setting';name.textContent=skill.name;detail.textContent=skill.description+' · '+skill.path;
             row.append(name,detail);group.append(row);
-            if(state.skillBot)controls(row).button(skill.disabled?'为当前同事启用':'为当前同事停用',async()=>{await call('setSkillEnabled',{botId:state.skillBot,name:skill.name,enabled:!!skill.disabled});await refresh();});
           }
         }
       } else {
@@ -394,7 +397,7 @@ export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFi
           v=>{
             let config;
             try { config=JSON.parse(v.config); } catch { throw Error('JSON 格式有误，请检查引号、逗号和括号。'); }
-            return call('importMcp',config);
+            return call('importMcp',config).then(()=>{lastInstall='已导入 MCP，团队成员可按需启用。';notice(lastInstall);});
           },'导入'));
       }
     }
@@ -440,6 +443,7 @@ export function teamForms({refresh,switchChat,hideComposer,openMessage,previewFi
           : { type: v.transport, url: v.url.trim() };
         if (Object.keys(pairs).length) next[local ? 'env' : 'headers'] = pairs;
         await call('changeIntegration', { section, name: v.name, original: name, value: next });
+        if(!name){lastInstall='已添加 MCP，可按职责分配。';notice(lastInstall);}
       }
     );
     const inputs = $('form').elements;

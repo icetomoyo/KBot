@@ -289,6 +289,12 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   }
   function saveBot(v) {
     const previous = v.id && bot(v.id);
+    // A settings form may stay open while the team administrator updates other fields.
+    if(v.edits && previous){
+      const allowed=['name','role','engine','connection','model','mode','effort','avatarShape','avatarColor'];
+      const edits=Object.fromEntries(Object.entries(v.edits).filter(([key])=>allowed.includes(key)));
+      v={...previous,...edits,id:previous.id};
+    }
     const profile = prepareProfile(v,previous);
     if (!v.id) {
       const id = s.createBot(profile);
@@ -929,8 +935,14 @@ async function mcpTools({server,refresh}){
       await branches.restore(chat);
       const maps=capabilities.maps();
       const botCatalogs=await Promise.all(Object.keys(maps.enabledSkills).map(async id=>[id,(await discover(id)).skills]));
-      const globalSkills=[...new Map(botCatalogs.flatMap(([,list])=>list.map(skill=>[skill.name,skill]))).values()];
-      return {...snapshot(chat),...maps,globalSkills,projectSkills:Object.fromEntries(botCatalogs.map(([id,list])=>[id,list.filter(s=>s.source==='project')])),longGoal:await goals.view(chat),skillBot,skills:catalog.skills,sharedSkillsDir:catalog.sharedDir,sharedSkillsExist:catalog.sharedExists};
+      const shared=(await discover()).skills;
+      const projects=Object.fromEntries(botCatalogs.map(([id,list])=>[id,list.filter(s=>s.source==='project')]));
+      const globalSkills=[...new Map([...shared,...Object.values(projects).flat()].map(skill=>[skill.entryPath,skill])).values()];
+      const memoryStats=s.all('SELECT bot,count(*) AS count,max(updatedAt) AS updated FROM bot_memories GROUP BY bot');
+      return {...snapshot(chat),...maps,globalSkills,projectSkills:projects,
+        profileDuties:s.all('SELECT * FROM duties'),memoryStats:Object.fromEntries(memoryStats.map(row=>[row.bot,row])),
+        longGoal:await goals.view(chat),skillBot,skills:catalog.skills,
+        sharedSkillsDir:catalog.sharedDir,sharedSkillsExist:catalog.sharedExists};
     },
     async sharedSkillsPath(){
       const {sharedDir}=await skillsFor('kbot');

@@ -145,6 +145,12 @@ const server = createServer(async (req, res) => {
   const groupRequest = history.findLast(m=>m.role==='user')?.content;
   if (body.tools?.some(t=>t.function.name==='update_goal') && groupRequest==='Phase 4 desktop goal') {
     out=latest.role==='tool'?{content:'目标回环验收完成'}:tool('update_goal',{status:'complete'});
+  } else if (typeof groupRequest==='string' && groupRequest.includes('team_roster(includeCapabilities: true)')) {
+    if(latest.role==='user')out=tool('team_roster',{includeCapabilities:true});
+    else if(history.at(-2)?.tool_calls?.[0]?.function.name==='team_roster'){
+      assert.ok(latest.content.includes('资料查询'));
+      out=tool('manage_bot',{action:'batch_update',items:[{botId:ids.writer,addMcp:['资料查询']}]});
+    }else out={content:'已完成本次能力分配。'};
   } else if (verifyCheckpoint && !body.tools?.length) {
     out = {content:'当前目标：核对桌面步骤。\n已确认结论与约束：保留历史。\n涉及文件与交付路径：无。\n未完成待办：核实新话题。'};
   } else if (groupRequest==='整理附件展示样本') {
@@ -657,6 +663,7 @@ async function verifyOffline(ev) {
   );
   assert.equal((await snapshot()).connections.length, 1);
   assert.equal(requests.length, 0);
+  await click('configClose');
   await click('services');
   await openBuiltin('更新密钥');
   assert.equal(await ev('document.querySelector("#connectionForm").elements.apiKey.value'), '');
@@ -982,13 +989,33 @@ async function verifyOffline(ev) {
   await click('profile');
   await ev('const role=document.querySelector("#botForm [name=role]");role.focus();role.select()');
   await ev.typeText('委托同事核对补件，向用户交付发布说明。');
-  await ev('{const form=document.querySelector("#botForm");form.elements.avatarShape.value="star";form.elements.avatarColor.value="violet";form.elements.avatarColor.dispatchEvent(new Event("change",{bubbles:true}))}');
+  await ev.screen(false);
+  for(const theme of ['paper','obsidian','porcelain']){
+    await ev(`{const s=document.getElementById('themeSelect');s.value='${theme}';s.dispatchEvent(new Event('change'));}`);
+    assert.ok(await ev('document.querySelector("#profileDialog").matches(":modal") && getComputedStyle(document.querySelector("#panel")).gridTemplateColumns.startsWith("224px")'));
+  }
+  assert.ok(await ev('document.querySelector(".config-nav").scrollWidth<=document.querySelector(".config-nav").clientWidth+1'),'配置导航和角标应在左栏内显示');
+  await btn('#panel button','更换形象');
+  assert.deepEqual(await ev('[...document.querySelectorAll(".swatch-row")].map(row=>row.children.length)'),[12,4]);
+  for(const [group,n] of [['poly',10],['lathe',13],['badge',13],['',36]]){
+    await ev(`document.querySelector('.shape-filters [data-group="${group}"]').click()`);
+    assert.equal(await ev('document.querySelectorAll(".shape-grid kbot-avatar svg").length'),n);
+  }
+  assert.ok(await ev('[...document.querySelectorAll(".shape-grid .botui-avatar")].every(el=>el.botAvatar.static)'));
+  assert.ok(await ev(`[...document.querySelectorAll(".shape-grid button")].every(b=>{b.click();return document.querySelector(".stage-face kbot-avatar").dataset.avatarShape===b.dataset.shape})`));
+  await ev('document.querySelector("[data-pose=thinking]").click();document.querySelector("[data-color=violet]").click();document.querySelector(".shape-grid button[data-shape=star]").click()');
+  assert.ok(await ev('[...document.querySelectorAll(".shape-grid kbot-avatar")].every(el=>el.dataset.avatarColor==="violet")'));
+  await ev.capture('profile-avatar-studio');
+  await btn('#panel button','返回资料与外观');
   assert.ok(await ev('!!document.querySelector("#botForm [data-portrait-preview] [data-avatar-shape=star][data-avatar-color=violet]")'));
+  await btn('#panel nav button','模型与权限');
+  assert.equal(await ev('document.querySelectorAll("#botForm [role=radio]").length'),3);
+  await ev.screen(true);
   await ev('const effort=document.querySelector("#botForm [name=effort]");effort.value="low";effort.dispatchEvent(new Event("change",{bubbles:true}))');
   await until(
     () =>
       ev(
-        'document.querySelector("#workspace").inert && document.querySelector("#saveProfile").getBoundingClientRect().bottom<=innerHeight+1'
+        'document.querySelector("#profileDialog").matches(":modal") && document.querySelector("#saveProfile").getBoundingClientRect().bottom<=innerHeight+1'
       ),
     '窄窗资料面板未就绪'
   ).catch(async (error) => {
@@ -1007,7 +1034,10 @@ async function verifyOffline(ev) {
   assert.ok(
     await ev('document.querySelector("#botForm [name=role]").value.includes("向用户交付")')
   );
+  await ev('window.kbot.call("saveBot",{id:'+JSON.stringify(ids.publisher)+',edits:{name:"发布同事"}})');
   await click('saveProfile');
+  assert.equal((await snapshot()).bots.find(b=>b.id===ids.publisher).name,'发布同事');
+  await ev('window.kbot.call("saveBot",{id:'+JSON.stringify(ids.publisher)+',edits:{name:"发布专员"}})');
   await until(()=>ev('!!document.querySelector("#head [data-avatar-shape=star][data-avatar-color=violet]")'),'保存后会话头像未更新');
   await until(
     async () =>
@@ -1015,7 +1045,7 @@ async function verifyOffline(ev) {
     '专员资料未保存'
   );
   assert.equal((await snapshot()).bots.find(b => b.id === ids.publisher).effort, 'low');
-  await click('dismiss');
+  await click('configClose');
   await ev.screen(false);
   await ev('document.getElementById("input").focus()');
   await ev.typeText('@');
@@ -1302,13 +1332,14 @@ async function verifyOffline(ev) {
   assert.equal(requests.length, count);
   await click('profile');
   await btn('#panel button', '长期职责');
-  await btn('#panel button', '添加职责');
+  await btn('#panel button', '新增职责');
   assert.equal(await ev('document.querySelector("#watchFields").hidden'), true);
   await ev(
     'const kind=document.querySelector("#form").elements.kind;kind.value="watch";kind.dispatchEvent(new Event("change",{bubbles:true}))'
   );
   assert.equal(await ev('document.querySelector("#timerFields").hidden'), true);
   await save({ goal: '跟进发布记录', kind: 'watch', path: notes });
+  await click('configClose');
   await click('settings');
   await click('background');
   await until(() => ev('document.visibilityState==="hidden"'), '窗口没有进入后台');
@@ -1380,6 +1411,7 @@ async function verifyOffline(ev) {
   await writeFile(notes, '缺负责人，已经暂停');
   await delay(3200);
   assert.equal(dutyChecks, 3);
+  await click('configClose');
   await click('openTeamCenter');
   await until(()=>ev('document.querySelector("#teamCenter [data-kind=duty]")?.innerText.includes("文件或目录变化时")'),'总控未显示文件触发规则');
   assert.ok(!(await ev('document.querySelector("#teamCenter [data-kind=duty]").innerText')).includes('下次执行'));
@@ -1401,7 +1433,7 @@ async function verifyOffline(ev) {
     await click('profile');
   await btn('#panel button','长期职责');
   await btn('#panel button', '删除职责');
-  await save({});
+  await save({});await click('configClose');
   assert.equal(
     (await ev('window.kbot.call("snapshot",' + JSON.stringify(ids.publisher) + ')')).duties.length,
     0
@@ -1423,7 +1455,8 @@ async function verifyOffline(ev) {
     await ev('document.querySelector("#botForm").elements.namedItem("name").value'),
     '发布专员'
   );
-  await ev('document.querySelector("#botForm").elements.role.value="核对发布结果"');
+  await ev('const roleInput=document.querySelector("#botForm").elements.role;roleInput.value="核对发布结果";roleInput.dispatchEvent(new Event("input",{bubbles:true}))');
+  await btn('#panel nav button','模型与权限');
   await click('manageModels');
   await click('returnChat');
   assert.equal(await ev('document.querySelector("#botForm").elements.role.value'), '核对发布结果');
@@ -1438,7 +1471,7 @@ async function verifyOffline(ev) {
     '群成员模型没有保存'
   );
   assert.equal((await snapshot()).bots.find((b) => b.id === 'kbot').connection, null);
-  await click('dismiss');
+  await click('configClose');
   await click('profile');
   await btn('#panel button', '编辑群名与成员');
   await ev('document.querySelector("[name=member]").checked=false');
@@ -1547,8 +1580,28 @@ async function verifyOffline(ev) {
   await save({config:JSON.stringify({mcpServers:{资料查询:{
     command:process.execPath,args:[fileURLToPath(new URL('./mcp-fixture.mjs',import.meta.url)),receipt,receipt+'.finish'],
   }}})});
-  await click('returnChat');
-  await ev('document.getElementById("input").focus()');
+  await btn('#settingsBody button','让主 Bot 为团队分配');
+  await until(()=>ev('document.getElementById("input").textContent.includes("整个团队")'),'全局推荐未进入主 Bot 输入框');
+  await click('send');
+  await until(()=>ev('document.querySelector("#decisions").innerText.includes("资料查询")'),'能力分配未列出确认明细');
+  assert.ok(!(await snapshot()).enabledMcp[ids.writer].includes('资料查询'));
+  await btn('#decisions button','允许一次');
+  await until(async()=>(await snapshot()).enabledMcp[ids.writer].includes('资料查询'),'批准后能力未启用');
+  await until(()=>ev('document.querySelector("#thread").innerText.includes("已完成本次能力分配。")'),'主 Bot 未回报');
+  await btn('#recentList .chat','图文专员');await click('profile');await btn('#panel nav button','能力');
+  const switchFor=n=>'#profileDialog [role=switch][aria-label="'+n+'"]';
+  assert.equal(await ev('document.querySelector('+JSON.stringify(switchFor('资料查询'))+').ariaChecked'),'true');
+  await ev('const capSearch=document.querySelector(".cap-command input");capSearch.value="资料";capSearch.dispatchEvent(new Event("input"))');
+  await btn(switchFor('资料查询'),'');
+  await until(async()=>!(await snapshot()).enabledMcp[ids.writer].includes('资料查询'),'关闭 MCP 未生效');
+  assert.equal(await ev('document.querySelector(".cap-command input").value'),'资料');
+  await ev('const filterInput=document.querySelector(".cap-command input");filterInput.value="";filterInput.dispatchEvent(new Event("input"))');
+  await btn(switchFor('会议速记'),'');
+  await until(async()=>(await snapshot()).enabledSkills[ids.writer].includes('会议速记')===false,'关闭技能未生效');
+  await btn('#panel button','按职责推荐');
+  await until(()=>ev('document.getElementById("input").textContent.includes("同事「图文专员」")'),'单人推荐未携带对象');
+  await ev('const compose=document.getElementById("input");compose.replaceChildren();compose.dispatchEvent(new Event("input",{bubbles:true}));compose.focus()');
+  await invoke('clearChat','kbot');
   await invoke('setMcpEnabled',{botId:'kbot',name:'资料查询',enabled:true});
   await ev.typeText('引用验收请$');
   await until(() => ev('document.querySelector("#attachMenu").innerText.includes("预算 说明.md")'), '裸 $ 没有文件候选');
@@ -1758,7 +1811,7 @@ async function verifyOffline(ev) {
   await btn('#panel button','编辑 复核口径'); await save({content:'使用当期件数'});
   await until(()=>ev("document.querySelector('#panel').textContent.includes('使用当期件数')"),'记忆未更新');
   await btn('#panel button','删除 复核口径'); await save({});
-  await btn('#panel button','长期职责'); await btn('#panel button','添加职责');
+  await btn('#panel button','长期职责'); await btn('#panel button','新增职责');
   await ev("const f=document.querySelector('#form').elements;f.kind.value='schedule';f.kind.dispatchEvent(new Event('change',{bubbles:true}));");
   await save({goal:'工作日检查',frequency:'weekdays',time:'09:00'});
   await until(()=>ev("document.querySelector('#panel').textContent.includes('工作日 09:00')"),'日历职责未显示');
