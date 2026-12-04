@@ -521,6 +521,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, s
     const answer = await engine.runTurn({
       workspace, workbenchRoot:root, engineHome: join(root, 'engine-state', b.id),
       sessionBinding: engine.id==='kodax' && kind==='chat' ? s.sessionBinding(ctx.chat,b.id) : null,
+      onHostTurn: kind==='chat' && !ctx.nested ? ctx.onHostTurn : undefined,
       assertHostPath,
       requestPermission:(interaction,signal,ask)=>permit.hostApproval({...ctx,signal},b,interaction,ask),
       assertPath,skills:catalog.skills,

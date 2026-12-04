@@ -77,7 +77,7 @@ export function messageParts(store) {
     },
     latest(chat, bot) {
       const row = store.one(
-        'SELECT MAX(r.seq) AS seq FROM image_recipients r JOIN messages m ON m.seq=r.seq WHERE m.chat=? AND r.bot=?',
+        'SELECT MAX(r.seq) AS seq FROM image_recipients r JOIN visible_messages m ON m.seq=r.seq WHERE m.chat=? AND r.bot=?',
         chat,
         bot
       );

@@ -127,13 +127,15 @@ export async function openWorkbenchHost(root, activate) {
   }
   async function withSession(turn, policy, run) {
     if (!turn.sessionBinding) return useSession(turn,policy,run);
-    const id=turn.bot.id;
+    const id=turn.side ? turn.sessionBinding.get() : turn.bot.id;
     if (busy.has(id)) throw Error('这位同事的私聊已有回合正在运行');
     busy.add(id);
     try { return await useSession(turn,policy,run); }
     finally { busy.delete(id); }
   }
   return {client,call,command,withSession,
+    resolveTurn:params=>call('history.resolveTurn',params),lineageGet:params=>call('session.lineage.get',params),
+    historyRead:params=>call('history.read',params),
     forkSession:params=>command('session.fork',params),rewindSession:params=>command('session.rewind',params),
     selectBranch:params=>command('session.branch.select',params),openSideChat:params=>command('session.side.open',params),
     goalGet:params=>call('session.goal.get',params),goalCreate:params=>command('session.goal.create',params),

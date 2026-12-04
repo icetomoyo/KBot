@@ -122,3 +122,102 @@ test('v2 本地 Host 隔离配置，按 Session 投递扩展调用和审批，�
   await assert.rejects(readdir(other),{code:'ENOENT'});
   assert.deepEqual(uiImports,[]);
 });
+
+async function loopbackHost(t, respond, activate) {
+  const root = await mkdtemp(join(tmpdir(), 'kbot-host-contract-'));
+  let host;
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const delta = respond(JSON.parse(Buffer.concat(chunks)));
+    const frame = (delta, finish_reason) => 'data: '+JSON.stringify({choices:[{index:0,delta,finish_reason}]})+'\n\n';
+    res.writeHead(200, {'content-type':'text/event-stream'});
+    res.end(frame(delta,null)+frame({},delta.tool_calls?'tool_calls':'stop')+'data: [DONE]\n\n');
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(async () => {
+    try { await host?.close(); }
+    finally {
+      await new Promise(resolve => {server.closeAllConnections();server.close(resolve);});
+      await rm(root,{recursive:true,force:true,maxRetries:5});
+    }
+  });
+  const {createKodaXHost} = await import('@kodax-ai/kodax/runtime');
+  host = await createKodaXHost({home:join(root,'host'),extensions:activate?[activate]:[]});
+  const client = await host.connect({client:{name:'kbot-phase-four',version:'1'}});
+  const query = (method,params) => client.call(method,params);
+  const command = (method,params) => query(method,{...params,requestId:randomUUID()});
+  const provider = {name:'fixture-only',model:'fixture',protocol:'openai',
+    baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',apiKeyEnv:'KBOT_TEST_ONLY'};
+  await command('provider.custom.upsert',{provider});
+  await command('provider.key.set',{provider:provider.name,key:'local-fixture'});
+  const {session} = await command('session.create',{projectRoot:root});
+  await command('session.settings.update',{sessionId:session.id,patch:{provider:provider.name,model:provider.model}});
+  const say = async (sessionId,text) => {
+    const {input} = await command('input.submit',{sessionId,text});
+    const {run} = await query('run.wait',{runId:input.runId,timeoutMs:10000});
+    assert.equal(run.outcome?.status,'completed',JSON.stringify(run.outcome));
+  };
+  return {query,command,say,sessionId:session.id};
+}
+
+test('ADR-097: empty session goals, completion gate, dormant continuation and charged budget recovery', {timeout:30000}, async t => {
+  const requests = [], blocked = '尚有本地测试派单未结案';
+  let continued = 0;
+  const {sessionId,command,query,say} = await loopbackHost(t, body => {
+    requests.push(body);
+    if (requests.length === 1) return {tool_calls:[{index:0,id:'finish',type:'function',
+      function:{name:'update_goal',arguments:'{"status":"complete"}'}}]};
+    return {content:'Waiting for the specialist.'};
+  }, api => {
+    api.hook('goal:before-continue', () => { continued++; return false; });
+    api.hook('tool:before', ({name,input}) => {
+      if (name === 'update_goal' && input.status === 'complete') return blocked;
+    });
+  });
+  await command('session.policy.update',{sessionId,policy:{tools:['update_goal','get_goal'],prompt:{kodaxGuidance:'omit'}}});
+  const {goal} = await command('session.goal.create',{sessionId,objective:'Coordinate the team.',tokenBudget:500000});
+  assert.equal(goal.tokensUsed,0);
+  assert.equal(requests.length,0);
+  await say(sessionId,'Check the results.');
+  assert.equal(requests.length,2);
+  assert.match(JSON.stringify(requests[1].messages),new RegExp(blocked));
+  assert.ok(continued>0);
+  const {goal:waiting} = await query('session.goal.get',{sessionId});
+  assert.equal(waiting.status,'active');
+  await command('session.goal.charge',{sessionId,tokens:500000});
+  const {goal:limited} = await query('session.goal.get',{sessionId});
+  assert.equal(limited.status,'budget_limited');
+  assert.equal(limited.tokensUsed,waiting.tokensUsed+500000);
+  const {goal:resumed} = await command('session.goal.resume',{sessionId,tokenBudget:1000000});
+  assert.equal(resumed.status,'active');
+  assert.equal(resumed.tokensUsed,limited.tokensUsed);
+  assert.equal(requests.length,2);
+});
+
+test('Host history operations distinguish removing a turn from switching a branch', {timeout:30000}, async t => {
+  const {sessionId,query,command,say} = await loopbackHost(t,()=>({content:'Local answer.'}));
+  await say(sessionId,'One');
+  const previous = () => query('history.resolveTurn',{sessionId,turn:{kind:'previous'}});
+  assert.ok((await previous()).unavailable);
+  const tree = () => query('session.lineage.get',{sessionId});
+  const first = await tree();
+  const {turn} = await query('history.resolveTurn',{sessionId});
+  const {session:fork} = await command('session.fork',{sessionId,turn:turn.ref,before:true});
+  await say(fork.id,'One again');
+  assert.equal((await tree()).activeEntryId,first.activeEntryId);
+  await say(sessionId,'Two');
+  const before = await tree();
+  await command('session.branch.select',{sessionId,entry:first.activeEntryId,ifActiveEntryId:before.activeEntryId});
+  await say(sessionId,'Two again');
+  const after = await tree();
+  await command('session.branch.select',{sessionId,entry:before.activeEntryId,ifActiveEntryId:after.activeEntryId});
+  assert.equal((await tree()).activeEntryId,before.activeEntryId);
+  const originalBranch = await tree();
+  const openSide = () => command('session.side.open',{sessionId});
+  const {session:side} = await openSide();
+  await say(side.id,'Aside');
+  assert.equal((await openSide()).session.id,side.id);
+  assert.deepEqual(await tree(),originalBranch);
+});

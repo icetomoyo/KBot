@@ -1,3 +1,5 @@
+import {sideChats} from './side-chats.mjs';
+import {privateHistory} from './private-history.mjs';
 import {redactDiagnostics} from './diagnostics.mjs';
 import {validateAppearance} from '../desktop/bot-avatar/appearance.js';
 import { dutyPrompt } from './duty-turn.mjs';
@@ -99,6 +101,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   }
   const resetSession = key => Promise.all(engines.list().map(e=>resetEngine(e,key)));
   const management = chatManagement(s, active, changed, resetSession, id=>{
+    sides.assertIdle(id);
+    s.run('DELETE FROM side_messages WHERE chat=?',id);
     assignments.beforeClear(id);
     contextUsage.delete(id);
   });
@@ -332,6 +336,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       turnId:entry.turnId, progress:entry.progress });
   }
   const overview=teamOverview({s,pending,active,live,clock,redact:auth.redact});
+  const branches=privateHistory({s,host,active,queue,parts,run,drain,prepareInput,changed,bot});
+  const sides=sideChats({s,root,host,bot,engineFor,connection,privatePaths,work,auth,event,active,usage});
   const permit = toolPolicy({bot,chat,engineFor,auth,pending,event,changed,activity,clock});
   const botAdmin = botAdministration({s,bot,work,modelSettings,pending,management,defaultNewBotMode,setDefaultNewBotMode,
     botCreation,prepareProfile,writeProfiles,saveBot});
@@ -481,6 +487,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           origin:scheduled?'duty':c.kind,duty:scheduled?.id,goal:text});
         const ctx = {
           chat: id,
+          onHostTurn: userSeq && !assignment && !scheduled && !synthesis && c.kind==='direct' ? receipt=>{ctx.hostTurn=receipt;} : undefined,
           workId: currentWork,
           assignment,synthesis,groupReply:!!groupReply,userInitiated:!(scheduled||assignment||synthesis||fromSuggestion||groupReply),
           policyChain:assignment?.chain,policyGoal:assignment?.policyGoal,
@@ -522,6 +529,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         if (!scheduled || reply!==null)
           s.atomic(() => {
             const seq = s.append(id, member.id, reply).lastInsertRowid;
+            if(ctx.hostTurn) branches.record(id,userSeq,seq,ctx.hostTurn);
             if(debate) statements.push({seq,author:member.id,name:member.name,body:reply});
             if(assignment?.question) {
               const question=auth.redact(assignment.question);
@@ -648,18 +656,19 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       chats: s
         .all(`SELECT c.*, p.chat IS NOT NULL AS pinned, m.stamp AS lastMessageAt FROM chats c
           LEFT JOIN pinned_chats p ON p.chat=c.id
-          LEFT JOIN messages m ON m.seq=(SELECT seq FROM messages WHERE chat=c.id ORDER BY stamp DESC,seq DESC LIMIT 1)
+          LEFT JOIN visible_messages m ON m.seq=(SELECT seq FROM visible_messages WHERE chat=c.id ORDER BY stamp DESC,seq DESC LIMIT 1)
           WHERE c.id NOT IN (SELECT id FROM archived_bots)
           ORDER BY m.stamp DESC,m.seq DESC,c.rowid DESC`)
         .map((c) => ({ ...c, pinned: Boolean(c.pinned), members: JSON.parse(c.members) })),
-      messages: s.all('SELECT * FROM messages WHERE chat=? ORDER BY seq', id),
+      messages: s.all('SELECT * FROM visible_messages WHERE chat=? ORDER BY seq', id),
+      navigation:branches.navigation(id),
       messageParts: parts.list(id),
       delegations: s.all(
         'SELECT id,owner,helper,status,substr(summary,1,280) AS summary FROM delegations WHERE chat=? ORDER BY rowid',
         id
       ),
       replyLinks: s.all(
-        'SELECT l.* FROM reply_links l JOIN messages m ON l.seq=m.seq WHERE m.chat=? ORDER BY m.seq',
+        'SELECT l.* FROM reply_links l JOIN visible_messages m ON l.seq=m.seq WHERE m.chat=? ORDER BY m.seq',
         id
       ),
       busyChats: [...live.keys()],
@@ -701,7 +710,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   function drain(chat,preparedHead,catalog) {
     if (closed) return;
     const first = queue.head(chat);
-    if (!first || first.paused || active.has(chat)) return;
+    if (!first || first.paused || active.has(chat) || s.one('SELECT 1 FROM branch_edits WHERE chat=?',chat)) return;
     const pause = e => { queue.pause(chat,auth.redact(e.message).slice(0,160)); changed(); };
     try {
       const payload=queue.input(first.id);
@@ -815,7 +824,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     changed();
   }
   return {
-    ready:Promise.all([modelSettings.ready,integrations.ready]),
+    ready:Promise.all([modelSettings.ready,integrations.ready,branches.recover()]),
     async setSkillEnabled({botId,name,enabled}){
       if(!bot(botId) || !(await skillsFor(botId)).skills.some(s=>s.name===name))throw Error('同事或技能不存在');
       const key='disabledSkills:'+botId;
@@ -884,11 +893,14 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     },
     messageImage: parts.image,
     imageInputIssue,
+    openSide:sides.open,sendSide:sides.send,stopSide:sides.stop,decideSide:sides.decide,
+    changeBranch:branches.change,
     snapshot,
     async desktopSnapshot(request='kbot') {
       const chat=typeof request==='string'?request:request.chat;
       const skillBot=skillOwner({chat,actor:request.actor});
       const catalog=await skillsFor(skillBot);
+      await branches.restore(chat);
       return {...snapshot(chat),skillBot,skills:catalog.skills,sharedSkillsDir:catalog.sharedDir,sharedSkillsExist:catalog.sharedExists};
     },
     async sharedSkillsPath(){
@@ -1007,8 +1019,10 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     redact: auth.redact,
     close() {
       closed = true;
+      const sideClosed=sides.close();
       for (const a of active.values()) a.controller.abort();
-      if (!active.size) s.db.close();
+      if (!active.size && !sideClosed) s.db.close();
+      if(sideClosed) return sideClosed.then(()=>{if(!active.size)s.db.close();return Promise.all(engines.list().map(e=>e.closeHost?.(root)));});
       return Promise.all(engines.list().map(e=>e.closeHost?.(root)));
     },
   };

@@ -17,7 +17,7 @@ const app = workbench({ root, sharedSkillsDir:process.env.KBOT_SHARED_SKILLS_DIR
 await app.ready;
 engines.ready.then(() => send({ event: { type:'changed' } }));
 const allowed = new Set([
-  'teamOverview',
+  'teamOverview','changeBranch','openSide','sendSide','stopSide','decideSide',
   'searchMessages','listDeliverables','validateDelivery','validatedFile',
   'snapshot','sharedSkillsPath','refreshSkills','setReadingSize','setDefaultNewBotMode','usageSummary',
   'dataSummary','exportBackup',

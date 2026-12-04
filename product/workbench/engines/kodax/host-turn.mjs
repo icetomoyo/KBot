@@ -77,7 +77,7 @@ async function execute(host,turn,instructions) {
   const policy={tools:[...entries.keys()],interactions:'wait',prompt:{kodaxGuidance:'omit'},
     agentProfile:{id:bot.id,name:bot.name,surface:'kbot',version:'1',instructions}};
   return host.withTools(turn,()=>host.withSession(turn,policy,async ({client,command,sessionId,resumed})=>{
-    const patch={provider,model:connection.model,workMode:'agent',
+    const patch={provider,model:connection.model,workMode:turn.side?'coding':'agent',
       ...(turn.sessionBinding && turn.compactionTriggerPercent!=null && {compactionTriggerPercent:turn.compactionTriggerPercent}),
       ...(turn.sessionBinding && turn.compactionTriggerTokens!=null && {compactionTriggerTokens:turn.compactionTriggerTokens}),
       autoModeClassifierModel:turn.classifierModel ?? null,permissionMode:
@@ -87,6 +87,8 @@ async function execute(host,turn,instructions) {
     await command('session.settings.update',{sessionId,patch});
     turn.signal?.throwIfAborted();
     const prompt=turn.turnContext && {context:[{key:'kbot.turn',kind:'reference',text:turn.turnContext}]};
+    const track = turn.onHostTurn && turn.sessionBinding;
+    const boundary = track && (await host.lineageGet({sessionId,limit:1})).activeEntryId;
     const {input}=await command('input.submit',{sessionId,...inputFor(turn.messages,resumed),...(prompt && {prompt})});
     const runId=input.runId;
     if (!runId) throw Error('Host 未启动本轮请求');
@@ -158,6 +160,10 @@ async function execute(host,turn,instructions) {
         if(finalText.startsWith(previous))turn.output.push(finalText.slice(previous.length));
       }
       turn.output.finish();
+      if(track) {
+        const {activeEntryId:head}=await host.lineageGet({sessionId,limit:1});
+        turn.onHostTurn({sessionId,boundary,head});
+      }
       return turn.redact(finalText);
     } finally {
       observation?.close();

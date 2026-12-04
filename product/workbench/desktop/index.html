@@ -148,6 +148,7 @@
             <kbd>Ctrl F</kbd>
           </button>
         </div>
+        <button id="sideChat" class="soft" hidden>旁聊</button>
         <button id="chatFiles" class="soft" aria-controls="panel" aria-pressed="false" hidden>文件</button>
         <button id="profile" class="soft">Bot 资料与设置</button>
       </header>
@@ -231,6 +232,8 @@
     <dialog id="delivery"><header><strong id="deliveryName"></strong><button id="closeDelivery" class="icon-btn" aria-label="关闭文件"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></header>
       <article id="deliveryBody" class="message-body"></article><footer><button id="openOriginal">用系统应用打开</button></footer></dialog>
     <dialog id="imageViewer" aria-labelledby="imageName"><header><b id="imageName"></b><button id="closeImage" class="icon-btn" aria-label="关闭图片"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></header><img id="fullImage" alt=""></dialog>
+    <dialog id="branchEdit"><form method="dialog"><h3>编辑重发</h3><textarea id="branchText" required aria-label="修改后的消息"></textarea><p>分支切换与重试不会撤销磁盘上已经产生的文件修改。</p><button value="cancel" formnovalidate>取消</button><button value="apply">重发</button></form></dialog>
+    <dialog id="sidePanel"><header><strong>旁聊</strong><button id="sideClose" aria-label="关闭旁聊">关闭</button></header><section id="sideHistory"></section><p id="sidePartial" aria-live="polite"></p><div id="sidePermission" hidden><span></span><button id="sideAllow">允许一次</button><button id="sideDeny">拒绝</button></div><form id="sideForm"><textarea id="sideText" aria-label="旁聊消息" required></textarea><button id="sideSend">发送</button><button type="button" id="sideStop" hidden>停止</button></form></dialog>
     <dialog id="directory" aria-label="搜索工作台">
       <div class="tabs directory-tabs" role="tablist" aria-label="搜索范围"><button role="tab" data-pane="team">同事与群聊</button><button role="tab" data-pane="messages">历史消息</button><button role="tab" data-pane="files">交付文件</button></div>
       <div class="directory-search"><input aria-label="搜索同事或群聊" placeholder="搜名称、拼音或职责" autocomplete="off" role="combobox" aria-controls="directoryRows" aria-expanded="true"><button type="button" class="close-directory" aria-label="关闭搜索">Esc</button></div>

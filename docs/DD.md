@@ -57,7 +57,7 @@ Bot 资料保存思考强度，默认继承模型配置。rc.7 用 `edit({edits}
 
 ### SDK 构建来源
 
-当前 vendor 包从 `KodaX-next-dev@339284e0b` 构建。工作台使用其中的记忆白名单、Windows 工作区外撤销和 Host Auto 模型配置修复（Issues 459、463、469）。打包前执行 `npm run build:native`，随包提供支持 `%LOCALAPPDATA%` 和 `%APPDATA%` 下嵌套工作区的 Windows 沙箱与 SHA-256 manifest。SDK 调用集中于 `engines/kodax/`，Core 与桌面通过引擎接口调用。
+当前 vendor 包从 `KodaX-next-dev@ddf44fea8` 构建。此版本包含 ADR-097 的外部工作目标契约，并保留记忆白名单、Windows 工作区外撤销和 Host Auto 模型配置修复（Issues 459、463、469）。打包前执行 `npm run build:native`，随包提供支持 `%LOCALAPPDATA%` 和 `%APPDATA%` 下嵌套工作区的 Windows 沙箱与 SHA-256 manifest。SDK 调用集中于 `engines/kodax/`，Core 与桌面通过引擎接口调用。
 
 ## 工具执行前的一次策略检查
 

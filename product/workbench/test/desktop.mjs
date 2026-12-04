@@ -215,6 +215,8 @@ const server = createServer(async (req, res) => {
     out = {content:'已收到命令的长日志回执。'};
   else if (latest.role === 'tool' && history.at(-2)?.tool_calls?.[0]?.function.name === 'bash')
     out = { content: /拒绝|cancelled/i.test(latest.content) ? '命令未执行' : latest.content.trim() };
+  else if(latest.content==='Phase 4 edit') out={content:'Edited answer'};
+  else if(latest.content==='Phase 4 aside') out={content:'Aside answer'};
   else if (latest.content === 'OK?' && !body.tools?.length) out = { content: 'OK' };
   else if (latest.role === 'user' && latest.content === '预算 $500') out = { content: '已收到预算金额。' };
   else if (latest.role === 'user' && String(latest.content).startsWith('请 @预算专员')) {
@@ -1889,6 +1891,28 @@ async function verifyOffline(ev) {
   await until(()=>ev('document.querySelector("#contextGauge").dataset.level==="normal"'), '未显示当前模型上下文水位');
   const previous = (await snapshot()).messages.at(-1);
   assert.equal(previous.body, '已收到预算金额。');
+  const beforeBranch=await snapshot(), original=beforeBranch.navigation.turns.at(-1);
+  assert.equal(original.reply,previous.seq);
+  await btn('#thread [data-seq="'+original.reply+'"] button','重试');
+  await until(async()=>{const n=(await snapshot()).navigation.turns.at(-1);return n.seq!==original.seq && n.choices.includes(original.seq);},'重试未保留原回答');
+  await btn('#thread .mine:last-of-type button.branch-action, #thread .branch-action','‹');
+  await until(async()=>(await snapshot()).messages.at(-1).seq===previous.seq,'未切回原版');
+  await btn('#thread [data-seq="'+original.seq+'"] button','编辑重发');
+  await ev('document.getElementById("branchText").value="Phase 4 edit"');
+  await btn('#branchEdit button','重发');
+  await until(async()=>(await snapshot()).messages.at(-1).body==='Edited answer','编辑分支未完成');
+  await click('sideChat');
+  await until(()=>ev('document.getElementById("sidePanel").open'),'旁聊未打开');
+  await ev.typeText('Phase 4 aside');
+  await click('sideSend');
+  await until(()=>ev('document.getElementById("sideHistory").textContent.includes("Aside answer")'),'旁聊未回答');
+  await click('sideClose');await click('sideChat');
+  await until(()=>ev('document.getElementById("sidePanel").open && document.getElementById("sideHistory").textContent.includes("Aside answer")'),'旁聊未续接');
+  assert.ok(!(await snapshot()).messages.some(m=>m.body.includes('Phase 4 aside') || m.body.includes('Aside answer')));
+  await click('sideClose');
+  const branch=(await snapshot()).navigation;
+  await ev('window.kbot.call("changeBranch",'+JSON.stringify({chat:'kbot',session:branch.session,seq:branch.turns.at(-1).seq,choice:original.seq})+')');
+  await until(async()=>(await snapshot()).messages.at(-1).seq===previous.seq,'编辑后未恢复原分支');
   verifyCheckpoint = true;
   try {
     await click('contextGauge');

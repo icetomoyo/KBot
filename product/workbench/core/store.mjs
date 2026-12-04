@@ -18,6 +18,17 @@ export function openStore(root) {
       chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
       kodax_session_id TEXT NOT NULL UNIQUE);
     CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY,chat TEXT REFERENCES chats(id),author TEXT,body TEXT,stamp INTEGER);
+    CREATE TABLE IF NOT EXISTS branch_turns(
+      seq INTEGER PRIMARY KEY REFERENCES messages(seq) ON DELETE CASCADE,
+      reply INTEGER NOT NULL REFERENCES messages(seq) ON DELETE CASCADE,
+      family TEXT NOT NULL, session TEXT NOT NULL, parent INTEGER NOT NULL, boundary TEXT, head TEXT NOT NULL,
+      visible INTEGER NOT NULL DEFAULT 1);
+    CREATE INDEX IF NOT EXISTS branch_family ON branch_turns(family,parent);
+    CREATE TABLE IF NOT EXISTS abandoned_branch_rows(seq INTEGER PRIMARY KEY REFERENCES messages(seq) ON DELETE CASCADE);
+    CREATE TABLE IF NOT EXISTS branch_edits(chat TEXT PRIMARY KEY,session TEXT NOT NULL,head TEXT NOT NULL,cutoff INTEGER NOT NULL);
+    CREATE VIEW IF NOT EXISTS visible_messages AS SELECT m.* FROM messages m WHERE NOT EXISTS
+      (SELECT 1 FROM branch_turns t WHERE t.visible=0 AND (t.seq=m.seq OR t.reply=m.seq)) AND m.seq NOT IN (SELECT seq FROM abandoned_branch_rows);
+    CREATE INDEX IF NOT EXISTS branch_replies ON branch_turns(reply);
     CREATE INDEX IF NOT EXISTS messages_chat_latest ON messages(chat,stamp DESC,seq DESC);
     CREATE INDEX IF NOT EXISTS messages_latest ON messages(stamp DESC,seq DESC);
     CREATE TABLE IF NOT EXISTS chat_checkpoints(

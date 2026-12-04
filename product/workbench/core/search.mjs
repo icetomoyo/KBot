@@ -13,7 +13,7 @@ export function desktopSearch(s,guard,redact) {
     const hits=[];
     const sql=`SELECT m.chat,c.title AS chatTitle,m.seq,m.author,COALESCE(b.name,
         CASE m.author WHEN 'user' THEN '你' WHEN 'system' THEN '工作台' ELSE m.author END) AS authorName,m.stamp,m.body
-      FROM messages m JOIN chats c ON c.id=m.chat LEFT JOIN bots b ON b.id=m.author
+      FROM visible_messages m JOIN chats c ON c.id=m.chat LEFT JOIN bots b ON b.id=m.author
       WHERE m.body LIKE ? ESCAPE '\\' AND (m.author<>'system' OR length(m.body)<=4096)
         AND (? IS NULL OR m.chat=?) AND (? IS NULL OR m.author=?) ORDER BY m.stamp DESC,m.seq DESC`;
     for(const {body,chatTitle,authorName,...row} of s.db.prepare(sql).iterate(pattern,chatId,chatId,botId,botId)) {

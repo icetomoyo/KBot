@@ -10,7 +10,7 @@ export function chatCheckpoints({ s, active, changed, drain, reset, summarize, n
   const latest = chat => s.one("SELECT * FROM chat_checkpoints WHERE chat=? AND title<>'Host 压缩' ORDER BY cutoffSeq DESC,createdAt DESC LIMIT 1", chat);
   const list = chat => s.all('SELECT cutoffSeq,kind,createdAt,title FROM chat_checkpoints WHERE chat=? ORDER BY cutoffSeq,createdAt', chat);
   const history = (chat, cutoff) => s.all(`SELECT m.seq,m.author,m.body,p.layout FROM (
-    SELECT * FROM messages WHERE chat=? AND seq>? AND ${formal} ORDER BY seq DESC LIMIT 80
+    SELECT * FROM visible_messages WHERE chat=? AND seq>? AND ${formal} ORDER BY seq DESC LIMIT 80
     ) m LEFT JOIN message_parts p ON p.seq=m.seq ORDER BY m.seq`, chat, cutoff, chat);
   async function checkpoint(chat, kind) {
     const room = s.one('SELECT members FROM chats WHERE id=?', chat);
@@ -20,7 +20,7 @@ export function chatCheckpoints({ s, active, changed, drain, reset, summarize, n
     const since = previous?.cutoffSeq ?? 0;
     const native=kind==='compact' && nativeCompact?.(chat);
     const retain = kind === 'compact' && !native ? keepMessages : 0;
-    const cutoff = s.one(`SELECT seq FROM messages WHERE chat=? AND seq>? AND ${formal}
+    const cutoff = s.one(`SELECT seq FROM visible_messages WHERE chat=? AND seq>? AND ${formal}
       ORDER BY seq DESC LIMIT 1 OFFSET ?`, chat, since, chat, retain)?.seq;
     if (!cutoff) {
       if (kind === 'new_topic') return null;
@@ -46,7 +46,7 @@ export function chatCheckpoints({ s, active, changed, drain, reset, summarize, n
           summary = redact(text.trim()).slice(0, 2000);
           batch = '';
         };
-        const rows = s.db.prepare(`SELECT m.seq,COALESCE(b.name,m.author) AS speaker,m.body FROM messages m
+        const rows = s.db.prepare(`SELECT m.seq,COALESCE(b.name,m.author) AS speaker,m.body FROM visible_messages m
           LEFT JOIN bots b ON b.id=m.author WHERE m.chat=? AND m.seq>? AND m.seq<=? AND ${formal} ORDER BY m.seq`);
         for (const row of rows.iterate(chat, since, cutoff, chat)) {
           let line = '#' + row.seq + ' ' + row.speaker + '：' + redact(row.body) + '\n';

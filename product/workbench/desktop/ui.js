@@ -1,3 +1,4 @@
+import {privateConversation} from './private-conversation.js';
 import {chatFiles} from './chat-files.mjs';
 import { softwareSettings } from './software-settings.js';
 import { composer } from './composer.js';
@@ -17,6 +18,7 @@ const forms=teamForms({refresh,switchChat,hideComposer:()=>editor.hide(),
   openMessage:(chat,seq)=>{locate=seq?{chat,seq,until:0}:null;switchChat(chat);},
   previewFile:(chat,path)=>showDelivery(chat,path,()=>$('directory').open)});
 const {botEditor,groupEditor,directoryBots,providerOptions,bindBotModelFields,openDirectory,confirmAction,drawIntegrations}=forms;
+const privateChat=privateConversation({refresh});
 let currentFiles=[];
 const drawer=profilePanel({forms,refresh,listFiles:()=>currentFiles,previewFile:(chat,path)=>showDelivery(chat,path),clearComposer:()=>editor.set(),openSettings:()=>settings.open()});
 const {panel,drawPanel,drawerFocus}=drawer;
@@ -144,6 +146,7 @@ function render() {
   $('modelChip').hidden = c.kind === 'group' && !$('speaker').value;
   renderContext();
   renderChat(c);
+  privateChat.render(c);
   if (locate?.chat===c.id) {
     const hit=locate, seq=Number(hit.seq);
     const row=$('thread').querySelector('[data-seq="'+seq+'"],[data-note-seq="'+seq+'"]');
@@ -167,6 +170,7 @@ function render() {
   settings.refreshExtensions();
 }
 window.kbot.on((e) => {
+  if(e.type?.startsWith('side_')) {privateChat.event(e);return;}
   if (e.type === 'open_team') {
     action(center.open)();
     return;
