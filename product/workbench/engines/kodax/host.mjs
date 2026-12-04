@@ -28,7 +28,19 @@ export async function openWorkbenchHost(root, activate) {
   const host = await createKodaXHost({
     home: join(resolve(root),'kodax-host'),
     extensions: [api => {
-      api.hook('tool:before',call => checkTool(turns.get(call.sessionId),call));
+      api.hook('goal:before-continue',({sessionId})=>{
+        const hold=turns.get(sessionId)?.goalHold;
+        if(!hold || hold().length)return false;
+      });
+      api.hook('tool:before',call => {
+        const turn=turns.get(call.sessionId),denied=checkTool(turn,call);
+        if(denied)return denied;
+        if(call.name==='update_goal' && call.input?.status==='complete'){
+          const waiting=turn.goalHold?.();
+          if(waiting?.length)return '尚有团队工作未验收：'+waiting.join('、');
+          return turn.goalCompletionBlock?.();
+        }
+      });
       return activate?.(api, turns);
     }],
     permissionTimeoutMs: 0,
@@ -138,7 +150,7 @@ export async function openWorkbenchHost(root, activate) {
     historyRead:params=>call('history.read',params),
     forkSession:params=>command('session.fork',params),rewindSession:params=>command('session.rewind',params),
     selectBranch:params=>command('session.branch.select',params),openSideChat:params=>command('session.side.open',params),
-    goalGet:params=>call('session.goal.get',params),goalCreate:params=>command('session.goal.create',params),
+    goalCharge:params=>command('session.goal.charge',params),goalGet:params=>call('session.goal.get',params),goalCreate:params=>command('session.goal.create',params),
     goalPause:params=>command('session.goal.pause',params),goalResume:params=>command('session.goal.resume',params),goalClear:params=>command('session.goal.clear',params),
     close:async() => {client.close(); await host.close();}};
 }

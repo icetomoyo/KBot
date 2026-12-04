@@ -8,7 +8,8 @@ export function privateConversation({refresh}) {
   async function change(args) {
     if(busy)return;
     busy=true;
-    try {await call('changeBranch',args);await refresh();} finally {busy=false;}
+    for(const b of $('thread').querySelectorAll('.branch-action'))b.disabled=true;
+    try {await call('changeBranch',args);} finally {busy=false;await refresh();}
   }
   $('branchEdit').onclose=action(async()=>{
     const original=edit;edit=null;
@@ -18,7 +19,7 @@ export function privateConversation({refresh}) {
   function render(c) {
     const direct=c.kind==='direct' && !c.archived && byId(c.id)?.engine==='kodax';
     $('sideChat').hidden=!direct;
-    if(side && side.chat!==c.id)panel.close();
+    if(side && side.chat!==c.id)closeSide();
     if(edit && edit.chat!==c.id)$('branchEdit').close('cancel');
     const nav=state.navigation;
     if(!direct || !nav?.turns.length)return;
@@ -67,8 +68,12 @@ export function privateConversation({refresh}) {
     $('sideText').focus();
   }
   $('sideChat').onclick=action(open);
-  $('sideClose').onclick=()=>panel.close();
-  panel.onclose=()=>{side=null;opening++;$('sideText').value='';};
+  function closeSide(){
+    side=null;opening++;$('sideText').value='';
+    if(panel.open)panel.close();
+  }
+  $('sideClose').onclick=closeSide;
+  panel.oncancel=event=>{event.preventDefault();closeSide();};
   $('sideForm').onsubmit=e=>{
     e.preventDefault();if(!side || $('sideSend').disabled)return;
     const text=$('sideText').value.trim();if(!text)return;

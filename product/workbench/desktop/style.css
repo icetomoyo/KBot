@@ -2532,3 +2532,10 @@ dialog header {
 #sideHistory p,#sidePartial {white-space:pre-wrap;overflow-wrap:anywhere}
 #sideHistory b {display:block}
 #branchText,#sideText {width:100%;min-height:4rem}
+#goalBar:not([hidden]) {display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;padding:.5rem 1rem;border-bottom:1px solid var(--border);color:var(--text)}
+#goalBar strong {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:32ch}
+#goalBar progress {width:6rem}
+#goalBar .goal-status {color:var(--text-active);background:var(--bg-active);padding:.15rem .5rem;border-radius:.75rem}
+#goalDialog {color:var(--text);background:var(--bg-elevated);border:1px solid var(--border);border-radius:12px;width:min(29rem,90vw)}
+#goalForm label:not([hidden]) {display:grid;gap:.3rem;margin:.7rem 0}
+#goalForm textarea {min-height:4rem}

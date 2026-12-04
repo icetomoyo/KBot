@@ -100,7 +100,7 @@ function withSkillReferences(messages,skills) {
   return messages.with(i,{...m,content:typeof m.content==='string'?m.content+text:[...m.content,{type:'text',text}]});
 }
 
-export function turnRunner({ root, s, auth, active, live, parts, integrations, skillsFor, extras, privatePaths,
+export function turnRunner({ root, s, auth, active, live, goals, parts, integrations, skillsFor, extras, privatePaths,
   engineFor, memories, work, pending, assignments, management, botAdmin, teamOperations, modelSettings: { connection, publicBot,judge:chosenJudge }, bot, chat,
   permit, activity, event, changed, clock, dutyActions, toolsVersion, onContextUsage, usageEvents, extractDocument }) {
   const mk = (name, effect, description, fields, execute, required) => ({
@@ -152,6 +152,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, s
       return checkAudience(installedResource(input,write,recursive) ?? hostGuard(input,recursive),input,write);
     }
     const toolContext = {
+      activeGoal:!!ctx.longGoal && !ctx.nested,
       assertPath,sharedPath:path=>skillResource(catalog,workspace,path,installedResource(path,false,false) ?? guard(path)) || work.sharedPath(path,ctx) || assignedRead(path),
       workspace, privatePaths, signal:ctx.signal, redact:protectedOutput.redact,
     };
@@ -201,6 +202,7 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, s
           const id = randomUUID();
           s.atomic(()=>{
             work.start({id,chat:ctx.chat,bot:h.id,origin:'delegation',parent:ctx.workId,requester:b.id,goal:a.goal});
+            if(ctx.longGoal && !ctx.assignment)s.run('UPDATE bot_work SET goal_id=? WHERE id=?',ctx.longGoal.id,id);
             s.run(
             'INSERT INTO delegations VALUES(?,?,?,?,?,?,?)',
             id,
@@ -520,7 +522,13 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, s
         summaryFiles?.length ? '只读本单已交付的附件，按需核对末页和异议' : ctx.noTools ? '仅交流' : ctx.discussion ? '只读共享交付，可先查索引再读取原文' : '',ctx.debate,waiting);
     const answer = await engine.runTurn({
       workspace, workbenchRoot:root, engineHome: join(root, 'engine-state', b.id),
-      sessionBinding: engine.id==='kodax' && kind==='chat' ? s.sessionBinding(ctx.chat,b.id) : null,
+      goalHold:ctx.longGoal && !ctx.nested ? ()=>[
+        ...goals.children(ctx.longGoal.id).filter(w=>!w.reported).map(w=>w.name+' '+w.state),
+        ...(ctx.assignment?.question?['等待用户补件']:[])
+      ] : undefined,
+      goalCompletionBlock:ctx.longGoal && !ctx.nested ? ()=>goals.find(ctx.longGoal.id)?.rework_blocked
+        ? '返工已达上限，请调用 update_goal 将目标标记为 blocked，请用户决策。' : undefined : undefined,
+      sessionBinding: ctx.assignment?.autonomous && !ctx.nested ? {get:()=>ctx.longGoal.session,forget:()=>{throw Error('子目标会话已失效');}} : engine.id==='kodax' && kind==='chat' ? s.sessionBinding(ctx.chat,b.id) : null,
       onHostTurn: kind==='chat' && !ctx.nested ? ctx.onHostTurn : undefined,
       assertHostPath,
       requestPermission:(interaction,signal,ask)=>permit.hostApproval({...ctx,signal},b,interaction,ask),
@@ -538,6 +546,8 @@ export function turnRunner({ root, s, auth, active, live, parts, integrations, s
       tools,
       signal: ctx.signal,
       onEvent: (e) => {
+        if(ctx.assignment?.goalId)goals.noteUsage(ctx.assignment.id,e);
+        else if(ctx.nested && ctx.longGoal)goals.noteUsage(ctx.workId,e);
         if (e.type === 'usage' || e.type === 'tool_usage') { recordUsage?.(e); return; }
         if (e.type === 'context_snapshot' && !ctx.nested && !ctx.duty && !ctx.assignment && !ctx.synthesis && !ctx.signal.aborted) {
           const { used, limit, ratio, overflow, source } = e;

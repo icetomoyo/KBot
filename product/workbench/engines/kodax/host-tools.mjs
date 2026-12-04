@@ -13,6 +13,8 @@ export function hostTools() {
       const tool=turn.entries.get(call.name);
       if (!tool) return false;
       turn.registered();
+      // The Host supplies the authoritative goal context to its own builtin handlers.
+      if(call.name==='get_goal' || call.name==='update_goal')return;
       await turn.syncView?.();
       const input=call.input;
       if(call.name==='skill' && turn.connection.hostProvider){
@@ -110,7 +112,9 @@ export function hostTools() {
     turn.registered=()=>gate.resolve();
     try {
       turn.signal?.throwIfAborted();
-      for (const tool of turn.entries.values()) disposers.push(registration(tool));
+      for (const tool of turn.entries.values()) {
+        if(tool.name!=='get_goal' && tool.name!=='update_goal')disposers.push(registration(tool));
+      }
       return await run();
     } finally {
       for (const dispose of disposers.reverse()) dispose();

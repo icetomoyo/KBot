@@ -1,3 +1,4 @@
+import {goalPanel} from './goal-panel.js';
 import {privateConversation} from './private-conversation.js';
 import {chatFiles} from './chat-files.mjs';
 import { softwareSettings } from './software-settings.js';
@@ -18,6 +19,7 @@ const forms=teamForms({refresh,switchChat,hideComposer:()=>editor.hide(),
   openMessage:(chat,seq)=>{locate=seq?{chat,seq,until:0}:null;switchChat(chat);},
   previewFile:(chat,path)=>showDelivery(chat,path,()=>$('directory').open)});
 const {botEditor,groupEditor,directoryBots,providerOptions,bindBotModelFields,openDirectory,confirmAction,drawIntegrations}=forms;
+const goalUI=goalPanel({refresh});
 const privateChat=privateConversation({refresh});
 let currentFiles=[];
 const drawer=profilePanel({forms,refresh,listFiles:()=>currentFiles,previewFile:(chat,path)=>showDelivery(chat,path),clearComposer:()=>editor.set(),openSettings:()=>settings.open()});
@@ -146,7 +148,7 @@ function render() {
   $('modelChip').hidden = c.kind === 'group' && !$('speaker').value;
   renderContext();
   renderChat(c);
-  privateChat.render(c);
+  privateChat.render(c);goalUI.render(c);
   if (locate?.chat===c.id) {
     const hit=locate, seq=Number(hit.seq);
     const row=$('thread').querySelector('[data-seq="'+seq+'"],[data-note-seq="'+seq+'"]');

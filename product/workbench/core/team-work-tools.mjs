@@ -54,6 +54,17 @@ export function teamWorkTools({mk,s,work,ctx,b,bot,assignments,waiting,dutyActio
       noChange:action==='pause'&&!row.enabled || action==='resume'&&!!row.enabled};
   }
   return [
+    ...(ctx.longGoal && !ctx.nested && !ctx.assignment ? [
+      mk('read_assignment_report','read','按派单 ID 分页读取本目标专员的最终交付。', {taskId:'本目标的派单 ID',offset:{type:'integer',minimum:0}},
+        ({taskId,offset=0})=>{
+          if(!Number.isSafeInteger(offset) || offset<0)throw Error('无效的正文偏移量');
+          const report=s.one(`SELECT m.body FROM bot_work w JOIN messages m ON m.seq=w.replySeq AND m.author=w.bot AND m.chat=w.chat
+            WHERE w.id=? AND w.goal_id=? AND w.state='已回复'`,taskId,ctx.longGoal.id);
+          if(!report)throw Error('当前目标没有这份可读取的最终交付');
+          const end=offset+4000;
+          return JSON.stringify({text:report.body.slice(offset,end),nextOffset:end<report.body.length?end:null});
+        },['taskId'])
+    ]:[]),
     mk('task_status','read','查看可见的派单与运行回合状态。',{},()=>teamOperations.status(ctx,b.id)),
     {...mk('cancel_task','write','撤回排队或待补件派单，或停止一个正在运行的回合。',
       {taskId:'派单 ID',chatId:'会话 ID',botId:'同事 ID'},(a,plan)=>teamOperations.cancel(ctx,b.id,a,plan),[]),
@@ -90,7 +101,9 @@ export function teamWorkTools({mk,s,work,ctx,b,bot,assignments,waiting,dutyActio
     mk('list_team_deliverables','read','按同事或文件名查已登记的交付。概览用 topic、summary 和 outline；追问某节时再定位该节或请作者核实。',
       {botId:'可选同事 ID',query:'文件名关键词'},args=>JSON.stringify(work.deliverables(args,20,ctx)),[]),
     mk('assign_task','write','派给具名同事一件独立的后台任务。工作台自动把专员回执及文件送回原会话，群外专员也可交回，无需另发消息。快问快答用 delegate_to_bot。',
-      {botId:'接单人 ID',goal:'目标和限制',material:'可选材料',files,summarize:{type:'boolean',description:'用户要求你收齐同事结果后亲自汇总时传 true；同一轮多份派单只会汇总一次'},imageRefs:{type:'array',items:{type:'string'}}},
+      {botId:'接单人 ID',goal:'目标和限制',...(ctx.longGoal && {reworkOf:'返工时必填原派单 ID，修改任务描述也要沿用'}),...(ctx.longGoal && b.id==='kbot' && {
+        autonomous:{type:'boolean',description:'启动专员独立子目标'},tokenBudget:{type:'integer',minimum:1,description:'子目标预算，计入总额度'}
+      }),material:'可选材料',files,summarize:{type:'boolean',description:'用户要求你收齐同事结果后亲自汇总时传 true；同一轮多份派单只会汇总一次'},imageRefs:{type:'array',items:{type:'string'}}},
       args=>assignments.assign(ctx,b.id,args),['botId','goal']),
     mk('get_bot_work','read','按同事 ID 查可见工作与交付。汇报近况优先用 topic、summary、outline；细节可请负责同事核实或按章节查阅。',{botId:'team_roster 中的同事 ID'},({botId})=>{
       const target = bot(botId);

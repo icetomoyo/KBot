@@ -39,7 +39,15 @@ Bot 资料保存思考强度，默认继承模型配置。rc.7 用 `edit({edits}
 
 带 `textTotal` 的截断条目和保存的工具结果通过 `item.read` 按游标取回，完整脱敏后供桌面分段查看。`web_fetch` 遵循 SDK 的 24 KiB 输出上限。设置页可导出 `host.logs` 与 `session.diagnostics` 的结构化状态、计数及故障标识。Host 内部错误保留 `incidentId` 以便核对。
 
-引擎提供 `forkSession`、`rewindSession`、`selectBranch`、`openSideChat` 和目标管理接口，供后续 Phase 4 接入。
+私聊编辑与重试先选择父节点，首轮使用 `session.fork({before:true})`。工作台保存每条分支的 Host 条目和本地消息序号，以便切回旧回答和过程记录。首轮派生的 Session 单独绑定目标和旁聊。旁聊使用 `session.side.open`，流式问答记录在独立的 `side_messages` 表。
+
+### 长程目标
+
+用户在持久私聊中创建目标，Host 保存状态与 Token 用量，工作台保存验收标准、派单关联与预算切片。活跃目标的回合开放 `get_goal` 和 `update_goal`。自动验收回合沿用 Bot 权限，可以验收、派单、返工。仅用户直接发起的管理操作仍由人工入口授权。
+
+专员结案后，工作台按模型请求 ID 汇总用量并向父目标记账。在途或待补件的派单会拦截提前完成和自动续跑。整批回报准备好后，工作台复核 Host 状态与当前私聊分支，再在事务中合并摘要、文件和回执。追加预算或重启后显式恢复时会重查原队列。恢复期间仅查询、暂停和对账。
+
+`session.goal.charge` 的协议要求发送结果不明时先对账。工作台在调用前持久化派单的 `charged_at` 与 Host 用量，成功后记录确认。如果进程中断且 Host 用量无法证实入账，界面显示「子单记账待核对」，该批回报等待核对。
 
 ## 每个 Bot 共享的工作方式
 

@@ -103,6 +103,8 @@ async function execute(host,turn,instructions) {
       let lastAssistantId;
       const started=new Set();
       const render=view=>{
+        // The Host has bound this Run's tools before its first model iteration.
+        if(view.activity?.runId===runId && view.activity.iteration?.current>0)turn.registered();
         for (const item of view.items) {
           if (item.runId!==runId) continue;
           if (!outputLimit && item.notice?.kind==='retry' && /output budget reached|max_tokens|output token limit/i.test(item.text)) {

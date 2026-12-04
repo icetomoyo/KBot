@@ -143,7 +143,9 @@ const server = createServer(async (req, res) => {
     chunk('', 'stop'); res.end('data: [DONE]\n\n'); return;
   }
   const groupRequest = history.findLast(m=>m.role==='user')?.content;
-  if (verifyCheckpoint && !body.tools?.length) {
+  if (body.tools?.some(t=>t.function.name==='update_goal') && groupRequest==='Phase 4 desktop goal') {
+    out=latest.role==='tool'?{content:'目标回环验收完成'}:tool('update_goal',{status:'complete'});
+  } else if (verifyCheckpoint && !body.tools?.length) {
     out = {content:'当前目标：核对桌面步骤。\n已确认结论与约束：保留历史。\n涉及文件与交付路径：无。\n未完成待办：核实新话题。'};
   } else if (groupRequest==='整理附件展示样本') {
     const files=['batch.py','ctx.py','verify.py','collect.py','merge.py','count.py','check.py','附件日报.md'];
@@ -395,7 +397,9 @@ let child,
 async function open() {
   child = spawn(
     executable,
-    ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', ...appArgs],
+    // Animation assertions exercise a visible renderer even when another desktop window covers the test.
+    ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
+      '--disable-features=CalculateNativeWinOcclusion','--disable-backgrounding-occluded-windows', ...appArgs],
     { cwd: root, env: desktopEnv, stdio: ['ignore', 'pipe', 'pipe'] }
   );
   child.stdout.on('data', (d) => {
@@ -557,7 +561,15 @@ async function verifyOffline(ev) {
     await until(() => ev(`{
       const {portrait, pose} = window.portraitSample;
       portrait === document.querySelector(${svg}) && portrait.innerHTML !== pose;
-    }`), '头像没有持续播放动画 '+selector);
+    }`), '头像没有持续播放动画 '+selector).catch(async error=>{
+      const details=await ev(`(() => {
+        const p=document.querySelector(${svg}),a=p?.closest('.botui-avatar')?.botAvatar;
+        return {same:p===window.portraitSample.portrait,visibility:document.visibilityState,
+          reduced:matchMedia('(prefers-reduced-motion: reduce)').matches,box:p?.getBoundingClientRect().toJSON(),
+          playing:a?.playing,visible:a?.visible,still:a?.static};
+      })()`);
+      throw Error(error.message+' '+JSON.stringify(details));
+    });
     await ev('delete window.portraitSample');
   }
   const btn = async (selector, word) => {
@@ -568,7 +580,7 @@ async function verifyOffline(ev) {
             JSON.stringify(selector) +
             ')].find(e=>e.textContent.includes(' +
             JSON.stringify(word) +
-            '));if(!b)return false;b.click();return true})()'
+            '));if(!b || b.disabled)return false;b.click();return true})()'
         ),
       '找不到 ' + word
     );
@@ -1895,7 +1907,8 @@ async function verifyOffline(ev) {
   assert.equal(original.reply,previous.seq);
   await btn('#thread [data-seq="'+original.reply+'"] button','重试');
   await until(async()=>{const n=(await snapshot()).navigation.turns.at(-1);return n.seq!==original.seq && n.choices.includes(original.seq);},'重试未保留原回答');
-  await btn('#thread .mine:last-of-type button.branch-action, #thread .branch-action','‹');
+  const retrySeq=(await snapshot()).navigation.turns.at(-1).seq;
+  await btn('#thread [data-seq="'+retrySeq+'"] button.branch-action','‹');
   await until(async()=>(await snapshot()).messages.at(-1).seq===previous.seq,'未切回原版');
   await btn('#thread [data-seq="'+original.seq+'"] button','编辑重发');
   await ev('document.getElementById("branchText").value="Phase 4 edit"');
@@ -1934,6 +1947,14 @@ async function verifyOffline(ev) {
       && Boolean(divider.compareDocumentPosition(latest) & Node.DOCUMENT_POSITION_FOLLOWING);
   })()`);
   assert.ok(positioned, '原话题消息、分割线、新话题回复应按原顺序显示');
+  await click('openGoal');
+  assert.equal(await ev('document.getElementById("goalPreset").value'),'2000000');
+  await ev('document.getElementById("goalObjective").value="Phase 4 desktop goal";document.getElementById("goalCriteria").value="本地回环完成"');
+  await click('goalApply');
+  await until(()=>ev('document.querySelector("#goalBar strong")?.textContent==="Phase 4 desktop goal" && document.querySelector("#goalBar").textContent.includes("已完成")'),'目标状态栏未显示结案');
+  await idle();
+  await btn('#goalBar button','清除');
+  await until(()=>ev('document.getElementById("goalBar").hidden && !document.getElementById("openGoal").hidden'),'目标清除后未恢复入口');
   const officePath=join(root,'核对清单.csv');
   await writeFile(officePath,'批次,实际入库,说明\r\n甲,734,"两处,已核对"\r\n乙,12,正常\r\n');
   await ev('document.querySelector("#input").focus()');

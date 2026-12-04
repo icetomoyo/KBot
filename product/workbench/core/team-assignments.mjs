@@ -2,7 +2,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {basename,isAbsolute} from 'node:path';
 import {statSync} from 'node:fs';
 
-export function teamAssignments({s,work,queue,bot,publicBot,parts,drain,changed,redact,guard}) {
+export function teamAssignments({s,goals,work,queue,bot,publicBot,parts,drain,changed,redact,guard}) {
   s.db.exec('CREATE TABLE IF NOT EXISTS work_assignments(id TEXT PRIMARY KEY REFERENCES bot_work(id) ON DELETE CASCADE, origin TEXT, returnBot TEXT, requestKey TEXT UNIQUE)');
   if (!s.all('PRAGMA table_info(work_assignments)').some(c=>c.name==='synthesis'))
     s.db.exec('ALTER TABLE work_assignments ADD COLUMN synthesis INTEGER NOT NULL DEFAULT 0');
@@ -41,7 +41,12 @@ export function teamAssignments({s,work,queue,bot,publicBot,parts,drain,changed,
       (job.material?'\n随单材料：'+job.material:'')+(job.files?.length?'\n只读随单文件：'+JSON.stringify(job.files):'')+
       (job.supplemented?'\n本单已经补件一次。请按现有证据交回结论。仍有缺项时明确写出异议、影响和待核事实，交给原接单人与用户商量下一步。':'');
   }
-  function assign(ctx,issuer,{botId,goal,material='',imageRefs=[],files=[],summarize=false}) {
+  function assign(ctx,issuer,options) {
+    if(ctx.longGoal)return goals.assign(ctx,issuer,options,link=>createAssignment(ctx,issuer,options,link));
+    if(options.autonomous!=null || options.tokenBudget!=null)throw Error('自主派单需要活跃的长程目标');
+    return createAssignment(ctx,issuer,options);
+  }
+  function createAssignment(ctx,issuer,{botId,goal,material='',imageRefs=[],files=[],summarize=false,autonomous=false,tokenBudget},link) {
     const recipient=target(botId);
     const chain=[...new Set([...(ctx.policyChain||[]),...ctx.chain])];
     if(chain.includes(botId)) throw Error('不能向自己或这条派单链上的同事重复派单');
@@ -53,15 +58,17 @@ export function teamAssignments({s,work,queue,bot,publicBot,parts,drain,changed,
     const key=createHash('sha256').update(JSON.stringify([ctx.workId,issuer,botId,goal,material,imageRefs,...(files.length?[files]:[])])).digest('hex');
     const existing=s.one('SELECT w.id,w.state FROM work_assignments a JOIN bot_work w ON w.id=a.id WHERE requestKey=?',key);
     if(existing) {
-      if(summarize===true) s.run('UPDATE work_assignments SET synthesis=1 WHERE id=? AND synthesis=0',existing.id);
+      if(!link && summarize===true) s.run('UPDATE work_assignments SET synthesis=1 WHERE id=? AND synthesis=0',existing.id);
       return JSON.stringify({status:existing.state,id:existing.id,bot:recipient.name});
     }
-    const job={id:randomUUID(),origin:ctx.chat,parent:ctx.workId,issuer,returnBot:ctx.chain[0],botId,goal:redact(goal),
+    const job={id:randomUUID(),origin:ctx.chat,parent:ctx.workId,...(link && {goalId:link.goalId,autonomous,tokenBudget,session:ctx.longGoal.session,anchor:ctx.userSeq}),issuer,returnBot:ctx.chain[0],botId,goal:redact(goal),
       material:redact(material),refs:imageRefs,files,selected:grant.selected,chain,policyGoal:redact(ctx.policyGoal || ctx.goal)};
     const text=assignmentText(job);
     s.atomic(()=>{
       work.start({id:job.id,chat:botId,bot:botId,origin:'assignment',parent:job.parent,requester:issuer,goal:job.goal,state:'排队中'});
-      s.run('INSERT INTO work_assignments(id,origin,returnBot,requestKey,synthesis) VALUES(?,?,?,?,?)',job.id,ctx.chat,job.returnBot,key,Number(summarize===true));
+      if(link)s.run('UPDATE bot_work SET goal_id=?,autonomous=?,sub_budget=?,rework_count=?,rework_root=? WHERE id=?',
+        link.goalId,Number(autonomous),tokenBudget??null,link.rework,link.root??null,job.id);
+      s.run('INSERT INTO work_assignments(id,origin,returnBot,requestKey,synthesis) VALUES(?,?,?,?,?)',job.id,ctx.chat,job.returnBot,key,Number(!link && summarize===true));
       queue.add(botId,{text,actor:botId,assignment:job},text,queue.head(botId)?.paused || '');
     });
     changed();
@@ -92,6 +99,7 @@ export function teamAssignments({s,work,queue,bot,publicBot,parts,drain,changed,
     work.finish(job.id,'待补件',seq,question);
     s.run('UPDATE work_assignments SET waiting=? WHERE id=?',JSON.stringify({job,question}),job.id);
     const message=s.append(job.origin,job.returnBot,bot(job.botId).name+' 核对时还需要资料：'+question);
+    if(job.session)s.run('INSERT INTO branch_receipts VALUES(?,?,?)',message.lastInsertRowid,job.session,job.anchor??null);
     s.run("INSERT INTO reply_links VALUES(?,'assignment_input',?)",message.lastInsertRowid,job.id);
   }
   function waiting(ctx,owner) {
@@ -128,9 +136,11 @@ export function teamAssignments({s,work,queue,bot,publicBot,parts,drain,changed,
   function report(job,status,reply,attachments=[]) {
     if(!visible(job) || s.one("SELECT 1 FROM reply_links WHERE kind='assignment' AND ref=?",job.id)) return;
     const files=status==='已回复' ? [...new Set([...attachments,...JSON.parse(s.one('SELECT outputs FROM bot_work WHERE id=?',job.id)?.outputs || '[]')])] : [];
+    if(job.goalId)goals.reported(job.goalId);
     const body=redact(reply).trim();
     const summary=body.length>300?body.slice(0,300).trimEnd()+'…（回报节选）':body;
     const msg=s.append(job.origin,'system',[(bot(job.botId)?.name || '同事')+' 的后台派单'+status,summary,...files.slice(0,10).map(p=>basename(p))].filter(Boolean).join('\n'));
+    if(job.session)s.run('INSERT INTO branch_receipts VALUES(?,?,?)',msg.lastInsertRowid,job.session,job.anchor??null);
     s.run("INSERT INTO reply_links VALUES(?,'assignment',?)",msg.lastInsertRowid,job.id);
     for(const path of files){
       s.run('INSERT OR IGNORE INTO files VALUES(?,?)',job.origin,path);

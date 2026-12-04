@@ -148,10 +148,12 @@
             <kbd>Ctrl F</kbd>
           </button>
         </div>
+        <button id="openGoal" class="soft" hidden>长程目标</button>
         <button id="sideChat" class="soft" hidden>旁聊</button>
         <button id="chatFiles" class="soft" aria-controls="panel" aria-pressed="false" hidden>文件</button>
         <button id="profile" class="soft">Bot 资料与设置</button>
       </header>
+      <section id="goalBar" aria-label="当前长程目标" hidden></section>
       <div id="chatFind" role="search" hidden><input id="chatQuery" type="search" aria-label="查找当前对话" placeholder="查找当前对话"><output id="findCount"></output><button id="prevMatch" aria-label="上一处">↑</button><button id="nextMatch" aria-label="下一处">↓</button><button id="closeFind" aria-label="关闭查找">×</button></div>
       <section id="thread" aria-live="polite"></section>
       <div id="archivedChatHint" hidden>已归档会话 · 只读 <button id="restoreCurrentBot" class="soft">恢复同事</button></div>
@@ -232,6 +234,14 @@
     <dialog id="delivery"><header><strong id="deliveryName"></strong><button id="closeDelivery" class="icon-btn" aria-label="关闭文件"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></header>
       <article id="deliveryBody" class="message-body"></article><footer><button id="openOriginal">用系统应用打开</button></footer></dialog>
     <dialog id="imageViewer" aria-labelledby="imageName"><header><b id="imageName"></b><button id="closeImage" class="icon-btn" aria-label="关闭图片"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></header><img id="fullImage" alt=""></dialog>
+    <dialog id="goalDialog"><form id="goalForm"><h3 id="goalTitle">长程目标</h3>
+      <label id="goalObjectiveLabel">目标<textarea id="goalObjective" required maxlength="3000"></textarea></label>
+      <label id="goalCriteriaLabel">验收标准（选填）<textarea id="goalCriteria" maxlength="500"></textarea></label>
+      <label>Token 预算<select id="goalPreset"><option value="500000">500K</option><option value="2000000" selected>2M</option><option value="5000000">5M</option><option value="custom">自定义</option></select></label>
+      <input id="goalBudget" aria-label="自定义预算" type="number" min="1" step="1" hidden>
+      <p id="goalPermission"></p><p id="goalError" role="alert"></p>
+      <button type="button" id="goalCancel">取消</button><button id="goalApply">启动目标</button>
+    </form></dialog>
     <dialog id="branchEdit"><form method="dialog"><h3>编辑重发</h3><textarea id="branchText" required aria-label="修改后的消息"></textarea><p>分支切换与重试不会撤销磁盘上已经产生的文件修改。</p><button value="cancel" formnovalidate>取消</button><button value="apply">重发</button></form></dialog>
     <dialog id="sidePanel"><header><strong>旁聊</strong><button id="sideClose" aria-label="关闭旁聊">关闭</button></header><section id="sideHistory"></section><p id="sidePartial" aria-live="polite"></p><div id="sidePermission" hidden><span></span><button id="sideAllow">允许一次</button><button id="sideDeny">拒绝</button></div><form id="sideForm"><textarea id="sideText" aria-label="旁聊消息" required></textarea><button id="sideSend">发送</button><button type="button" id="sideStop" hidden>停止</button></form></dialog>
     <dialog id="directory" aria-label="搜索工作台">

@@ -129,6 +129,8 @@ export function privateHistory({s,host,active,queue,parts,run,drain,prepareInput
           const {turn}=await host.resolveTurn({sessionId:session,turn:{kind:'index',index:0}});
           if(!turn) throw Error('找不到首轮输入');
           targetSession=(await host.forkSession({sessionId:session,turn:turn.ref,before:true})).session.id;
+          if((await host.goalGet?.({sessionId:targetSession}))?.goal)
+            await host.goalClear({sessionId:targetSession});
         }
       }
       const visible=new Set();

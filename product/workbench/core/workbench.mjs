@@ -1,3 +1,4 @@
+import {teamGoals} from './team-goals.mjs';
 import {sideChats} from './side-chats.mjs';
 import {privateHistory} from './private-history.mjs';
 import {redactDiagnostics} from './diagnostics.mjs';
@@ -161,7 +162,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     return search.validateDelivery({chat,path});
   }
   const { judge, choices, connection, publicBot } = modelSettings;
-  const assignments=teamAssignments({s,work,queue,bot,publicBot,parts,drain,changed,redact:auth.redact,guard:readablePathGuard(root,privatePaths)});
+  const goals=teamGoals({s,root,host,active,bot,connection,queue,drain,changed,clock,notify:label=>event({type:'host_error',label})});
+  const assignments=teamAssignments({s,goals,work,queue,bot,publicBot,parts,drain,changed,redact:auth.redact,guard:readablePathGuard(root,privatePaths)});
   const teamOperations=createTeamOperations({s,bot,active,queue,assignments,stop,drain,changed});
   const checkpoints = chatCheckpoints({s,active,changed,drain,nativeCompact:chatId=>{
     const sessionId=s.sessionBinding(chatId,chatId)?.get(), owner=bot(chatId);
@@ -342,7 +344,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   const botAdmin = botAdministration({s,bot,work,modelSettings,pending,management,defaultNewBotMode,setDefaultNewBotMode,
     botCreation,prepareProfile,writeProfiles,saveBot});
   const execute = turnRunner({
-    root, s, auth, active, live, parts, integrations, skillsFor, extras, privatePaths, engineFor, modelSettings, memories, work, pending, assignments,
+    root, s, auth, active, live, goals, parts, integrations, skillsFor, extras, privatePaths, engineFor, modelSettings, memories, work, pending, assignments,
     management, bot, chat, botAdmin, permit, activity, event, changed, clock,
     extractDocument, onContextUsage:(chat,usage)=>{contextUsage.set(chat,usage);changed();}, usageEvents:usage.events,
     teamOperations, dutyActions: {create:v=>scheduler.create(v,true),update:v=>scheduler.update(v),toggle:toggleDuty,remove:deleteDuty,suggestion}, toolsVersion: () => integrationVersion,
@@ -363,7 +365,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       }) || roster[0]
     );
   }
-  async function run({ chat: id, actor, text, scheduled, prepared, queuedId, assignment, synthesis, groupReply, fromSuggestion }) {
+  async function run({ chat: id, actor, text, scheduled, prepared, queuedId, assignment, synthesis, groupReply, fromSuggestion,goalWake,first,receipts }) {
     const c = chat(id);
     if (!c) throw Error('找不到对话');
     const members = JSON.parse(c.members),
@@ -379,7 +381,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     const controller = new AbortController();
     const turnId = randomUUID();
     const goal = auth.redact(scheduled?.goal || assignment?.goal || address || '').trim().split(/\r?\n/,1)[0].slice(0,200);
-    active.set(id, { controller, turnId, goal, duty: scheduled?.id, assignment:assignment?.id, participants: new Set([actor]) });
+    const finished=Promise.withResolvers();
+    active.set(id, { controller, finished:finished.promise, turnId, goal, duty: scheduled?.id, assignment:assignment?.id, participants: new Set([actor]) });
     const routing = route && !prepared?.mentions.length && !mentionedMembers(address, members.map(bot)).length;
     live.set(id, { chat: id, turnId, bot: routing ? null : actor, label: scheduled ? '正在启动长期职责' : routing ? '正在选择接单同事' : '正在等待模型响应',
       phase: 'connecting', started: clock(), steps: [], text: '', progress:{notes:[],thinking:false} });
@@ -404,9 +407,10 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       if (!scheduled)
         s.atomic(() => {
           if (queuedId && !queue.remove(id,queuedId).changes) throw Error('排队消息已移除');
+          if(goalWake)for(const receipt of receipts || [])s.run('UPDATE bot_work SET reported=1 WHERE id=? AND goal_id=?',receipt,goalWake);
           if (assignment) assignedImages=assignments.claim(assignment);
           if (groupReply) userSeq=groupReply.seq;
-          else if (!synthesis) userSeq = s.append(id, assignment?.issuer || (fromSuggestion?'system':'user'), text).lastInsertRowid;
+          else if (!synthesis) userSeq = s.append(id, assignment?.issuer || (fromSuggestion || goalWake && !first?'system':'user'), text).lastInsertRowid;
           if (prepared) parts.save(userSeq, prepared);
           s.run('INSERT INTO inflight VALUES(?,?,?)', id, actor, '');
         });
@@ -486,10 +490,10 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         currentWork = assignment?.id || work.start({id:speakerWork,chat:id,bot:member.id,
           origin:scheduled?'duty':c.kind,duty:scheduled?.id,goal:text});
         const ctx = {
-          chat: id,
+          chat: id,userSeq,
           onHostTurn: userSeq && !assignment && !scheduled && !synthesis && c.kind==='direct' ? receipt=>{ctx.hostTurn=receipt;} : undefined,
           workId: currentWork,
-          assignment,synthesis,groupReply:!!groupReply,userInitiated:!(scheduled||assignment||synthesis||fromSuggestion||groupReply),
+          assignment,synthesis,goalWake,groupReply:!!groupReply,userInitiated:!(scheduled||assignment||synthesis||fromSuggestion||groupReply||goalWake),
           policyChain:assignment?.chain,policyGoal:assignment?.policyGoal,
           group: c.kind === 'group',
           selectedSkills:prepared?.layout.filter(p=>p.kind==='skill').map(p=>p.value),
@@ -504,6 +508,10 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           discussion, noTools, debate,
         };
         try {
+          if(!ctx.group && !ctx.duty && !ctx.synthesis && (ctx.assignment?.goalId || (!ctx.assignment && goals.current(id))))
+            ctx.longGoal=await goals.forTurn(id,ctx.assignment);
+          if(ctx.assignment?.autonomous && !ctx.longGoal)throw Error('专员子目标未处于活跃状态');
+          controller.signal.throwIfAborted();
           reply = await execute(ctx, member,
             synthesis ? [{role:'user',content:text}] : assignment ? [{role:'user',content:assignedImages.length?[{type:'text',text},...assignedImages]:text}] : scheduled
               ? messages
@@ -526,6 +534,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           continue;
         }
         controller.signal.throwIfAborted();
+        if(assignment?.autonomous && !assignment.question && (await goals.actual(ctx.longGoal))?.status!=='complete')
+          throw Error('专员自主目标尚未完成，请核对预算或阻塞原因');
         if (!scheduled || reply!==null)
           s.atomic(() => {
             const seq = s.append(id, member.id, reply).lastInsertRowid;
@@ -588,7 +598,11 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       if (!scheduled) s.run('DELETE FROM inflight WHERE chat=?', id);
       const participants=active.get(id)?.participants || [];
       active.delete(id);
-      live.delete(id);
+      live.delete(id);finished.resolve();
+      if(!closed){
+        if(assignment?.goalId)goals.reported(assignment.goalId);
+        goals.finished(id);
+      }
       if (!closed) drain(id);
       if (!closed) for(const participant of participants) if(participant!==id) drain(participant);
       changed();
@@ -714,6 +728,10 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     const pause = e => { queue.pause(chat,auth.redact(e.message).slice(0,160)); changed(); };
     try {
       const payload=queue.input(first.id);
+      if(payload.goalWake) {
+        void goals.wake(chat,first,p=>{void run({...prepareInput({...p,chat}),goalWake:p.goalWake,first:p.first,receipts:p.receipts,queuedId:first.id}).catch(pause);}).catch(pause);
+        return;
+      }
       if(payload.dutyRun) {
         const id=payload.dutyRun;
         const duty=s.one('SELECT d.* FROM duties d JOIN chats c ON c.id=d.chat,json_each(c.members) m WHERE d.id=? AND d.chat=? AND m.value=d.bot',id,chat);
@@ -824,7 +842,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     changed();
   }
   return {
-    ready:Promise.all([modelSettings.ready,integrations.ready,branches.recover()]),
+    ready:Promise.all([modelSettings.ready,integrations.ready,branches.recover().then(goals.recover)]),
     async setSkillEnabled({botId,name,enabled}){
       if(!bot(botId) || !(await skillsFor(botId)).skills.some(s=>s.name===name))throw Error('同事或技能不存在');
       const key='disabledSkills:'+botId;
@@ -893,15 +911,20 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     },
     messageImage: parts.image,
     imageInputIssue,
+    goalControl:goals.control,goalView:goals.view,
     openSide:sides.open,sendSide:sides.send,stopSide:sides.stop,decideSide:sides.decide,
-    changeBranch:branches.change,
+    async changeBranch(input){
+      const result=await branches.change(input);
+      await goals.reconcile(input.chat);
+      return result;
+    },
     snapshot,
     async desktopSnapshot(request='kbot') {
       const chat=typeof request==='string'?request:request.chat;
       const skillBot=skillOwner({chat,actor:request.actor});
       const catalog=await skillsFor(skillBot);
       await branches.restore(chat);
-      return {...snapshot(chat),skillBot,skills:catalog.skills,sharedSkillsDir:catalog.sharedDir,sharedSkillsExist:catalog.sharedExists};
+      return {...snapshot(chat),longGoal:await goals.view(chat),skillBot,skills:catalog.skills,sharedSkillsDir:catalog.sharedDir,sharedSkillsExist:catalog.sharedExists};
     },
     async sharedSkillsPath(){
       const {sharedDir}=await skillsFor('kbot');
@@ -1019,11 +1042,13 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     redact: auth.redact,
     close() {
       closed = true;
-      const sideClosed=sides.close();
-      for (const a of active.values()) a.controller.abort();
-      if (!active.size && !sideClosed) s.db.close();
-      if(sideClosed) return sideClosed.then(()=>{if(!active.size)s.db.close();return Promise.all(engines.list().map(e=>e.closeHost?.(root)));});
-      return Promise.all(engines.list().map(e=>e.closeHost?.(root)));
+      const closing=[goals.close(),sides.close()].filter(Boolean);
+      for (const task of active.values()) {
+        task.controller.abort();
+        if(task.finished)closing.push(task.finished);
+      }
+      const finish=()=>{if(!active.size)s.db.close();return Promise.all(engines.list().map(e=>e.closeHost?.(root)));};
+      return closing.length?Promise.allSettled(closing).then(finish):finish();
     },
   };
 }

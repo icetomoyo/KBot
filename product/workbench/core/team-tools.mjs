@@ -9,7 +9,7 @@ const domains = {
     delete:'manage_duty', run_now:'run_duty_now', decide_suggestion:'decide_duty_suggestion',
   }],
   manage_task: ['action', '后台派单。cancel 仅传 taskId/chatId/botId 之一。', {
-    assign:'assign_task', status:'task_status', cancel:'cancel_task',
+    assign:'assign_task', status:'task_status', read_report:'read_assignment_report', cancel:'cancel_task',
   }],
   inspect_work: ['scope', '可见工作与交付概览。', {
     self:'read_my_work', bot:'get_bot_work', deliverables:'list_team_deliverables',
@@ -82,7 +82,8 @@ function aggregate(name, available, selection) {
 
 export function selectTeamTools({b,ctx,tools,engineNames,direct}) {
   const background=ctx.nested || ctx.assignment || ctx.duty || ctx.synthesis || (ctx.userInitiated===false && !ctx.groupReply);
-  const allowed=background ? selfScope : ctx.group ? group : direct && b.id==='kbot' ?
+  const coordinating=ctx.goalWake && ctx.longGoal && !ctx.nested && !ctx.assignment;
+  const allowed=coordinating ? {...selfScope,team_roster:true,inspect_work:true,manage_task:['assign','status','read_report'],delegate_to_bot:true} : background ? selfScope : ctx.group ? group : direct && b.id==='kbot' ?
     Object.fromEntries(primary.map(name=>[name,true])) : direct ? specialist : selfScope;
   const available=new Map(tools.map(t=>[t.name,t]));
   const result=tools.filter(t=>engineNames.has(t.name) ||

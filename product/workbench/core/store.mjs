@@ -7,6 +7,7 @@ import { originalAppearance, newAppearance } from '../desktop/bot-avatar/appeara
 export function openStore(root) {
   mkdirSync(root, { recursive: true });
   const db = new DatabaseSync(join(root, 'workbench.sqlite'));
+  const oldMessagesView=db.prepare("SELECT sql FROM sqlite_schema WHERE type='view' AND name='visible_messages'").get();
   db.exec(`
     PRAGMA journal_mode=WAL;
     PRAGMA foreign_keys=ON;
@@ -26,8 +27,15 @@ export function openStore(root) {
     CREATE INDEX IF NOT EXISTS branch_family ON branch_turns(family,parent);
     CREATE TABLE IF NOT EXISTS abandoned_branch_rows(seq INTEGER PRIMARY KEY REFERENCES messages(seq) ON DELETE CASCADE);
     CREATE TABLE IF NOT EXISTS branch_edits(chat TEXT PRIMARY KEY,session TEXT NOT NULL,head TEXT NOT NULL,cutoff INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS branch_receipts(seq INTEGER PRIMARY KEY REFERENCES messages(seq) ON DELETE CASCADE,session TEXT NOT NULL,anchor INTEGER);
+    BEGIN IMMEDIATE;
+    ${oldMessagesView && !oldMessagesView.sql.includes('branch_receipts')?'DROP VIEW IF EXISTS visible_messages;':''}
     CREATE VIEW IF NOT EXISTS visible_messages AS SELECT m.* FROM messages m WHERE NOT EXISTS
-      (SELECT 1 FROM branch_turns t WHERE t.visible=0 AND (t.seq=m.seq OR t.reply=m.seq)) AND m.seq NOT IN (SELECT seq FROM abandoned_branch_rows);
+      (SELECT 1 FROM branch_turns t WHERE t.visible=0 AND (t.seq=m.seq OR t.reply=m.seq)) AND m.seq NOT IN (SELECT seq FROM abandoned_branch_rows)
+      AND NOT EXISTS(SELECT 1 FROM branch_receipts r WHERE r.seq=m.seq AND
+        (r.session IS NOT (SELECT kodax_session_id FROM kodax_sessions WHERE chat=m.chat)
+        OR EXISTS(SELECT 1 FROM branch_turns t WHERE t.seq=r.anchor AND t.visible=0)));
+    COMMIT;
     CREATE INDEX IF NOT EXISTS branch_replies ON branch_turns(reply);
     CREATE INDEX IF NOT EXISTS messages_chat_latest ON messages(chat,stamp DESC,seq DESC);
     CREATE INDEX IF NOT EXISTS messages_latest ON messages(stamp DESC,seq DESC);

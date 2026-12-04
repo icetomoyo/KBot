@@ -101,6 +101,6 @@ export async function profileAdapter(root,engine) {
     return {logs:entries,session:session.diagnostics,stats,tools:tools.map(({name,state,result})=>({name,state,result}))};
   }
   const skills=await nativeSkills(root,query);
-  return {...engine,discoverSkillCatalog:skills.discoverSkillCatalog,listProviders:()=>providers,hostSettings:{resolveTurn:host.resolveTurn,lineageGet:host.lineageGet,historyRead:host.historyRead,selectBranch:host.selectBranch,forkSession:host.forkSession,openSideChat:host.openSideChat,compact,diagnostics,longItems,readItem:(sessionId,itemId,part)=>readItem(host.client,sessionId,itemId,part),skillsHome:skills.home,migrateSkillLinks:skills.migrateLinks,query,command,savedKey,syncConnection,forget,retireRunProviders,verifyConnection,
+  return {...engine,discoverSkillCatalog:skills.discoverSkillCatalog,listProviders:()=>providers,hostSettings:{goalCharge:host.goalCharge,goalGet:host.goalGet,goalCreate:host.goalCreate,goalPause:host.goalPause,goalResume:host.goalResume,goalClear:host.goalClear,resolveTurn:host.resolveTurn,lineageGet:host.lineageGet,historyRead:host.historyRead,selectBranch:host.selectBranch,forkSession:host.forkSession,openSideChat:host.openSideChat,compact,diagnostics,longItems,readItem:(sessionId,itemId,part)=>readItem(host.client,sessionId,itemId,part),skillsHome:skills.home,migrateSkillLinks:skills.migrateLinks,query,command,savedKey,syncConnection,forget,retireRunProviders,verifyConnection,
     route:c=>c.credentialSource==='env'?c.provider:config(c).name,efforts:id=>efforts.get(id)}};
 }
