@@ -260,6 +260,11 @@ const server = createServer(async (req, res) => {
       out = tool('delegate_to_bot', { botId: target.id, goal: '交换样图核验', imageRefs: [reference] });
     } else out = { content: latest.content };
   }
+  else if(typeof groupRequest==='string' && groupRequest.includes('上次中断现场：')){
+    if(latest.role!=='tool')out=tool('read',{path:notes});
+    else if(history.at(-2)?.tool_calls?.[0]?.function.name==='read')out=tool('duty_verify_state',{outcome:'complete',reason:'已核实记录'});
+    else out={content:'已核对上次交付，本次无需重复写入。'};
+  }
   else if (
     history.some(
       (m) =>
@@ -1291,6 +1296,10 @@ async function verifyOffline(ev) {
   const legacyDb = new DatabaseSync(join(root, 'workbench.sqlite'));
   let reportSeq;
   try {
+    const interrupted=legacyDb.prepare("INSERT INTO duties(id,chat,bot,goal,kind,period,path,due,marker,missed,enabled,state,lastAdvice) VALUES(?,?,?,?,'timer',3600000,'',0,'','merge',1,'执行中','')");
+    interrupted.run('verify-desktop',ids.publisher,ids.publisher,'核对上次发布');
+    const group=legacyDb.prepare("SELECT id FROM chats WHERE title='协作群'").get().id;
+    interrupted.run('skip-desktop',group,ids.publisher,'跳过上次群报');
     const insert = legacyDb.prepare("INSERT INTO messages(chat,author,body,stamp) VALUES('kbot',?,?,?)");
     insert.run('user','请补查资料',Date.now());
     for (let i=1;i<=5;i++) insert.run('kbot','此前发言 **'+i+'**',Date.now());
@@ -1330,6 +1339,28 @@ async function verifyOffline(ev) {
     '重开未恢复'
   );
   assert.equal(requests.length, count);
+  await until(()=>ev('document.querySelector("#dutyReviewBanner").innerText.includes("核对上次发布")'),'重启后缺少私聊恢复横幅');
+  assert.ok(await ev('Number(document.querySelector("#teamPendingCount").textContent)>=2'));
+  for(const theme of ['paper','obsidian','porcelain']){
+    assert.ok(await ev(`(()=>{const select=document.getElementById('themeSelect');select.value='${theme}';select.dispatchEvent(new Event('change'));
+      const banner=document.getElementById('dutyReviewBanner'),style=getComputedStyle(banner);
+      return document.documentElement.dataset.theme===select.value && style.color!==style.backgroundColor &&
+        [...banner.querySelectorAll('button')].every(b=>b.offsetHeight>0 && !b.disabled);})()`),theme+' 主题下职责恢复操作不可见');
+  }
+  await click('profile');await btn('#panel nav button','长期职责');
+  assert.ok(await ev('!!document.querySelector("#panel [data-action=verify_resume]") && !!document.querySelector("#panel [data-action=skip_resume]")'));
+  await click('configClose');await click('openTeamCenter');
+  await until(()=>ev('!!document.querySelector("#team-section-duties [data-id=verify-desktop] [data-action=verify_resume]")'),'团队总控缺少恢复动作');
+  await click('returnFromTeam');await btn('#recentList .chat','协作群');
+  await until(()=>ev('document.querySelector("#dutyReviewBanner").innerText.includes("跳过上次群报")'),'重启后缺少群聊恢复横幅');
+  await btn('#dutyReviewBanner button','跳过本次并恢复排程');
+  await until(()=>ev('document.querySelector("#dutyReviewBanner").hidden'),'跳过后群聊提醒未清除');
+  assert.equal(requests.length,count);
+  await btn('#recentList .chat','发布专员');
+  await until(()=>ev('document.querySelector("#dutyReviewBanner").innerText.includes("核对上次发布")'),'恢复横幅未切回私聊');
+  await btn('#dutyReviewBanner button','核对并续跑');
+  await until(()=>ev('document.querySelector("#thread").innerText.includes("本次无需重复写入") && document.querySelector("#dutyReviewBanner").hidden'),'核对结果未送回原会话');
+  await ev('Promise.all(["verify-desktop","skip-desktop"].map(id=>window.kbot.call("deleteDuty",id)))');
   await click('profile');
   await btn('#panel button', '长期职责');
   await btn('#panel button', '新增职责');

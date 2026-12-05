@@ -177,7 +177,8 @@ function toolFailure(error, name, fallback = '工具执行失败。请检查参�
     case 'E_TEAM_ACTION': return ['manage_task','manage_bot','manage_group','group_post','manage_duty','bot_memory','team_roster','inspect_work'].includes(name)
       ? error.message : '当前场景不能执行该团队操作。';
     case 'E_BOT_ACTION': return name === 'manage_bot' ? error.message : '同事设置未更改。';
-    case 'E_DUTY_ACTION': return ['manage_duty','duty_mark_quiet','duty_submit_suggestion'].includes(name) ? error.message : '职责操作未完成。';
+    case 'E_DUTY_REVIEW': return error.message;
+    case 'E_DUTY_ACTION': return ['duty_verify_state','manage_duty','duty_mark_quiet','duty_submit_suggestion'].includes(name) ? error.message : '职责操作未完成。';
     case 'E_GROUP_ACTION': return ['manage_group','group_post'].includes(name)
       ? error.message : '群操作未完成，请核对目标群。';
     case 'E_BOT_UNKNOWN': return '找不到指定同事。请用 team_roster 核对当前同事及 ID，或向用户确认人选。';

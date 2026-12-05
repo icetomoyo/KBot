@@ -2539,6 +2539,14 @@ dialog header {
 #goalDialog {color:var(--text);background:var(--bg-elevated);border:1px solid var(--border);border-radius:12px;width:min(29rem,90vw)}
 #goalForm label:not([hidden]) {display:grid;gap:.3rem;margin:.7rem 0}
 #goalForm textarea {min-height:4rem}
+#dutyReviewBanner {flex:none; max-height:28vh; overflow:auto; padding:4px 16px; background:var(--status-warn-bg); color:var(--status-warn-text); border-bottom:1px solid var(--status-warn-border);}
+#dutyReviewBanner > div,.duty-recovery-actions {display:flex; align-items:center; flex-wrap:wrap; gap:8px;}
+#dutyReviewBanner > div {justify-content:space-between; padding:4px 0;}
+#dutyReviewBanner strong {overflow-wrap:anywhere; font-size:13px;}
+.duty-review-badge {display:inline-block; padding:2px 8px; border-radius:8px; background:var(--status-warn-bg); color:var(--status-warn-text);}
+.duty-recovery-actions button,[data-kind=duty] [data-action=skip_resume] {border:1px solid var(--border); background:var(--bg-panel); color:var(--text);}
+.duty-recovery-actions button[data-action=verify_resume],[data-kind=duty] button[data-action=verify_resume] {font-weight:600; color:var(--status-warn-text); background:var(--status-warn-bg); border:1px solid currentColor;}
+#profileDialog .duty-review-badge {color:var(--status-warn-text); background:var(--status-warn-bg);}
 
 /* The file inspector stays in the conversation layout. Profile editing uses the top layer. */
 #profileDialog { width:min(860px,94vw); height:min(670px,88vh); max-width:94vw; max-height:88vh; padding:0; overflow:hidden; background:var(--bg-panel); color:var(--text); border:1px solid var(--border); border-radius:16px; box-shadow:var(--shadow-lg); }

@@ -85,14 +85,124 @@ test('重开时按职责目标补查中断的只读轮次；可能有副作用�
   store.append('kbot', 'user', '改成只看本月');
   store.run("UPDATE duties SET state='巡查中' WHERE id=?", read);
   store.run("UPDATE duties SET state='执行中' WHERE id=?", write);
+  const seq=store.append('kbot','system','旧版记录').lastInsertRowid;
+  store.run("INSERT INTO bot_work(id,chat,bot,duty,origin,state,started,replySeq,summary) VALUES('legacy-run','kbot','kbot',?,'duty','未完成',?,?,?)",write,Date.now(),seq,'写入时连接中断');
+  store.run("INSERT INTO reply_links VALUES(?,'activity',?)",seq,JSON.stringify([{label:'写入文件',target:'交付.md',status:'执行中'}]));
   store.db.close();
   app = workbench({ root, engine });
   await app.tick({ wake: true });
   await app.tick();
   assert.equal(dispatched, 1);
-  assert.equal(app.snapshot().duties.find((d) => d.id === write).enabled, 0);
+  const interrupted=app.snapshot().duties.find(d=>d.id===write);
+  assert.equal(interrupted.enabled,0);assert.equal(interrupted.state,'待核对');
+  assert.equal(interrupted.interruption.stepCount,1);assert.equal(interrupted.interruption.reason,'写入时连接中断');
   assert.equal(app.snapshot().duties.find((d) => d.id === read).state, '就绪');
   app.close();
+});
+
+test('职责中断现场按职责隔离并脱敏，核对实际产物后仅补办缺项，恢复排程跨过核对耗时',async t=>{
+  const root=await profile(),file=join(root,'上次交付.md'),rest=join(root,'本次余项.md');
+  let now=1000000,phase='interrupt',calls=0,approvals=0,app;
+  const engine={nativeTools:fixtureTools,listProviders:()=>[],async runTurn(turn){
+    calls++;
+    if(phase==='interrupt'){
+      await tool(turn,'write_file',{path:file,content:'完成第一项'});
+      throw Error('连接中断 secret-recovery Authorization: Bearer unregistered-example');
+    }
+    const prompt=turn.messages.at(-1).content;
+    assert.match(prompt,/上次中断现场/);assert.ok(prompt.includes('上次交付.md'));
+    assert.match(prompt,/写入文件.*已完成/);assert.doesNotMatch(prompt,/secret-recovery|unregistered-example|其他职责的文件/);
+    await assert.rejects(tool(turn,'write_file',{path:file,content:'不应重写'}),/先只读/);
+    if(phase==='unknown'){
+      await tool(turn,'duty_verify_state',{outcome:'unknown',reason:'当前无法查询外部回执'});
+      return '需要人工核对外部回执';
+    }
+    await tool(turn,'read_file',{path:file});
+    const partial=phase==='partial';
+    await tool(turn,'duty_verify_state',{outcome:partial?'partial':'complete',reason:'已读取上次交付'});
+    if(partial){
+      const refused=await tool(turn,'write_file',{path:file,content:'不应重写'});
+      assert.match(refused,/拒绝/);
+      await tool(turn,'write_file',{path:rest,content:'第二项'});
+    }
+    else await assert.rejects(tool(turn,'write_file',{path:file,content:'不应重写'}),/先只读/);
+    now+=21500;return '已核对交付。';
+  }};
+  const reopen=()=>workbench({root,engine,clock:()=>now,emit:event=>{
+    if(event.type==='approval_needed'){
+      approvals++;
+      queueMicrotask(()=>app.decide({id:event.id,chat:event.chat,allow:false}));
+    }
+  }});
+  app=reopen();t.after(()=>app.close());connect(app,'recovery');app.saveBot({id:'kbot',name:'KBot',mode:'full-access'});
+  const id=await app.createDuty({chat:'kbot',bot:'kbot',goal:'两项交付',seconds:10});
+  await assert.rejects(app.runDuty(id),/连接中断/);
+  await app.close();
+  const db=openStore(root);
+  db.run("UPDATE duties SET state='执行中',enabled=1 WHERE id=?",id);
+  db.run("INSERT INTO bot_work(id,chat,bot,origin,duty,state,started,outputs) VALUES('other','kbot','kbot','duty','other','未完成',?,?)",now+1,JSON.stringify(['其他职责的文件']));
+  db.db.close();
+  app=reopen();now+=50000;
+  await app.tick({wake:true});assert.equal(calls,1);
+  const duty=()=>app.snapshot().duties.find(d=>d.id===id);
+  assert.equal(duty().state,'待核对');assert.equal(duty().enabled,0);
+  const summary=duty().interruption;assert.equal(summary.fileCount,1);assert.match(summary.reason,/已隐藏/);
+  assert.deepEqual(app.teamOverview().duties[0].interruption,summary);
+  assert.deepEqual((await app.desktopSnapshot()).profileDuties[0].interruption,summary);
+  assert.equal(app.snapshot().overviewBadge.pendingCount,1);
+  phase='unknown';await assert.rejects(app.recoverDuty({id,mode:'verify_resume'}),/无法查询外部回执/);
+  assert.equal(duty().state,'待核对');assert.equal(duty().enabled,0);
+  phase='partial';
+  const first=app.recoverDuty({id,mode:'verify_resume'});
+  await assert.rejects(app.recoverDuty({id,mode:'skip_resume'}),/无需核对/);
+  await first;
+  assert.equal(approvals,1);
+  assert.equal(await readFile(file,'utf8'),'完成第一项');assert.equal(await readFile(rest,'utf8'),'第二项');
+  assert.equal(duty().state,'就绪');assert.equal(duty().enabled,1);assert.ok(duty().due>now);
+  await app.tick();assert.equal(calls,3);
+  await app.close();
+  const store=openStore(root);store.run("UPDATE duties SET state='执行中' WHERE id=?",id);store.db.close();
+  app=reopen();phase='complete';await app.recoverDuty({id,mode:'verify_resume'});assert.equal(calls,4);
+});
+
+test('核对回合尚在只读阶段就关闭，重启也须再次由用户恢复',async t=>{
+  const root=await profile(),entered=Promise.withResolvers();
+  let calls=0;
+  const engine={nativeTools:fixtureTools,listProviders:()=>[],async runTurn(turn){
+    calls++;entered.resolve();
+    await new Promise(resolve=>turn.signal.addEventListener('abort',resolve,{once:true}));
+    throw Error('核对期间关闭');
+  }};
+  let app=workbench({root,engine});connect(app,'interrupted-again');
+  const id=await app.createDuty({chat:'kbot',bot:'kbot',goal:'核对后才执行',seconds:60});
+  await app.close();const store=openStore(root);
+  store.run("UPDATE duties SET state='执行中' WHERE id=?",id);store.db.close();
+  app=workbench({root,engine});
+  const recovery=assert.rejects(app.recoverDuty({id,mode:'verify_resume'}));
+  await entered.promise;
+  assert.equal(app.snapshot().duties[0].state,'执行中');
+  await Promise.all([app.close(),recovery]);
+  app=workbench({root,engine});t.after(()=>app.close());
+  await app.tick({wake:true});
+  assert.equal(calls,1);assert.equal(app.snapshot().duties[0].state,'待核对');assert.equal(app.snapshot().duties[0].enabled,0);
+});
+
+test('跳过中断职责刷新观察指纹或日历触发点，兼容旧启用入口',async t=>{
+  const root=await profile(),file=join(root,'watch.txt');await writeFile(file,'before');
+  let now=Date.now(),calls=0;
+  const engine={nativeTools:fixtureTools,listProviders:()=>[],async runTurn(){calls++;return '[静默]';}};
+  const open=()=>workbench({root,clock:()=>now,engine});let app=open();connect(app,'skip');
+  const create=patch=>app.createDuty({chat:'kbot',bot:'kbot',goal:'关注资料',...patch});
+  const watch=await create({kind:'watch',path:file}),timer=await create({seconds:10}),calendar=await create({kind:'schedule',frequency:'daily',time:'09:00'});
+  await app.close();const db=openStore(root);db.run("UPDATE duties SET state='执行中'");db.db.close();
+  app=open();t.after(()=>app.close());now+=3*86400000;await writeFile(file,'after interruption');
+  await app.recoverDuty({id:watch,mode:'skip_resume'});await app.toggleDuty({id:timer,enabled:true});
+  await app.recoverDuty({id:calendar,mode:'skip_resume'});
+  for(const d of app.snapshot().duties){assert.equal(d.state,'就绪');assert.equal(d.enabled,1);assert.ok(d.due>now);}
+  await app.tick({wake:true});assert.equal(calls,0);
+  await app.toggleDuty({id:watch,enabled:false});await writeFile(file,'changed while paused');
+  await app.toggleDuty({id:watch,enabled:true});await app.tick();assert.equal(calls,0);
+  await writeFile(file,'new subsequent change');await app.tick();assert.equal(calls,1);
 });
 
 test('工具前的进度说明与思考信号归属同一条最终回复，重开仍可展开', async () => {

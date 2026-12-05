@@ -34,9 +34,9 @@ export function capabilityPage(body,bot,state,refresh,recommend,globalSettings,f
         const note=document.createElement('p');note.textContent='已停用全部 MCP，对话时将省略 MCP 工具定义以节省 Token';section.append(note);
       }
       if(key==='skill'){
-        const filters=document.createElement('div');filters.className='segments';section.append(filters);
+        const bar=document.createElement('div');bar.className='segments';section.append(bar);
         for(const label of ['','本机共享','工作台安装','项目级']){
-          const b=add(filters,label||'全部',()=>{filters.source=source=label;render();});b.setAttribute('aria-pressed',String(source===label));
+          const b=add(bar,label||'全部',()=>{filters.source=source=label;render();});b.setAttribute('aria-pressed',String(source===label));
         }
       }
       const shown=items.filter(i=>(key!=='skill'||!source||sources[i.source]===source) &&

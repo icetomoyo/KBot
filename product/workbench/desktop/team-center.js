@@ -3,9 +3,10 @@ import { formatElapsed } from './elapsed.mjs';
 import { $, action, call, notice, state, modeLabels, botFace, avatarState } from './view-elements.js';
 import {showPlan} from './work-plan.js';
 import {dutyTrigger,nextDutyRun} from './duty-schedule.mjs';
+import {recoveryModes,reviewDescription} from './duty-recovery.js';
 import {visibleSteps} from './work-progress.js';
 
-const labels={pending:'待确认',suggestion:'建议',running:'运行中'};
+const labels={pending:'待我处理',suggestion:'建议',running:'运行中'};
 const time=value=>value ? new Date(value).toLocaleString([], {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}) : '';
 const element=(tag,text)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;return e;};
 
@@ -193,8 +194,12 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile,editDut
       if(title!==row.goal) extra.append(element('p',row.goal));
       extra.append(element('p',row.missed==='skip'?'错过时跳过本次':'错过时合并补查一次'));
       meta.push(row.state);
-      cmd('run','立即试跑','runDuty',row.id,workingChats.has(chat) || !['就绪','已暂停','待补查'].includes(row.state));
-      cmd('toggle',row.enabled?'暂停':'启用','toggleDuty',{id:row.id,enabled:!row.enabled});
+      if(row.state==='待核对'){
+        for(const [mode,label] of recoveryModes)cmd(mode,label,'recoverDuty',{id:row.id,mode},workingChats.has(chat));
+      }else{
+        cmd('run','立即试跑','runDuty',row.id,workingChats.has(chat) || !['就绪','已暂停','待补查'].includes(row.state));
+        cmd('toggle',row.enabled?'暂停':'启用','toggleDuty',{id:row.id,enabled:!row.enabled});
+      }
     } else {
       title=row.topic || row.summary || '后台任务';
       if(/失败|未完成|异常|中断/.test(row.state)) el.dataset.failed='true';
@@ -211,6 +216,10 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile,editDut
       if(edit.disabled) edit.title='本期执行结束后可编辑';
       edit.onclick=action(()=>editDuty(row));
       body.prepend(edit);
+      if(row.state==='待核对'){
+        const badge=element('strong','待核对');badge.className='duty-review-badge';
+        body.append(badge,element('p',reviewDescription(row)));
+      }
       const rule=element('p',dutyTrigger(row));
       rule.className='team-duty-trigger';
       body.append(rule);
@@ -223,7 +232,7 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile,editDut
     if(kind==='duty') body.prepend(icon('calendar-days'));
     if(['pending','suggestion','input'].includes(kind)) body.prepend(icon('folder'));
     el.append(body);
-    if(kind==='pending' || kind==='duty') extra.append(buttons);
+    if(kind==='pending' || (kind==='duty' && row.state!=='待核对')) extra.append(buttons);
     else el.append(buttons);
     return el;
   }
@@ -256,14 +265,15 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile,editDut
     const workingChats=new Set(data.running.map(row=>row.chat));
     const input=data.queued.filter(row=>row.state==='待补件');
     const queue=data.queued.filter(row=>row.state!=='待补件');
-    const pending=data.pending.length+data.suggestions.length+input.length;
+    const reviews=data.duties.filter(d=>d.state==='待核对');
+    const pending=data.pending.length+data.suggestions.length+input.length+reviews.length;
     for(const [id,n] of Object.entries({pending,active:data.running.length,queued:queue.length,completed:data.completedCount})) {
       const number=counts.get(id);
       number.textContent=n;
       number.closest('button').disabled=n===0 && !(id==='completed' && showCompleted);
     }
     sections.get('pending').group.hidden=!pending;
-    renderGroup('pending',[['pending',data.pending],['input',input],['suggestion',data.suggestions]],workingChats);
+    renderGroup('pending',[['pending',data.pending],['input',input],['suggestion',data.suggestions],['duty',reviews]],workingChats);
     renderGroup('active',[['running',data.running]]);
     renderGroup('queued',[['queued',queue]]);
     renderGroup('duties',[['duty',data.duties]],workingChats);

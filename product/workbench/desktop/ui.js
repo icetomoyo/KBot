@@ -1,3 +1,4 @@
+import {renderDutyBanner} from './duty-recovery.js';
 import {goalPanel} from './goal-panel.js';
 import {privateConversation} from './private-conversation.js';
 import {chatFiles} from './chat-files.mjs';
@@ -165,6 +166,7 @@ function render() {
       }
     } else {if(!row && !hit.until) notice('这条消息已不在原会话中。');locate=null;}
   }
+  renderDutyBanner($('dutyReviewBanner'),state.duties,state.busyChats,refresh);
   updateSendActions();
   renderQueue($('messageQueue'),state.queue || [],state.busyChats.includes(c.id),call,action,c.id);
   if (drawer.mode && !settings.isOpen() && !$('botForm')) drawPanel();

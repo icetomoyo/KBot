@@ -73,6 +73,8 @@ export function openStore(root) {
     db.exec("ALTER TABLE connections ADD COLUMN engine TEXT NOT NULL DEFAULT 'kodax'");
   if (!db.prepare('PRAGMA table_info(duties)').all().some(c => c.name === 'calendar'))
     db.exec('ALTER TABLE duties ADD COLUMN calendar TEXT');
+  if (!db.prepare('PRAGMA table_info(duties)').all().some(c => c.name === 'reviewNote'))
+    db.exec("ALTER TABLE duties ADD COLUMN reviewNote TEXT");
   if (!db.prepare('PRAGMA table_info(duties)').all().some(c => c.name === 'createdBy'))
     db.exec('ALTER TABLE duties ADD COLUMN createdBy TEXT');
   db.exec(`BEGIN IMMEDIATE;

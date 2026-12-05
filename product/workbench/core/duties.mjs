@@ -9,7 +9,8 @@ export function duties(
   clock = Date.now,
   busy = () => false,
   closing = () => false,
-  guard = path => path
+  guard = path => path,
+  validateOwner = () => {}
 ) {
   let ticking = false;
   store.run("UPDATE duties SET state='待核对', enabled=0 WHERE state='执行中'");
@@ -29,6 +30,11 @@ export function duties(
     const due=d.calendar ? nextCalendar(JSON.parse(d.calendar),now) : d.kind==='timer' && firstAt ? Date.parse(firstAt) : now+d.period;
     if (!Number.isFinite(due) || due<=now) throw Error('首次执行时间应晚于现在');
     return due;
+  }
+  function futureDue(d,now) {
+    if(d.kind==='schedule')return nextCalendar(JSON.parse(d.calendar),now);
+    if(d.kind==='timer' && d.due>0)return d.due+Math.max(0,Math.floor((now-d.due)/d.period)+1)*d.period;
+    return now+d.period;
   }
   function sameTrigger(a,b) {
     if(a.kind!==b.kind) return false;
@@ -110,16 +116,13 @@ export function duties(
           } catch (e) {
             if (closing()) return;
             if (JSON.stringify(store.one('SELECT * FROM duties WHERE id=?',d.id))!==JSON.stringify(d)) continue;
-            store.run("UPDATE duties SET state='待核对',enabled=0 WHERE id=?",d.id);
+            store.run("UPDATE duties SET state='待核对',enabled=0,reviewNote=? WHERE id=?",e.code==='E_PRIVATE_PATH'?'观察路径属于工作台私有范围。':'无法读取观察范围，请核对目录和访问权限。',d.id);
             store.append(d.chat,'system','观察已暂停：'+(e.code==='E_PRIVATE_PATH'?'路径属于工作台私有范围。':'请核对目录范围和访问权限。'));
             notify();continue;
           }
           if (marker === d.marker && d.state !== '待补查') continue;
         } else if (now < d.due && d.state !== '待补查') continue;
-        const next =
-          d.kind === 'schedule' ? nextCalendar(JSON.parse(d.calendar),now) : d.kind === 'timer'
-            ? Math.max(d.due, d.due + (Math.floor((now - d.due) / d.period) + 1) * d.period)
-            : now + d.period;
+        const next = futureDue(d,now);
         const skip =
           d.state !== '待补查' &&
           d.missed === 'skip' &&
@@ -168,9 +171,48 @@ export function duties(
       claim?.();
       store.run("UPDATE duties SET state='巡查中' WHERE id=?", id);
     });
+    return executeNow(duty);
+  }
+  async function resumeWatch(duty){
+    const marker=await fingerprint(duty.path,guard);
+    if(closing())throw Error('工作台正在关闭');
+    validateOwner(duty);
+    if(JSON.stringify(store.one('SELECT * FROM duties WHERE id=?',duty.id))!==JSON.stringify(duty))throw Error('职责已变化，请重新核对');
+    store.run("UPDATE duties SET state='就绪',enabled=1,marker=?,due=? WHERE id=?",marker,futureDue(duty,clock()),duty.id);
+    notify();
+  }
+  async function recover({id,mode}) {
+    if(!['verify_resume','skip_resume'].includes(mode))throw Error('请选择有效的职责恢复方式');
+    const duty=store.one('SELECT * FROM duties WHERE id=?',id);
+    if(duty?.state!=='待核对')throw Error('此职责已处理或无需核对');
+    validateOwner(duty);
+    const marker=duty.kind==='watch'?await fingerprint(duty.path,guard):duty.marker;
+    const verify=mode==='verify_resume';
+    store.atomic(()=>{
+      if(closing() || busy(duty.chat))throw Error('请先结束会话中的当前工作');
+      validateOwner(duty);
+      if(JSON.stringify(store.one('SELECT * FROM duties WHERE id=?',id))!==JSON.stringify(duty))throw Error('职责已变化，请重新核对');
+      // Claim even the read-only part of a recovery as 执行中. A second crash requires another explicit recovery.
+      store.run('UPDATE duties SET enabled=1,state=?,due=?,marker=?,reviewNote=NULL WHERE id=?',
+        verify?'执行中':'就绪',futureDue(duty,clock()),marker,id);
+    });
+    if(verify)return executeNow(duty,true);
+    notify();
+  }
+  async function executeNow(duty,recovering=false) {
+    const {id}=duty;
     notify();
     try {
-      await dispatch(duty);
+      await dispatch(duty,recovering);
+      if(recovering){
+        if(closing())return;
+        const latest=store.one("SELECT * FROM duties WHERE id=? AND state='执行中'",id);
+        if(latest){
+          const marker=latest.kind==='watch'?await fingerprint(latest.path,guard):latest.marker;
+          if(closing())return;
+          store.run("UPDATE duties SET due=?,marker=? WHERE id=? AND state='执行中'",futureDue(latest,clock()),marker,id);
+        }
+      }
       store.run(
         "UPDATE duties SET state=CASE WHEN enabled=1 THEN '就绪' ELSE '已暂停' END WHERE id=? AND state IN ('巡查中','执行中')",
         id
@@ -186,5 +228,5 @@ export function duties(
       notify();
     }
   }
-  return { create, update, tick, runNow };
+  return { create, update, tick, runNow, recover, resumeWatch };
 }

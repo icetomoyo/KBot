@@ -133,7 +133,7 @@ export function teamWorkTools({mk,s,work,ctx,b,bot,assignments,waiting,dutyActio
           const {action,...patch}=a;
           if(action==='update') await dutyActions.update(patch);
           else if(action==='delete') dutyActions.remove(a.id);
-          else dutyActions.toggle({id:a.id,enabled:action==='resume'});
+          else await dutyActions.toggle({id:a.id,enabled:action==='resume'});
         }
         return {id:a.id,action:a.action,duty:visibleDuties().find(d=>d.id===a.id)??null};
       },['id','action']),prepare:planDuty}

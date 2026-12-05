@@ -321,6 +321,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   function activity(ctx, b, label, phase = 'tool', helper = null) {
     const entry = live.get(ctx.chat);
     if (ctx.signal.aborted || entry?.bot !== ctx.chain[0]) return;
+    if(ctx.duty && ctx.workId && entry.steps.length)work.checkpointDuty(ctx.workId,entry.steps);
     let helperPhase = phase, helperLabel = label;
     if (ctx.nested && (!helper || ctx.group)) helper = b.id;
     if (ctx.nested && phase !== 'waiting' && helper === b.id) {
@@ -343,7 +344,12 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       helper, helperPhase: entry.helperPhase, helperLabel: entry.helperLabel, started: entry.started, steps: entry.steps.slice(),
       turnId:entry.turnId, progress:entry.progress });
   }
-  const overview=teamOverview({s,pending,active,live,clock,redact:auth.redact});
+  function reviewSummary(d){
+    if(d.state!=='待核对')return d;
+    const {reason,at,outputs,steps}=work.interruption(d);
+    return {...d,interruption:{reason,at,fileCount:outputs.length,stepCount:steps.length}};
+  }
+  const overview=teamOverview({s,pending,active,live,clock,redact:auth.redact,reviewSummary});
   const branches=privateHistory({s,host,active,queue,parts,run,drain,prepareInput,changed,bot});
   const sides=sideChats({s,root,host,bot,engineFor,connection,privatePaths,work,auth,event,active,usage});
   const permit = toolPolicy({bot,chat,engineFor,auth,pending,event,changed,activity,clock});
@@ -388,7 +394,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     const turnId = randomUUID();
     const goal = auth.redact(scheduled?.goal || assignment?.goal || address || '').trim().split(/\r?\n/,1)[0].slice(0,200);
     const finished=Promise.withResolvers();
-    active.set(id, { controller, finished:finished.promise, turnId, goal, duty: scheduled?.id, assignment:assignment?.id, participants: new Set([actor]) });
+    active.set(id, { controller, finished:finished.promise, turnId, goal, duty: scheduled?.id, recoveringDuty:!!scheduled?.recovery, assignment:assignment?.id, participants: new Set([actor]) });
     const routing = route && !prepared?.mentions.length && !mentionedMembers(address, members.map(bot)).length;
     live.set(id, { chat: id, turnId, bot: routing ? null : actor, label: scheduled ? '正在启动长期职责' : routing ? '正在选择接单同事' : '正在等待模型响应',
       phase: 'connecting', started: clock(), steps: [], text: '', progress:{notes:[],thinking:false} });
@@ -422,7 +428,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         });
       if(assignment) currentWork=assignment.id;
       changed();
-      const messages = scheduled ? [{role:'user',content:auth.redact(dutyPrompt(scheduled,work,s))}] : transcript(id, actor);
+      const messages = scheduled ? [{role:'user',content:auth.redact(dutyPrompt(scheduled,work,s,scheduled.recovery))}] : transcript(id, actor);
       let responders = [b], discussion = false, noTools = !!synthesis, dependencies = [], debateRounds = 1;
       if(groupReply) {
         responders=groupReply.targets.map(bot);
@@ -493,7 +499,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           closing:round===debateRounds && responders.slice(position+1).every(person=>failed.has(person.id))};
         if(debate?.closing) closingRecorded=true;
         if (routeInfo) routeInfo = {...routeInfo, speaker:member.name,...(debate && {round,rounds:debateRounds})};
-        currentWork = assignment?.id || work.start({id:speakerWork,chat:id,bot:member.id,
+        currentWork = scheduled?.workId || assignment?.id || work.start({id:speakerWork,chat:id,bot:member.id,
           origin:scheduled?'duty':c.kind,duty:scheduled?.id,goal:text});
         const ctx = {
           chat: id,userSeq,
@@ -510,7 +516,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           denied: new Set(),
           signal: controller.signal,
           deferReplyStream: Boolean(scheduled),
-          duty: scheduled?.id,
+          duty: scheduled?.id,dutyReview:scheduled?.recovery && {prior:scheduled.recovery},
           discussion, noTools, debate,
         };
         try {
@@ -540,6 +546,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           continue;
         }
         controller.signal.throwIfAborted();
+        if(ctx.dutyReview && (!reply || !['complete','partial'].includes(ctx.dutyReview.outcome)))
+          throw Error(ctx.dutyReview.reason || '未能确认上次执行的实际结果，职责仍需核对。');
         if(assignment?.autonomous && !assignment.question && (await goals.actual(ctx.longGoal))?.status!=='complete')
           throw Error('专员自主目标尚未完成，请核对预算或阻塞原因');
         if (!scheduled || reply!==null)
@@ -616,15 +624,18 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   }
   const scheduler = duties(
     s,
-    async (d) => {
+    async (d,recovering) => {
+      const recovery=recovering?work.interruption(d):undefined;
+      const workId=work.startDuty(d,recovery);
       try {
         return await run({
           chat: d.chat,
           actor: d.bot,
           text: d.goal + (d.path ? '\n观察文件 ' + d.path : ''),
-          scheduled: d,
+          scheduled: {...d,workId,recovery},
         });
       } catch (error) {
+        if(!closed)work.finish(workId,'未完成',null,auth.redact(error.message));
         if (!closed && s.one('SELECT enabled FROM duties WHERE id=?', d.id)?.enabled)
           s.append(
             d.chat,
@@ -637,7 +648,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     changed,
     clock,
     (id) => active.has(id),
-    () => closed, readablePathGuard(root,privatePaths)
+    () => closed, dataGuard, validateDutyOwner
   );
   function deleteDuty(id) {
       const d = s.one('SELECT chat FROM duties WHERE id=?', id);
@@ -649,11 +660,20 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       });
       changed();
   }
+  function validateDutyOwner(d){
+    if(!bot(d.bot) || !JSON.parse(chat(d.chat)?.members || '[]').includes(d.bot))throw Error('负责人已离开此会话');
+  }
   function toggleDuty({ id, enabled }) {
       const d = s.one('SELECT * FROM duties WHERE id=?', id);
       if (!d) throw Error('找不到职责');
-      if (enabled && (!bot(d.bot) || !JSON.parse(chat(d.chat).members).includes(d.bot)))
-        throw Error('负责人已离开此会话');
+      const task=active.get(d.chat);
+      if(task?.duty===id && task.recoveringDuty){
+        if(!enabled)task.controller.abort();
+        return;
+      }
+      if(d.state==='待核对')return enabled?scheduler.recover({id,mode:'skip_resume'}):undefined;
+      if(enabled)validateDutyOwner(d);
+      if(enabled && !d.enabled && d.kind==='watch')return scheduler.resumeWatch(d);
       if (active.get(d.chat)?.duty === id) active.get(d.chat).controller.abort();
       s.run(
         'UPDATE duties SET enabled=?,state=? WHERE id=?',
@@ -699,7 +719,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         .map(({ settle, chain, ...p }) => p),
       waitingChats: [...new Set([...pending.values()].map((p) => p.chat))],
       live: [...live.values()].filter((l) => l.chat === id),
-      duties: s.all('SELECT * FROM duties WHERE chat=?', id),
+      duties: s.all('SELECT * FROM duties WHERE chat=?', id).map(reviewSummary),
       suggestions: s.all("SELECT * FROM suggestions WHERE chat=? AND state='待决定'", id),
       files: s.all('SELECT path FROM files WHERE chat=? ORDER BY rowid DESC', id),
       integrations: integrations.visible(),
@@ -940,7 +960,7 @@ async function mcpTools({server,refresh}){
       const globalSkills=[...new Map([...shared,...Object.values(projects).flat()].map(skill=>[skill.entryPath,skill])).values()];
       const memoryStats=s.all('SELECT bot,count(*) AS count,max(updatedAt) AS updated FROM bot_memories GROUP BY bot');
       return {...snapshot(chat),...maps,globalSkills,projectSkills:projects,
-        profileDuties:s.all('SELECT * FROM duties'),memoryStats:Object.fromEntries(memoryStats.map(row=>[row.bot,row])),
+        profileDuties:s.all('SELECT * FROM duties').map(reviewSummary),memoryStats:Object.fromEntries(memoryStats.map(row=>[row.bot,row])),
         longGoal:await goals.view(chat),skillBot,skills:catalog.skills,
         sharedSkillsDir:catalog.sharedDir,sharedSkillsExist:catalog.sharedExists};
     },
@@ -1005,6 +1025,7 @@ async function mcpTools({server,refresh}){
         throw Error('请先恢复此职责的同事和成员关系');
       return scheduler.runNow(id);
     },
+    recoverDuty:scheduler.recover,
     updateDuty: scheduler.update, deleteDuty, toggleDuty,
     suggestion,
     saveIntegrations,

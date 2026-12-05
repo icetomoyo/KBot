@@ -87,7 +87,7 @@ export function selectTeamTools({b,ctx,tools,engineNames,direct}) {
     Object.fromEntries(primary.map(name=>[name,true])) : direct ? specialist : selfScope;
   const available=new Map(tools.map(t=>[t.name,t]));
   const result=tools.filter(t=>engineNames.has(t.name) ||
-    (ctx.duty && !ctx.nested && (['duty_submit_suggestion','duty_mark_quiet'].includes(t.name) || ctx.group && t.name==='read_group_recent')) ||
+    (ctx.duty && !ctx.nested && (['duty_submit_suggestion','duty_mark_quiet','duty_verify_state'].includes(t.name) || ctx.group && t.name==='read_group_recent')) ||
     (t.name==='request_assignment_input' && ctx.assignment && !ctx.nested) ||
     (t.name==='resume_assignment' && !background && ctx.userInitiated!==false));
   for(const name of primary) {
