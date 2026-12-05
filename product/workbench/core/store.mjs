@@ -14,6 +14,7 @@ export function openStore(root) {
     CREATE TABLE IF NOT EXISTS connections(id TEXT PRIMARY KEY,name TEXT,provider TEXT,protocol TEXT,baseUrl TEXT,model TEXT);
     CREATE TABLE IF NOT EXISTS bots(id TEXT PRIMARY KEY,name TEXT NOT NULL,role TEXT,connection TEXT REFERENCES connections(id) ON DELETE SET NULL,mode TEXT,engine TEXT DEFAULT 'kodax',memory TEXT DEFAULT '');
     CREATE TABLE IF NOT EXISTS archived_bots(id TEXT PRIMARY KEY REFERENCES bots(id));
+    CREATE TABLE IF NOT EXISTS deleted_bots(id TEXT PRIMARY KEY,name TEXT NOT NULL,deletedAt INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY,title TEXT,kind TEXT,members TEXT);
     CREATE TABLE IF NOT EXISTS kodax_sessions(
       chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
@@ -100,6 +101,12 @@ export function openStore(root) {
     }
   };
   atomic(() => {
+    const archiveColumns=all('PRAGMA table_info(archived_bots)').map(c=>c.name);
+    if(!archiveColumns.includes('archivedAt')) {
+      db.exec('ALTER TABLE archived_bots ADD COLUMN archivedAt INTEGER');
+      db.exec('DELETE FROM pinned_chats WHERE chat IN (SELECT id FROM archived_bots)');
+    }
+    if(!archiveColumns.includes('previousGroups')) db.exec("ALTER TABLE archived_bots ADD COLUMN previousGroups TEXT NOT NULL DEFAULT '[]'");
     const columns=all('PRAGMA table_info(chats)').map(c=>c.name);
     if(!columns.includes('owner')) db.exec('ALTER TABLE chats ADD COLUMN owner TEXT');
     if(!columns.includes('charter')) db.exec("ALTER TABLE chats ADD COLUMN charter TEXT NOT NULL DEFAULT ''");

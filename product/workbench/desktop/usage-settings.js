@@ -1,7 +1,7 @@
 import { action, call, esc, selected } from './view-elements.js';
 
 const tokens = value => Number(value ?? 0).toLocaleString('zh-CN');
-function size(bytes) {
+export function size(bytes) {
   if (bytes < 1024) return bytes + ' B';
   const units=['KiB','MiB','GiB','TiB'];
   let n=bytes/1024, i=0;

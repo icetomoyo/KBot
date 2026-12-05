@@ -468,7 +468,7 @@ test('群主保留、转让与自动继任只看本群发言，空群可再加�
   app.updateGroup({id:group,members:[c,a,b]});
   await app.archiveBot(b);
   assert.equal(room(group).owner,c);
-  assert.equal(app.snapshot(group).messages.at(-1).body,'原群主已离开，群主已自动变更为 丙');
+  assert.equal(app.snapshot(group).messages.at(-1).body,'乙 已归档。原群主已离开，群主已自动变更为 丙');
   await app.archiveBot(c);await app.archiveBot(a);
   assert.equal(room(group).owner,null);
   assert.deepEqual(room(group).members,[]);

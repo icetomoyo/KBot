@@ -34,7 +34,8 @@ export function tokenUsage(s, clock, redact) {
     const bounds = [dates[0],dates.at(-1)];
     const rank = ' ORDER BY SUM(u.inputTokens+u.outputTokens) DESC';
     const total = s.one('SELECT '+totals+' FROM usage_ledger u'+range,...bounds);
-    const byBot = s.all('SELECT u.bot,COALESCE(b.name,u.bot) AS name,'+totals+' FROM usage_ledger u LEFT JOIN bots b ON b.id=u.bot'+range+'GROUP BY u.bot'+rank,...bounds);
+    const byBot = s.all('SELECT u.bot,COALESCE(b.name,d.name,u.bot) AS name,'+totals+
+      ' FROM usage_ledger u LEFT JOIN bots b ON b.id=u.bot LEFT JOIN deleted_bots d ON d.id=u.bot'+range+'GROUP BY u.bot'+rank,...bounds);
     const byModel = s.all('SELECT u.provider,u.model,'+totals+' FROM usage_ledger u'+range+'GROUP BY u.provider,u.model'+rank,...bounds);
     const daily = new Map(s.all('SELECT u.day,'+totals+' FROM usage_ledger u'+range+'GROUP BY u.day',...bounds).map(row=>[row.day,row]));
     const zero = Object.fromEntries(fields.map(k=>[k,0]));

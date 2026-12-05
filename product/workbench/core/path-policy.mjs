@@ -47,6 +47,20 @@ export function workbenchPrivatePaths(root) {
   ].map((f) => join(root, f));
 }
 
+// The parent may also be a junction. Check its identity even when the Bot directory is absent.
+export function botWorkspaceDirectory(root,id) {
+  if(typeof id!=='string' || !/^[a-z\d_-]+$/i.test(id) || /^(con|prn|aux|nul|com\d|lpt\d)$/i.test(id))
+    throw Error('同事工作区路径无效');
+  const bots=join(realpathSync.native(root),'bots'), target=join(bots,id);
+  for(const path of [bots,target]) {
+    const info=lstatSync(path,{throwIfNoEntry:false});
+    if(!info) return null;
+    if(!info.isDirectory() || info.isSymbolicLink() || relative(path,realpathSync.native(path))!=='')
+      throw Error('同事工作区目录包含链接或异常路径，请检查后重试');
+  }
+  return target;
+}
+
 // Consult live identities only for multiply-linked files; the store may rotate files.
 function containsIdentity(path, target) {
   const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });

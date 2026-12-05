@@ -45,6 +45,7 @@ const allowed = new Set([
   'setDefaultConnection',
   'archiveBot',
   'restoreBot',
+  'deleteBot','archivedWorkspaceBytes',
   'updateGroup',
   'deleteGroup',
   'clearChat','setChatPinned','startNewTopic','compactChat',

@@ -14,7 +14,7 @@ import { teamAssignments } from './team-assignments.mjs';
 import { teamOperations as createTeamOperations } from './team-operations.mjs';
 import { engineRegistry } from '../engines/registry.mjs';
 import { botMemories } from './memories.mjs';
-import { readablePathGuard, workbenchPrivatePaths } from './path-policy.mjs';
+import { botWorkspaceDirectory, readablePathGuard, workbenchPrivatePaths } from './path-policy.mjs';
 import { backupData } from './backup.mjs';
 import { openStore } from './store.mjs';
 import { authStore } from './auth-store.mjs';
@@ -103,20 +103,20 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   const queue = messageQueue(s);
   const steering = queueSteering(s,queue,changed);
   const memories = botMemories(s,changed,auth.redact,clock);
-  function resetEngine(adapter,key) {
+  function resetEngine(adapter,key,priorSession) {
     const id=key.chatId ?? key.botId;
     const binding=adapter.id==='kodax' && s.sessionBinding(id,id);
-    const sessionId=binding && binding.get();
-    if (sessionId) binding.forget(sessionId);
+    const sessionId=adapter.id==='kodax' && (priorSession || binding?.get());
+    if (sessionId) binding?.forget(sessionId);
     return adapter.resetSession?.(sessionId ? {...key,root,sessionId} : key);
   }
-  const resetSession = key => Promise.all(engines.list().map(e=>resetEngine(e,key)));
+  const resetSession = (key,priorSession) => Promise.all(engines.list().map(e=>resetEngine(e,key,priorSession)));
   const management = chatManagement(s, active, changed, resetSession, id=>{
     sides.assertIdle(id);
     s.run('DELETE FROM side_messages WHERE chat=?',id);
     assignments.beforeClear(id);
     contextUsage.delete(id);
-  },botLifecycle);
+  },botLifecycle,clock,root);
   const parts = messageParts(s);
   const host=engines.list().find(e=>e.id==='kodax')?.hostSettings;
   const readSteer=host && (async(sessionId,inputId)=>(await host.query('input.get',{sessionId,inputId})).input);
@@ -130,6 +130,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   const usage = tokenUsage(s,clock,auth.redact);
   const modelSettings = modelConnections({ s, auth, engines, root, changed, usageEvents:usage.events });
   const dataGuard = readablePathGuard(root,privatePaths);
+  const {dataSummary,exportBackup,workspaceSize}=backupData(root,dataGuard,integrations.backup);
   const discovery=engines.list().find(e=>e.discoverSkillCatalog);
   const catalogs=new Map();
   let updatingSkills=Promise.resolve();
@@ -820,8 +821,12 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       bots: work.roster(s.all(
         'SELECT id,name,role,connection,model,mode,engine,effort,avatarShape,avatarColor FROM bots WHERE id NOT IN (SELECT id FROM archived_bots)'
       ),pending,false),
-      archived: s.all('SELECT id,name,avatarShape,avatarColor FROM bots WHERE id IN (SELECT id FROM archived_bots)'),
+      archived: s.all(`SELECT b.id,b.name,b.role,b.avatarShape,b.avatarColor,a.archivedAt,a.previousGroups,
+        (SELECT count(*) FROM visible_messages m WHERE m.chat=b.id) AS messageCount
+        FROM bots b JOIN archived_bots a ON a.id=b.id ORDER BY a.archivedAt DESC`)
+        .map(row=>({...row,previousGroups:JSON.parse(row.previousGroups)})),
       archivedChat:archivedChat ? {...archivedChat,members:JSON.parse(archivedChat.members),archived:true} : null,
+      deletedBotNames:Object.fromEntries(s.all('SELECT id,name FROM deleted_bots').map(({id,name})=>[id,name])),
       chats: s
         .all(`SELECT c.*, p.chat IS NOT NULL AS pinned, m.stamp AS lastMessageAt FROM chats c
           LEFT JOIN pinned_chats p ON p.chat=c.id
@@ -1051,7 +1056,12 @@ async function mcpTools({server,refresh}){
     },
     revokeGrant:({grantId,ifRevision})=>host.command('permission.grant.revoke',{grantId,ifRevision}),
     mcpTools,
-    ...backupData(root,dataGuard,integrations.backup),
+    dataSummary,exportBackup,
+    async archivedWorkspaceBytes(id) {
+      if(!s.one('SELECT 1 FROM archived_bots WHERE id=?',id)) throw Error('请选择已归档的同事');
+      const directory=botWorkspaceDirectory(root,id);
+      return directory ? workspaceSize(directory) : 0;
+    },
     ...management,
     ...search,
     listChatFiles: workspaceFiles.list,

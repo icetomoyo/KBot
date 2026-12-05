@@ -15,6 +15,7 @@ export function chatCheckpoints({ s, active, changed, drain, reset, summarize, n
   async function checkpoint(chat, kind) {
     const room = s.one('SELECT members FROM chats WHERE id=?', chat);
     if (!room) throw Error('找不到对话');
+    if (s.one('SELECT 1 FROM archived_bots WHERE id=?',chat)) throw Error('归档会话只读，请先恢复同事');
     if (active.has(chat)) throw Error('请先等待本对话的工作结束');
     const previous = latest(chat);
     const since = previous?.cutoffSeq ?? 0;

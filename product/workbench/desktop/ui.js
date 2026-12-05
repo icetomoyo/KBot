@@ -73,7 +73,7 @@ const forms=teamForms({refresh,switchChat,recommendCapabilities,hideComposer:()=
 const {botEditor,groupEditor,directoryBots,providerOptions,bindBotModelFields,openDirectory,confirmAction,drawIntegrations}=forms;
 const goalUI=goalPanel({refresh});
 const privateChat=privateConversation({refresh});
-const drawer=profilePanel({forms,refresh,previewFile:(chat,path)=>showDelivery(chat,path),clearComposer:()=>editor.set(),openSettings:(page)=>settings.open(page),recommendCapabilities});
+const drawer=profilePanel({forms,refresh,switchChat,previewFile:(chat,path)=>showDelivery(chat,path),clearComposer:()=>editor.set(),openSettings:(page)=>settings.open(page),recommendCapabilities});
 const {panel,drawPanel,drawerFocus}=drawer;
 const center=teamCenter({switchChat,hideInspector:()=>{theatre.close();panel('');},refresh,editDuty:row=>forms.dutyEditor(row.bot,row),
   previewFile:(chat,path)=>showDelivery(chat,path,()=>center.visible())});
@@ -469,7 +469,7 @@ const settings = softwareSettings({
 });
 $('primaryBot').onclick = () => switchChat('kbot');
 $('teamDeliverables').onclick=()=>openDirectory('files');
-$('restoreCurrentBot').onclick=action(async()=>{await call('restoreBot',selected);await refresh();});
+$('restoreCurrentBot').onclick=action(()=>drawer.restore(selected));
 const themeSelect = $('themeSelect');
 if (themeSelect) {
   themeSelect.value = getTheme();

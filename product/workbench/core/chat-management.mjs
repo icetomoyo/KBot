@@ -1,15 +1,27 @@
-export function chatManagement(s, active, changed, reset, beforeClear, lifecycle) {
+import {renameSync} from 'node:fs';
+import {rm} from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
+import {dirname,join} from 'node:path';
+import {botWorkspaceDirectory} from './path-policy.mjs';
+
+export function chatManagement(s, active, changed, reset, beforeClear, lifecycle, clock, root) {
   const chat = (id) => s.one('SELECT * FROM chats WHERE id=?', id);
   function idle(id) {
     if (active.has(id)) throw Error('请先停止本对话的工作，结束后再操作');
   }
+  function idleBot(id) {
+    idle(id);
+    if ([...active.values()].some(task=>task.participants.has(id)))
+      throw Error('同事正在处理委托，请先结束当前工作');
+  }
   function clear(id) {
     beforeClear(id);
+    s.run('DELETE FROM assignment_usage WHERE work IN (SELECT id FROM bot_work WHERE chat=?)',id);
     for (const table of ['bot_work','messages','chat_checkpoints', 'tool_notes', 'delegations', 'files', 'inflight','queued_inputs'])
       s.run('DELETE FROM ' + table + ' WHERE chat=?', id);
   }
   // Called inside the same transaction that updates the room's membership.
-  function nextOwner(room, ids, requested) {
+  function nextOwner(room, ids, requested, archivedName) {
     if (requested !== undefined) {
       if (!ids.includes(requested)) throw Error('群主必须是所选成员');
       return requested;
@@ -18,9 +30,12 @@ export function chatManagement(s, active, changed, reset, beforeClear, lifecycle
     const successor=ids.includes('kbot') ? 'kbot' : s.one(`SELECT j.value AS id FROM json_each(?) j
       LEFT JOIN messages m ON m.chat=? AND m.author=j.value
       GROUP BY j.key ORDER BY MAX(m.stamp) DESC,j.key LIMIT 1`,JSON.stringify(ids),room.id)?.id ?? null;
-    if (room.owner) s.append(room.id,'system',successor
-      ? '原群主已离开，群主已自动变更为 '+s.one('SELECT name FROM bots WHERE id=?',successor).name
-      : '原群主已离开，群内暂无成员。');
+    if (room.owner) {
+      const note=archivedName ? archivedName+' 已归档。' : '';
+      s.append(room.id,'system',note+(successor
+        ? '原群主已离开，群主已自动变更为 '+s.one('SELECT name FROM bots WHERE id=?',successor).name
+        : '原群主已离开，群内暂无成员。'));
+    }
     return successor;
   }
   function updateGroup({id,title,members,owner,charter,expected}, {fromCurrentGroup = false} = {}) {
@@ -66,6 +81,7 @@ export function chatManagement(s, active, changed, reset, beforeClear, lifecycle
     },
     clearChat(id) {
       if (!chat(id)) throw Error('找不到对话');
+      if (s.one('SELECT 1 FROM archived_bots WHERE id=?',id)) throw Error('归档会话只读，请先恢复同事');
       idle(id);
       s.atomic(() => clear(id));
       changed();
@@ -85,18 +101,19 @@ export function chatManagement(s, active, changed, reset, beforeClear, lifecycle
     },
     archiveBot(id) {
       if (id === 'kbot') throw Error('常驻主 Bot 不能归档');
-      if (!s.one('SELECT id FROM bots WHERE id=?', id)) throw Error('找不到同事');
-      idle(id);
-      if ([...active.values()].some((a) => a.participants.has(id)))
-        throw Error('同事正在处理委托，请先结束当前工作');
+      const peer=s.one('SELECT name FROM bots WHERE id=?',id);
+      if (!peer) throw Error('找不到同事');
+      idleBot(id);
       if(s.one('SELECT 1 FROM archived_bots WHERE id=?',id))return;
       s.atomic(() => {
         const groups=s.all("SELECT * FROM chats WHERE kind='group' AND EXISTS(SELECT 1 FROM json_each(members) WHERE value=?)",id);
         groups.forEach(g=>idle(g.id));
-        s.run('INSERT OR IGNORE INTO archived_bots VALUES(?)', id);
+        s.run('INSERT INTO archived_bots(id,archivedAt,previousGroups) VALUES(?,?,?)', id, clock(),
+          JSON.stringify(groups.map(({id,title})=>({id,title}))));
+        s.run('DELETE FROM pinned_chats WHERE chat=?',id);
         for (const g of groups) {
           const remaining=JSON.parse(g.members).filter(b=>b!==id);
-          s.run('UPDATE chats SET members=?,owner=? WHERE id=?',JSON.stringify(remaining),nextOwner(g,remaining),g.id);
+          s.run('UPDATE chats SET members=?,owner=? WHERE id=?',JSON.stringify(remaining),nextOwner(g,remaining,undefined,peer.name),g.id);
         }
         for (const g of groups) s.run("UPDATE queued_inputs SET paused='群成员已变更' WHERE chat=?",g.id);
         s.run("UPDATE duties SET enabled=0,state='已暂停' WHERE bot=?", id);
@@ -107,9 +124,58 @@ export function chatManagement(s, active, changed, reset, beforeClear, lifecycle
       return reset({ botId: id });
     },
     restoreBot(id) {
-      if(!s.run('DELETE FROM archived_bots WHERE id=?', id).changes)return;
+      const row=s.one(`SELECT b.name,a.previousGroups,
+        (SELECT count(*) FROM duties WHERE bot=b.id AND enabled=0) AS pausedDutyCount
+        FROM archived_bots a JOIN bots b ON b.id=a.id WHERE a.id=?`,id);
+      if(!row)return;
+      s.run('DELETE FROM archived_bots WHERE id=?', id);
       lifecycle?.(id,'restored');
       changed();
+      return {id,name:row.name,pausedDutyCount:row.pausedDutyCount,previousGroups:JSON.parse(row.previousGroups)};
+    },
+    async deleteBot({id,deleteWorkspace=false}) {
+      if(id==='kbot') throw Error('常驻主 Bot 不能删除');
+      idleBot(id);
+      const peer=s.one('SELECT b.name FROM bots b JOIN archived_bots a ON a.id=b.id WHERE b.id=?',id);
+      if(!peer) throw Error('只能永久删除已归档的同事');
+      if(typeof deleteWorkspace!=='boolean') throw Error('请选择是否清理工作区');
+      const workspace=deleteWorkspace && botWorkspaceDirectory(root,id);
+      if(s.one(`SELECT 1 FROM bot_work WHERE (bot=? OR requester=?) AND state IN ('进行中','排队中','待补件')
+        UNION ALL SELECT 1 FROM delegations WHERE (owner=? OR helper=?) AND status='进行中' LIMIT 1`,id,id,id,id))
+        throw Error('同事还有未结束的工作或委托，请先恢复并结束工作');
+      const sessionId=s.sessionBinding(id,id)?.get();
+      s.atomic(()=>{
+        clear(id);
+        s.run('DELETE FROM branch_edits WHERE chat=?',id);
+        s.run('DELETE FROM goals WHERE chat_id=? OR bot_id=?',id,id);
+        s.run('DELETE FROM duties WHERE chat=? OR bot=?',id,id);
+        s.run('DELETE FROM suggestions WHERE chat=? OR bot=?',id,id);
+        s.run('DELETE FROM bot_memories WHERE bot=?',id);
+        s.run('DELETE FROM settings WHERE k IN (?,?,?)','enabledSkills:'+id,'disabledSkills:'+id,'enabledMcp:'+id);
+        s.run('INSERT INTO deleted_bots(id,name,deletedAt) VALUES(?,?,?)',id,peer.name,clock());
+        s.run('DELETE FROM archived_bots WHERE id=?',id);
+        s.run('DELETE FROM chats WHERE id=?',id);
+        s.run('DELETE FROM bots WHERE id=?',id);
+      });
+      changed();
+      const result={id,name:peer.name,workspaceDeleted:false};
+      const warnings=[];
+      if(workspace) {
+        let target=workspace;
+        try {
+          if(botWorkspaceDirectory(root,id)!==workspace) throw Error('目录已发生变化');
+          // Detach the verified directory from its writable parent before the asynchronous removal.
+          const detached=join(dirname(dirname(workspace)),'.deleted-workspace-'+randomUUID());
+          renameSync(workspace,detached);
+          target=detached;
+          await rm(target,{recursive:true});
+          result.workspaceDeleted=true;
+        } catch(error){warnings.push('工作区清理未完成（'+target+'）：'+error.message);}
+      }
+      try { await reset({botId:id},sessionId); }
+      catch(error){warnings.push('引擎会话清理失败：'+error.message);}
+      if(warnings.length) result.warning=warnings.join('。');
+      return result;
     },
   };
 }

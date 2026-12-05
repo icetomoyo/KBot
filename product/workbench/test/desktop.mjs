@@ -27,7 +27,7 @@ const ids = {},
   requests = [];
 const handoffs=handoffFixture(root);
 const debate=debateFixture();
-const packagedExe = process.argv.slice(2).find(a=>!['--handoffs','--debate','--live-team','--room-owner','--room-mentions','--group-waves','--layout','--clipboard','--saved-grants'].includes(a));
+const packagedExe = process.argv.slice(2).find(a=>!['--handoffs','--debate','--live-team','--room-owner','--room-mentions','--group-waves','--layout','--clipboard','--saved-grants','--archive'].includes(a));
 const executable = packagedExe || await sourceRuntime();
 const appArgs = packagedExe ? [] : [fileURLToPath(new URL('..', import.meta.url))];
 const desktopEnv = { ...process.env, KBOT_WORKBENCH_HOME: root, KBOT_TEST_NO_NOTIFICATIONS: '1' };
@@ -1751,6 +1751,8 @@ async function verifyOffline(ev) {
   await save({});
   await click('restore');
   await btn('#panel button', '恢复 发布专员');
+  await until(()=>ev('document.querySelector("#modal[open] #save")?.textContent==="打开私聊"'),'缺少恢复回执');
+  await click('save');
   await until(
     () => ev('document.querySelector("#recentList").innerText.includes("发布专员")'),
     '恢复同事未生效'
@@ -2442,6 +2444,8 @@ async function verifyOffline(ev) {
   );
 }
 try {
+  const archive = process.argv.includes('--archive') && await import('./desktop-archive.mjs');
+  const archiveFixture = archive && await archive.seed(root);
   const savedGrants = process.argv.includes('--saved-grants') && await import('./desktop-saved-grants.mjs');
   const grantFixture = savedGrants && await savedGrants.seed(root);
   const ev = await open();
@@ -2461,6 +2465,7 @@ try {
   else if (process.argv.includes('--layout')) await verifyLayout(ev,until,baseUrl);
   else if (process.argv.includes('--clipboard')) await verifyClipboard(ev);
   else if (savedGrants) await savedGrants.verify(ev,until,grantFixture);
+  else if (archive) await archive.verify(ev,until,archiveFixture);
   else if (process.argv.includes('--room-mentions')) await verifyRoomMentions(ev);
   else if (process.argv.includes('--room-owner')) await verifyRoomOwner(ev);
   else if (process.argv.includes('--handoffs')) await handoffs.verify(ev,until,baseUrl);

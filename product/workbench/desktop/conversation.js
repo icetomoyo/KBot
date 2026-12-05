@@ -14,6 +14,7 @@ import { createRichRenderer } from './markdown.mjs';
 import { $, esc, call, state, selected, action, notice, byId, botFace, avatar, chart, modeLabels, botEngine, botConnection, connectionReady, avatarState, syncActivityAvatars } from "./view-elements.js";
 export function conversationView({editor, panel, openSettings, schedule, checkImageInput}) {
   const authorSize = 56;
+  const historicalName=id=>byId(id)?.name ?? state.deletedBotNames[id];
   $('thread').style.setProperty('--author-size', authorSize + 'px');
   let delivery, previewRevision=0;
   const expandedLogs = new Set();
@@ -133,7 +134,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
           '<div class="message ' +
           (m.author === 'user' ? 'mine' : m.author === 'system' ? 'system' : '') +
           '"><small>' +
-          esc(m.author === 'user' ? '你' : byId(m.author)?.name || '工作台') +
+          esc(m.author === 'user' ? '你' : historicalName(m.author) || '工作台') +
           '</small><div class="message-body"></div></div>'
       )
       .join('');
@@ -190,7 +191,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     };
     const ready = c.kind === 'group' && !$('speaker').value
       ? c.members.some(id => usable(byId(id))) : usable(receiver);
-    if (!ready && c.members.length && !live) {
+    if (!c.archived && !ready && c.members.length && !live) {
       const intro = document.createElement('div');
       intro.className = 'intro setup';
       intro.innerHTML =
@@ -219,7 +220,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       h.textContent = c.title;
       box.append(h);
       const p = document.createElement('p');
-      p.textContent = !c.members.length
+      p.textContent = c.archived ? '归档前没有私聊消息。' : !c.members.length
         ? '在右侧「资料」中添加群成员后即可发言。'
         : ready
           ? c.kind === 'group'
@@ -227,7 +228,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
             : '当前使用 ' + (service ? service.name + ' / ' + (receiver.model || service.model) : botEngine(receiver).name)
           : '在「模型服务」中连接你的第一个模型。';
       box.append(p);
-      if (c.kind === 'direct' && ready) {
+      if (c.kind === 'direct' && !c.archived && ready) {
         const link = document.createElement('button');
         link.className = 'text-link';
         link.textContent = '查看 Bot 资料';
@@ -274,7 +275,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         const steps = recorded ? JSON.parse(recorded.ref) : [];
         summary.textContent = ['查看工作过程', processSummary(progress, steps)].filter(Boolean).join(' · ');
         if (c.kind === 'direct') for (const id of new Set(work.map((d) => d.helper))) {
-          summary.append(' · ', botFace(id, 22), byId(id)?.name || '同事');
+          summary.append(' · ', botFace(id, 22), historicalName(id) || '同事');
         }
         details.append(summary);
         appendProgressNotes(details, progress, state.messages, renderMarkdown);
@@ -298,14 +299,14 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         };
         for (const d of c.kind === 'direct' ? work : []) {
           const row = document.createElement('div');
-          row.append(botFace(d.owner, 22), byId(d.owner)?.name || '同事', ' 请教 ',
-            botFace(d.helper, 22), byId(d.helper)?.name || '同事', ' · ', d.summary || d.status);
+          row.append(botFace(d.owner, 22), historicalName(d.owner) || '同事', ' 请教 ',
+            botFace(d.helper, 22), historicalName(d.helper) || '同事', ' · ', d.summary || d.status);
           details.append(row);
         }
         if (progress) el.querySelector('.message-body').before(details);
         else el.append(details);
         if (progress?.plan) {
-          showPlan(details,progress,planChoices,{actorName:interrupted ? byId(progress.plan.actor)?.name : ''});
+          showPlan(details,progress,planChoices,{actorName:interrupted ? historicalName(progress.plan.actor) : ''});
           if (!steps.length && !progress.thinking && !progress.notes.length && !progress.route && !work.length) details.remove();
         }
         if (!interrupted && steps.some(s => s.tool === 'web_search' || s.tool === 'web_fetch' || ['读取网页','联网搜索'].includes(s.label))) {

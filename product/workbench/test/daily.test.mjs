@@ -2,7 +2,7 @@ import {discoverSkillCatalog,prepareSkillManifest} from '../engines/kodax/skills
 import { fixtureTools } from './fixture-tools.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, readdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, writeFile, rm, symlink } from 'node:fs/promises';
 import JSZip from 'jszip';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -193,13 +193,17 @@ test('群成员与职责联动，私聊可归档恢复，清空只作用于所�
   assert.throws(() => app.runDuty(duty), /成员关系/);
   app.updateGroup({ id: group, title: '编辑群', members: ['kbot', colleague] });
   assert.throws(() => app.archiveBot('kbot'), /不能归档/);
-  app.archiveBot(colleague);
-  assert.deepEqual(
-    app.snapshot().archived.map((x) => x.id),
-    [colleague]
-  );
+  app.setChatPinned({id:colleague,pinned:true});
+  await app.archiveBot(colleague);
+  const [archived]=app.snapshot(colleague).archived;
+  assert.equal(archived.messageCount,2);
+  assert.ok(archived.archivedAt>0);
+  assert.equal(archived.role,'');
+  const previousGroups=[{id:group,title:'编辑群'}];
+  assert.deepEqual(archived.previousGroups,previousGroups);
   assert.deepEqual(app.snapshot().chats.find((c) => c.id === group).members, ['kbot']);
-  app.restoreBot(colleague);
+  assert.deepEqual(app.restoreBot(colleague),{id:colleague,name:'编辑',pausedDutyCount:1,previousGroups});
+  assert.equal(app.snapshot().chats.find(c=>c.id===colleague).pinned,false);
   assert.equal(app.snapshot(colleague).messages.length, 2);
   app.clearChat(colleague);
   assert.equal(app.snapshot(colleague).messages.length, 0);
@@ -207,6 +211,110 @@ test('群成员与职责联动，私聊可归档恢复，清空只作用于所�
   app.deleteGroup(group);
   assert.ok(!app.snapshot().chats.some((c) => c.id === group));
   assert.equal(app.snapshot(group).duties.length, 0);
+});
+
+test('永久删除归档同事清除私聊、职责与记忆，保留群历史、用量及本机工作区',async t=>{
+  const resets=[];
+  const {app,connect,root}=await fixture(t,async turn=>{
+    if(turn.lightweight) return JSON.stringify({members:JSON.parse(turn.messages[0].content).fixed,discussion:false});
+    turn.onEvent({type:'usage',inputTokens:10});
+    return '核对完毕';
+  },{skillAdapter:{resetSession:key=>resets.push(key)}});
+  connect('common');
+  const id=app.saveBot({name:'编辑',mode:'full-access'});
+  const group=app.createGroup({title:'编辑组',members:[id,'kbot'],owner:id,charter:'由编辑跟进'});
+  await assert.rejects(async()=>app.deleteBot({id:'kbot'}),/常驻主 Bot/);
+  await assert.rejects(async()=>app.deleteBot({id}),/归档/);
+  await app.createDuty({bot:id,chat:group,goal:'跟进稿件'});
+  app.saveMemory({bot:id,topic:'稿件',content:'核对来源'});
+  await app.run({chat:id,text:'私聊任务'});
+  await app.run({chat:group,actor:id,text:'群内任务'});
+  const file=join(root,'bots',id,'保留.txt');
+  await mkdir(dirname(file),{recursive:true});
+  await writeFile(file,'原稿');
+  await app.archiveBot(id);
+  resets.length=0;
+  assert.deepEqual(await app.deleteBot({id}),{id,name:'编辑',workspaceDeleted:false});
+  assert.deepEqual(resets,[{botId:id}]);
+  const state=await app.desktopSnapshot(group);
+  assert.equal(state.deletedBotNames[id],'编辑');
+  assert.equal(state.archived.length,0);
+  assert.equal(state.profileDuties.some(d=>d.bot===id),false);
+  assert.equal(Object.hasOwn(state.enabledSkills,id),false);
+  assert.deepEqual(app.listMemories(id),[]);
+  assert.equal(app.snapshot(id).messages.length,0);
+  assert.equal(app.searchMessages({query:'私聊任务'}).length,0);
+  assert.equal(app.searchMessages({query:'核对完毕',chatId:group})[0].authorName,'编辑');
+  assert.equal(app.usageSummary().byBot.find(b=>b.bot===id).name,'编辑');
+  assert.ok(app.usageSummary().byBot.find(b=>b.bot===id).inputTokens>=20);
+  assert.equal(state.chats.find(c=>c.id===group).owner,'kbot');
+  assert.equal(await readFile(file,'utf8'),'原稿');
+});
+
+test('明确勾选工作区清理时仅删除本同事目录，拒绝指向目录外的工作区链接',async t=>{
+  const {app,root}=await fixture(t,async()=>'收到');
+  const id=app.saveBot({name:'可删除',mode:'full-access'});
+  const linked=app.saveBot({name:'目录链接',mode:'full-access'});
+  const workspace=join(root,'bots',id);
+  const outside=join(root,'模拟外部目录');
+  await mkdir(workspace,{recursive:true});
+  await mkdir(outside);
+  await writeFile(join(workspace,'草稿.txt'),'draft');
+  await writeFile(join(outside,'保留.txt'),'keep');
+  await symlink(outside,join(workspace,'外部链接'),'junction');
+  await symlink(outside,join(root,'bots',linked),'junction');
+  await app.archiveBot(id);
+  await app.archiveBot(linked);
+  assert.equal(await app.archivedWorkspaceBytes(id),5);
+  assert.deepEqual(await app.deleteBot({id,deleteWorkspace:true}),{id,name:'可删除',workspaceDeleted:true});
+  assert.ok(!(await readdir(join(root,'bots'))).includes(id));
+  await assert.rejects(app.deleteBot({id:linked,deleteWorkspace:true}),/工作区/);
+  assert.equal(app.snapshot().archived[0].id,linked);
+  assert.equal(await readFile(join(outside,'保留.txt'),'utf8'),'keep');
+});
+
+test('工作中的同事不能归档或删除，归档历史只读直至恢复',async t=>{
+  const entered=Promise.withResolvers(),finished=Promise.withResolvers();
+  const {app,connect}=await fixture(t,async()=>{entered.resolve();await finished.promise;return '已完成';});
+  connect('common');
+  const id=app.saveBot({name:'编辑',mode:'full-access'});
+  const run=app.run({chat:id,text:'保留这项工作'});
+  try {
+    await entered.promise;
+    assert.throws(()=>app.archiveBot(id),/停止|工作/);
+    await assert.rejects(app.deleteBot({id}),/停止|工作/);
+  } finally {finished.resolve();await run;}
+  await app.archiveBot(id);
+  await assert.rejects(async()=>app.clearChat(id),/归档/);
+  await assert.rejects(app.startNewTopic(id),/归档/);
+  assert.equal(app.snapshot(id).messages.length,2);
+  assert.deepEqual(app.snapshot(id).checkpoints,[]);
+});
+
+test('旧版归档同事升级并重开后仍可恢复，未知归档时间和退群记录不补造',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'kbot-legacy-archive-'));
+  const resets=[];
+  const open=()=>workbench({root,engine:{listProviders:()=>[],runTurn:async()=>'收到',resetSession:key=>resets.push(key)}});
+  let app=open();
+  t.after(async()=>{await app.close();await rm(root,{recursive:true,force:true});});
+  const id=app.saveBot({name:'旧同事',mode:'full-access'});
+  const bound=app.saveBot({name:'已有引擎绑定',mode:'full-access'});
+  app.setChatPinned({id,pinned:true});
+  await app.close();
+  const legacy=new DatabaseSync(join(root,'workbench.sqlite'));
+  try {
+    legacy.exec('DROP TABLE archived_bots; CREATE TABLE archived_bots(id TEXT PRIMARY KEY REFERENCES bots(id))');
+    legacy.prepare('INSERT INTO archived_bots VALUES(?)').run(id);
+    legacy.prepare('INSERT INTO archived_bots VALUES(?)').run(bound);
+    legacy.prepare('INSERT INTO kodax_sessions VALUES(?,?)').run(bound,'legacy-session');
+  } finally {legacy.close();}
+  app=open();
+  assert.equal(app.snapshot().archived[0].archivedAt,null);
+  await app.close();app=open();
+  assert.deepEqual(app.restoreBot(id),{id,name:'旧同事',pausedDutyCount:0,previousGroups:[]});
+  assert.equal(app.snapshot().chats.find(c=>c.id===id).pinned,false);
+  await app.deleteBot({id:bound});
+  assert.deepEqual(resets,[{botId:bound,root,sessionId:'legacy-session'}]);
 });
 
 test('手动试跑暂停的职责只执行一次，沿用原定期，删除后不再触发', async (t) => {

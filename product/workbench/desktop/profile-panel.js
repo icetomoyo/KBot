@@ -2,12 +2,13 @@ import {avatarStudio,portrait,randomLook} from './avatar-studio.js';
 import {focusHeaderAction} from './header-actions.js';
 import {capabilityPage} from './capability-page.js';
 import {savedGrants} from './saved-grants.js';
+import {size} from './usage-settings.js';
 import {shapes,colors} from './bot-avatar/appearance.js';
 import { filePanel } from './file-views.js';
 import {recoveryActions,reviewDescription} from './duty-recovery.js';
 import { dutyTrigger, nextDutyRun } from './duty-schedule.mjs';
 import { $, esc, call, state, selected, narrow, motion, drafts, action, notice, byId, current, avatar, chart, controls, field, area, select, option, botConnection, skillsOf } from "./view-elements.js";
-export function profilePanel({forms,refresh,clearComposer,openSettings,previewFile,recommendCapabilities}) {
+export function profilePanel({forms,refresh,switchChat,clearComposer,openSettings,previewFile,recommendCapabilities}) {
   let panelMode='', inspecting, drawerOpener, stopFiles, revealPaths;
   const profileDrafts=new Map();
   const {modal,confirmAction,botModelFields,bindBotModelFields,groupEditor,dutyEditor}=forms;
@@ -65,6 +66,45 @@ export function profilePanel({forms,refresh,clearComposer,openSettings,previewFi
     if(isConfig() && !dialog.open)dialog.showModal();
   }
   dialog.oncancel=e=>{e.preventDefault();panel('');};
+  async function restore(id) {
+    const receipt=await call('restoreBot',id);
+    await refresh();
+    if(!receipt)return;
+    const groups=receipt.previousGroups.map(g=>g.title).join('、');
+    modal('已恢复 '+receipt.name,'<p>'+receipt.pausedDutyCount+' 项长期职责仍处于暂停状态，可在资料页重新启用。</p>'+
+      (groups?'<p>归档前曾加入 '+esc(groups)+'。如需返回，请重新加入这些群。</p>':''),
+      ()=>{panel('');switchChat(id);},'打开私聊');
+  }
+  function archivedPeers(shell) {
+    if(!state.archived.length){panel('');return;}
+    const key=JSON.stringify(state.archived);
+    if(signature===key)return;
+    signature=key;
+    shell.replaceChildren();
+    for(const peer of state.archived) {
+      const card=document.createElement('section');card.className='config-card';
+      const title=document.createElement('header');
+      title.append(portrait(peer.id,peer,38),document.createTextNode(peer.name));
+      card.append(title);
+      const row=controls(card);
+      row.line(peer.role || '尚未设置职责');
+      row.line((peer.archivedAt?'归档于 '+new Date(peer.archivedAt).toLocaleString():'归档时间未知')+' · '+peer.messageCount+' 条私聊消息');
+      const usage=document.createElement('p');usage.textContent='正在估算工作区占用…';card.append(usage);
+      call('archivedWorkspaceBytes',peer.id).then(bytes=>{usage.textContent='工作区约 '+size(bytes);},
+        ()=>{usage.textContent='工作区占用暂不可用';});
+      row.button('查看记录',()=>{panel('');switchChat(peer.id);});
+      row.button('恢复 '+peer.name,()=>restore(peer.id));
+      row.button('永久删除',()=>modal('永久删除 '+peer.name+'？',
+        '<p>将永久清除该同事的资料、私聊记录、记忆、长期职责与能力配置。群聊历史发言和团队用量统计会保留。此操作无法撤销。</p>'+
+        '<label><input type="checkbox" name="deleteWorkspace"> 同时删除本机工作区目录（bots/'+esc(peer.id)+'/）</label>',
+        async values=>{
+          const result=await call('deleteBot',{id:peer.id,deleteWorkspace:values.deleteWorkspace==='on'});
+          drafts.delete(peer.id);
+          notice(result.warning || '已永久删除 '+result.name);
+        },'确认永久删除'));
+      shell.append(card);
+    }
+  }
   dialog.onclick=e=>{if(e.target===dialog){const r=dialog.getBoundingClientRect();if(e.clientX<r.left || e.clientX>=r.right || e.clientY<r.top || e.clientY>=r.bottom)panel('');}};
   function drawPanel(){
     if(!panelMode)return;
@@ -72,13 +112,10 @@ export function profilePanel({forms,refresh,clearComposer,openSettings,previewFi
     const shell=$('panel'),c=current(),b=byId(inspecting);
     if(!c)return;
     if(panelMode==='files' || panelMode==='restore'){
-      const priorBody=shell.querySelector('.config-content'), priorFocus=document.activeElement;
-    const scroll=priorBody?.scrollTop || 0;
-    const focusSwitch=priorBody?.contains(priorFocus) && priorFocus.getAttribute('role')==='switch' && priorFocus.getAttribute('aria-label');
-    shell.replaceChildren();$('profileActions').hidden=true;
+      $('profileActions').hidden=true;
       $('panelTitle').textContent=panelMode==='files'?(c.kind==='direct'?'工作区与会话文件':'群聊文件'):'已归档同事';
-      if(panelMode==='files'){stopFiles=filePanel(shell,c.id,previewFile,revealPaths);}
-      else for(const peer of state.archived)controls(shell).button('恢复 '+peer.name,()=>call('restoreBot',peer.id));
+      if(panelMode==='files'){shell.replaceChildren();stopFiles=filePanel(shell,c.id,previewFile,revealPaths);}
+      else archivedPeers(shell);
       return;
     }
     const duties=state.profileDuties.filter(d=>b?d.bot===b.id:d.chat===c.id);
@@ -276,5 +313,5 @@ export function profilePanel({forms,refresh,clearComposer,openSettings,previewFi
       }
     }
   }
-  return { panel, drawPanel, drawerFocus,resume, get mode(){return panelMode;} };
+  return { panel, drawPanel, drawerFocus,resume,restore, get mode(){return panelMode;} };
 }

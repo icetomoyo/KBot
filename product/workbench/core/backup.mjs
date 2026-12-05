@@ -66,9 +66,13 @@ export function backupData(root, guard, mcpBackup) {
       yield* walk(join(path,child), name+'/'+child);
     }
   }
+  async function workspaceSize(path) {
+    let bytes=0;
+    for await (const item of walk(path,'bots')) bytes+=Number(item.info?.size || 0);
+    return bytes;
+  }
   async function dataSummary() {
-    let workspaceBytes = 0;
-    for await (const item of walk(join(await realpath(root),'bots'),'bots')) workspaceBytes += Number(item.info?.size || 0);
+    const workspaceBytes=await workspaceSize(join(await realpath(root),'bots'));
     return {root, databaseBytes:Number((await lstat(database)).size), workspaceBytes,
       hasCredentials: (await Promise.all(credentialFiles.map(name=>optionalStat(join(root,name))))).some(stat=>stat?.isFile())};
   }
@@ -122,5 +126,5 @@ export function backupData(root, guard, mcpBackup) {
       await Promise.all([rm(temp,{force:true,recursive:true}),rm(output,{force:true})]);
     }
   }
-  return { dataSummary, exportBackup };
+  return { dataSummary, exportBackup, workspaceSize };
 }
