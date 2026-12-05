@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KBot · 提问交互示例</title>
+<style>
+  * {box-sizing:border-box}
+  body {margin:0;background:#f6f5f2;color:#242725;font:16px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+  main {max-width:760px;margin:5vh auto;padding:0 18px}
+  header,.row,footer {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  header {justify-content:space-between;border-bottom:1px solid #dadbd5;padding:10px 0}
+  h1,h2,p {margin:.4em 0} h1 {font-size:21px} h2 {font-size:20px}
+  button,input,textarea {font:inherit;color:inherit} button {cursor:pointer;background:white;border:1px solid #b9beb9;border-radius:7px;padding:5px 13px}
+  button:hover {border-color:#16804f} button:focus-visible,textarea:focus-visible {outline:3px solid #298763;outline-offset:2px}
+  button:disabled {opacity:.5;cursor:default} button[aria-expanded=true],.primary {background:#195f44;color:white;border-color:#195f44}
+  .muted,small {color:#58635e;font-size:14px} .row {margin:16px 0}
+  article {padding:18px 20px;background:white;border:1px solid #cdd4ce;border-radius:10px} [hidden] {display:none!important}
+  fieldset {margin:14px 0;padding:0;border:0} legend {font-size:19px;font-weight:650;margin:4px 0 8px}
+  label {display:block;border:1px solid #dddeda;border-radius:7px;padding:9px 12px;margin:7px 0;cursor:pointer}
+  label:has(input:checked) {background:#eef7f1;border-color:#448468} input {accent-color:#195f44} textarea {width:100%;padding:8px;border-radius:5px;border:1px solid #a3aaa6}
+  .link {border:0;background:transparent;color:#235d48;padding:4px 1px} .grow {flex:1} footer {margin-top:14px}
+  li {margin:.5em 0} #records {padding-left:22px} details {margin:8px 0}
+</style>
+<main>
+  <header><h1>开源项目管理员</h1><small>交互示例 · 不执行仓库操作</small></header>
+  <p>巡检发现 3 个仓库有同名标签冲突，另外还有一条职责建议待决定。</p>
+  <nav class="row" aria-label="待答事项"><strong id="count"></strong><span class="row" id="requests"></span></nav>
+  <article id="card" hidden>
+    <div class="row" style="margin-top:0"><small id="where"></small><span class="grow"></span><button class="link" id="fold">收起</button></div>
+    <details><summary>查看依据</summary><p class="muted" id="context"></p></details>
+    <fieldset id="field"><legend id="question"></legend><div id="options"></div></fieldset>
+    <textarea id="custom" hidden rows="2" aria-label="其他答复" placeholder="写下你的答复"></textarea>
+    <small id="summary" aria-live="polite"></small>
+    <footer><button id="prev">上一题</button><button class="link" id="skip">跳过此题</button><span class="grow"></span><button class="primary" id="submit"></button></footer>
+  </article>
+  <p role="status" id="status" class="muted"></p><ul id="records" aria-label="答复记录"></ul>
+  <button class="link" id="reset">重新体验</button>
+</main>
+<script>
+  const items=[
+    {id:'tags',title:'标签冲突',kind:'本轮提问',context:'labs-OO-Agents、opencode、open-design 的同名标签与远端指向不同。',
+      questions:[
+        {text:'这次遇到标签冲突，下一步怎么做？',options:['先核对远端标签来源','本次跳过并记录','逐仓决定']},
+        {text:'结果要汇总到哪里？',options:['回复当前会话','列入本次巡检报告']}
+      ]},
+    {id:'rules',title:'未跟踪文件',kind:'职责建议',context:'部分仓库仅含未跟踪文件。现行巡检规则遇到这类仓库就跳过更新。',
+      questions:[{text:'如何处理这条巡检规则建议？',options:['先列出会受影响的仓库','起草新规则，交我确认','维持现有规则']}]}
+  ];
+  const byId=id=>document.getElementById(id);
+  const drafts=new Map(),done=new Set();
+  let active=null;
+  let folded=false;
+  function titleFor(q,i){return q.options[i] ?? '其他答复'}
+  function answer(q,draft){
+    if(draft.choice==='custom')return draft.text.trim();
+    return Number.isInteger(draft.choice)?titleFor(q,draft.choice):'';
+  }
+  function show(item,focus=false){
+    active=item;if(item && folded){byId('status').textContent='';folded=false}
+    byId('count').textContent=(items.length-done.size)+' 项待答';byId('requests').replaceChildren();
+    for(const pending of items.filter(i=>!done.has(i.id))){
+      const b=document.createElement('button');b.textContent=pending.title;
+      b.setAttribute('aria-expanded',String(active===pending));b.setAttribute('aria-controls','card');
+      b.onclick=()=>show(pending,true);byId('requests').append(b);
+    }
+    byId('card').hidden=!item;if(!item)return;
+    const state=drafts.get(item.id),i=state.index,q=item.questions[i],value=state.answers[i];
+    byId('where').textContent=item.kind+' · '+(i+1)+' / '+item.questions.length;
+    byId('context').textContent=item.context;byId('question').textContent=q.text;
+    byId('options').replaceChildren();
+    [...q.options,'其他答复'].forEach((name,n)=>{
+      const label=document.createElement('label'),input=document.createElement('input');
+      const choice=n===q.options.length?'custom':n;
+      input.type='radio';input.name='selection';input.checked=value.choice===choice;
+      input.onchange=()=>{value.choice=choice;value.skipped=false;byId('custom').hidden=choice!=='custom';if(choice==='custom')byId('custom').focus();sync()};
+      label.append(input,' '+name);byId('options').append(label);
+    });
+    byId('custom').hidden=value.choice!=='custom';byId('custom').value=value.text;
+    byId('custom').oninput=e=>{value.text=e.target.value;sync()};
+    byId('prev').hidden=!i;byId('prev').onclick=()=>{state.index--;show(item,true)};
+    byId('skip').hidden=item.questions.length===1;
+    byId('skip').onclick=()=>{value.skipped=true;value.choice=null;value.text='';if(i<item.questions.length-1)state.index++;show(item,true)};
+    function sync(){
+      const answered=state.answers.filter((a,n)=>answer(item.questions[n],a)).length;
+      const skipped=state.answers.filter(a=>a.skipped).length;
+      byId('summary').textContent=item.questions.length>1?'已答 '+answered+' 题'+(skipped?'，已跳过 '+skipped+' 题':''):'';
+      byId('submit').textContent=i<item.questions.length-1?'下一题':item.kind==='职责建议'?'提交决定':skipped?(answered?'提交已答项':'跳过整组'):'提交回答';
+      byId('submit').disabled=!value.skipped && !answer(q,value);
+    }
+    sync();
+    byId('submit').onclick=()=>{
+      if(i<item.questions.length-1){state.index++;show(item,true);return}
+      done.add(item.id);const li=document.createElement('li');
+      li.textContent=item.title+' · '+item.questions.map((part,n)=>part.text+' '+(answer(part,state.answers[n]) || '已跳过')).join(' ／ ');
+      byId('records').append(li);const next=items.find(x=>!done.has(x.id));
+      const receipt=item.id==='tags'?'已将答案交回原回合。':value.choice===2?'已按现有规则结案。':'已受理：'+answer(q,value)+'。';
+      byId('status').textContent=receipt+(next?'还有 1 项待答。':'全部已处理。');
+      show(next || null,true);if(!next)byId('reset').focus();
+    };
+    if(focus){byId('question').tabIndex=-1;byId('question').focus()}
+  }
+  function collapse(){const last=active;folded=true;show(null);byId('status').textContent='已收起，答题草稿保留。';
+    [...byId('requests').children].find(b=>b.textContent===last?.title)?.focus()}
+  byId('fold').onclick=collapse;
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.isComposing&&e.keyCode!==229&&active){e.preventDefault();collapse()}});
+  function reset(){done.clear();drafts.clear();for(const item of items)drafts.set(item.id,{index:0,answers:item.questions.map(()=>({text:'',choice:null,skipped:false}))});
+    byId('records').replaceChildren();byId('status').textContent='';show(items[0])}
+  byId('reset').onclick=reset;reset();
+</script>
+</html>
