@@ -4,7 +4,7 @@ function localSlot(day, offset, time) {
   return new Date(day.getFullYear(), day.getMonth(), day.getDate() + offset, hour, minute);
 }
 
-function windowBounds(window, day, offset) {
+export function windowBounds(window, day, offset) {
   const start = localSlot(day, offset, window.start);
   if (window.weekdays && !window.weekdays.includes(start.getDay())) return null;
   const overnight = window.start > window.end;

@@ -211,10 +211,12 @@ export function duties(
   async function recoveryTriggers(duty) {
     const triggers=JSON.parse(duty.triggers);
     await refreshMarkers(duty,triggers);
+    // Legacy single recurring duties restart on their next future slot. In a
+    // union, the interrupted tick already advanced the slots that it claimed.
+    const [only]=triggers;
     const now=clock();
-    for(const t of triggers) {
-      if(t.due!=null && t.due<=now) advance(t,now);
-    }
+    if(triggers.length===1 && ['timer','schedule'].includes(only.kind) && only.due!=null && only.due<=now)
+      advance(only,now);
     return triggers;
   }
   function triggerFieldsForStore(triggers) {

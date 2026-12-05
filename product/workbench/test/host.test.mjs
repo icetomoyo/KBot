@@ -165,6 +165,40 @@ test('职责中断现场按职责隔离并脱敏，核对实际产物后仅补�
   app=reopen();phase='complete';await app.recoverDuty({id,mode:'verify_resume'});assert.equal(calls,4);
 });
 
+for(const mode of ['verify_resume','skip_resume']) test(mode+' 只处理已认领的中断提醒，其他待办按错过策略合并',async t=>{
+  const root=await profile(),file=join(root,'交接.md');
+  await writeFile(file,'第一项已完成');
+  let now=+new Date(2026,11,4,9),calls=0;
+  const at=hour=>+new Date(2026,11,4,hour);
+  const engine={nativeTools:fixtureTools,listProviders:()=>[],async runTurn(turn){
+    calls++;
+    if(calls===1) throw Error('首项中断');
+    if(turn.tools.some(tool=>tool.name==='duty_verify_state')){
+      await tool(turn,'read_file',{path:file});
+      await tool(turn,'duty_verify_state',{outcome:'complete',reason:'交接已完成'});
+      now=at(13);return '已核对第一项';
+    }
+    return '[静默]';
+  }};
+  const app=workbench({root,engine,clock:()=>now});
+  t.after(()=>app.close());connect(app,'recovery');
+  const id=await app.createDuty({chat:'kbot',bot:'kbot',goal:'逐项交接',missed:'merge',triggers:[
+    {kind:'once',at:at(10)},{kind:'once',at:at(12)},{kind:'schedule',frequency:'daily',time:'11:00'}
+  ]});
+  now=at(10);await app.tick();
+  const duty=()=>app.snapshot().duties[0];
+  assert.equal(duty().state,'待核对');
+  now=at(mode==='verify_resume'?11:13);
+  await app.recoverDuty({id,mode});
+  assert.equal(duty().triggers[1].firedAt,undefined);
+  assert.equal(duty().due,at(11));
+  const before=calls;
+  await app.tick();await app.tick();
+  assert.equal(calls,before+1);
+  assert.equal(duty().triggers[1].firedAt,at(13));
+  assert.equal(duty().due,+new Date(2026,11,5,11));
+});
+
 test('核对回合尚在只读阶段就关闭，重启也须再次由用户恢复',async t=>{
   const root=await profile(),entered=Promise.withResolvers();
   let calls=0;

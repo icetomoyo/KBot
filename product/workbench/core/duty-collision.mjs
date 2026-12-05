@@ -1,5 +1,5 @@
 import { relative } from 'node:path';
-import { nextDue } from './duty-time.mjs';
+import { nextDue, windowBounds } from './duty-time.mjs';
 
 const allDays=[0,1,2,3,4,5,6];
 const workdays=[1,2,3,4,5];
@@ -36,6 +36,30 @@ function shareSlot(a,b) {
   return false;
 }
 
+function fixedMeetsLocal(fixed,local) {
+  // Compare real instants over two full years from the first shared active date.
+  // Wall time and a rolling interval can change relative phase when clocks shift.
+  const from=Math.max(fixed.due,local.due);
+  const first=nextDue(fixed,from-1),step=period(fixed);
+  const horizon=new Date(from);
+  horizon.setFullYear(horizon.getFullYear()+2);
+  if(step>=dayMs) {
+    for(let at=first;at<=horizon;at+=step) if(nextDue(local,at-1)===at) return true;
+  } else if(local.kind==='schedule') {
+    for(let at=nextDue(local,from-1);at<=horizon;at=nextDue(local,at))
+      if((at-first)%step===0) return true;
+  } else {
+    const day=new Date(from);
+    const fixedSlots={start:first,end:+horizon,step};
+    const days=Math.ceil((horizon-from)/dayMs);
+    for(let offset=-1;offset<=days+1;offset++) {
+      const bounds=windowBounds(local.window,day,offset);
+      if(bounds && shareSlot(fixedSlots,{...bounds,step:period(local)})) return true;
+    }
+  }
+  return false;
+}
+
 function overlappingRules(a,b) {
   if(a.kind==='watch' || b.kind==='watch')
     return a.kind===b.kind && relative(a.path,b.path)==='';
@@ -45,17 +69,8 @@ function overlappingRules(a,b) {
   }
   const isFixed=t=>t.kind==='timer' && !t.window;
   if(isFixed(a) && isFixed(b)) return (a.due-b.due)%gcd(period(a),period(b))===0;
-  if(isFixed(a) || isFixed(b)) {
-    const [fixed,local]=isFixed(a)?[a,b]:[b,a];
-    const date=new Date(fixed.due);
-    const phase=date.getDay()*dayMs+((date.getHours()*60+date.getMinutes())*60+date.getSeconds())*1000+date.getMilliseconds();
-    // A rolling interval visits exactly these residues on the local weekly grid.
-    const step=gcd(period(fixed),7*dayMs);
-    return weeklySlots(local).some(slot=>{
-      const first=slot.start+((phase-slot.start)%step+step)%step;
-      return shareSlot(slot,{start:first,end:slot.end,step});
-    });
-  }
+  if(isFixed(a)) return fixedMeetsLocal(a,b);
+  if(isFixed(b)) return fixedMeetsLocal(b,a);
   const other=weeklySlots(b);
   return weeklySlots(a).some(x=>other.some(y=>shareSlot(x,y)));
 }

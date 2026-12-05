@@ -8,9 +8,9 @@ import {workbench} from '../core/workbench.mjs';
 import {fixtureTools} from './fixture-tools.mjs';
 import {fixtureDocx} from './document-fixtures.mjs';
 
-async function setup(t,runTurn,emit) {
+async function setup(t,runTurn,emit,clock) {
   const root=await mkdtemp(join(tmpdir(),'kbot-team-operations-'));
-  const app=workbench({root,emit,engine:{listProviders:()=>[],nativeTools:fixtureTools,runTurn}});
+  const app=workbench({root,emit,clock,engine:{listProviders:()=>[],nativeTools:fixtureTools,runTurn}});
   t.after(()=>app.close());
   app.saveConnection({name:'本地测试',model:'text',protocol:'openai',baseUrl:'http://localhost:19000',apiKey:'fixture-key'});
   app.saveBot({id:'kbot',name:'KBot',mode:'full-access'});
@@ -136,6 +136,26 @@ test('审批后新建职责按单次、日历与不同周期的实际槽位拦�
   await assert.rejects(create('固定间隔日历交班',{kind:'schedule',frequency:'daily',times:['10:20']}),collision);
   await create('相位错开',{kind:'timer',seconds:1800,firstAt:at+1000*7});
   assert.ok(fixed);
+});
+
+test('跨夏令时固定间隔按实际时刻核对日历和时段规则',async t=>{
+  const original=process.env.TZ;
+  process.env.TZ='America/New_York';
+  t.after(()=>{if(original===undefined) delete process.env.TZ; else process.env.TZ=original;});
+  let args;
+  const now=+new Date(2026,2,7,8),firstAt=+new Date(2026,2,7,9);
+  const {app}=await setup(t,turn=>call(turn,'manage_duty',args),undefined,()=>now);
+  const create=(goal,rule)=>{
+    args={action:'create',goal,triggers:[rule]};
+    return app.run({chat:'kbot',text:'安排 '+goal});
+  };
+  const id=await create('固定二十四小时',{kind:'timer',seconds:86400,firstAt});
+  assert.equal(firstAt+86400000,+new Date(2026,2,8,10));
+  await assert.rejects(create('每天十点',{kind:'schedule',frequency:'daily',time:'10:00'}),{code:'E_DUTY_ACTION'});
+  await assert.rejects(create('周日十点交接',{kind:'timer',seconds:7200,window:{start:'10:00',end:'11:00',weekdays:[0]}}),{code:'E_DUTY_ACTION'});
+  app.toggleDuty({id,enabled:false});
+  await create('每七天周六交接',{kind:'timer',seconds:7*86400,firstAt});
+  await create('周日十点无交集',{kind:'schedule',frequency:'weekly',weekdays:[0],time:'10:00'});
 });
 
 test('私聊查群、转发交付、群内点名回应，回看附件并限制非成员和递归通知',async t=>{
