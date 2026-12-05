@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { link, mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
@@ -9,12 +9,12 @@ import { dutyTrigger } from '../desktop/duty-schedule.mjs';
 import { openStore } from '../core/store.mjs';
 import { engineRegistry } from '../engines/registry.mjs';
 
-async function setup(t, prepare) {
+async function setup(t, prepare, respond = ()=>'[静默]') {
   const root=await mkdtemp(join(tmpdir(),'kbot-long-term-'));
   prepare?.(root);
   const log=[]; let now=+new Date(2026,11,4,9,1); // Friday, local time
   const adapter=id=>({id,name:id,capabilities:{providerManaged:false},async runTurn(turn){
-    log.push(turn); return '[静默]';
+    log.push(turn); return respond(turn);
   }});
   const opts={root,engines:engineRegistry([adapter('kodax'),adapter('cli')]),clock:()=>now};
   let app=workbench(opts);
@@ -88,6 +88,116 @@ test('一条职责合并同刻日历规则，保留各自的下次时间，跨�
   s.at(8,0,0);await s.app.tick({wake:true});assert.equal(s.log.length,2);
   assert.equal(duty().due,local(8,10));
 });
+test('活跃时段按起点对齐，含两端和跨夜星期，窗口外唤醒不补跑',async t=>{
+  const s=await setup(t), local=(day,h,m=0)=>+new Date(2026,11,day,h,m);
+  const id=await s.app.createDuty({bot:'kbot',chat:'kbot',goal:'时段巡检',kind:'timer',seconds:7200,
+    window:{start:'10:00',end:'18:00'},firstAt:local(4,11)});
+  const duty=()=>s.app.snapshot().duties[0];
+  assert.equal(duty().due,local(4,12));
+  assert.equal(dutyTrigger(duty()),'每日 10:00–18:00 每 2 小时');
+  for(const hour of [12,14,16,18]) {s.at(4,hour,0);await s.app.tick();}
+  assert.equal(s.log.length,4);
+  assert.equal(duty().due,local(5,10));
+  s.at(5,18,1);await s.app.tick({wake:true});
+  assert.equal(s.log.length,4);
+  assert.equal(duty().due,local(6,10));
+  await s.app.updateDuty({id,triggers:[{kind:'timer',seconds:7200,window:{start:'22:00',end:'06:00',weekdays:[1,5]}}]});
+  assert.equal(duty().due,local(7,22));
+  s.at(8,6,0);await s.app.tick({wake:true});
+  assert.equal(s.log.length,5);
+  assert.equal(duty().due,local(11,22));
+  await assert.rejects(s.app.updateDuty({id,window:{start:'06:00',end:'06:00'}}));
+  await assert.rejects(s.app.updateDuty({id,window:{start:'06:00',end:'12:00',weekdays:[7]}}));
+});
+test('单次提醒到期或跳过后结案，试跑保留终态，重设后可再次运行',async t=>{
+  const s=await setup(t), local=hour=>+new Date(2026,11,4,hour);
+  const id=await s.app.createDuty({bot:'kbot',chat:'kbot',goal:'提醒',kind:'once',at:local(10)});
+  const duty=()=>s.app.snapshot().duties.find(d=>d.id===id);
+  assert.equal(duty().due,local(10));
+  assert.match(dutyTrigger(duty()),/一次性.*10:00/);
+  s.at(4,10,0);await s.app.tick();s.reopen();await s.app.tick();
+  assert.equal(s.log.length,1);
+  assert.equal(duty().triggers[0].firedAt,local(10));
+  assert.equal(duty().due,null);
+  assert.equal(duty().state,'已完成');
+  assert.equal(duty().enabled,0);
+  assert.match(dutyTrigger(duty()),/已完成.*10:00/);
+  assert.throws(()=>s.app.toggleDuty({id,enabled:true}),/重新.*触发/);
+  s.app.toggleDuty({id,enabled:false});
+  await s.app.runDuty(id);
+  assert.equal(s.log.length,2);
+  assert.equal(duty().state,'已完成');
+  assert.equal(duty().enabled,0);
+  await assert.rejects(s.app.updateDuty({id,at:local(9)}),/晚于/);
+  await s.app.updateDuty({id,at:local(12),missed:'skip'});
+  s.app.toggleDuty({id,enabled:true});
+  assert.equal(duty().state,'就绪');
+  s.at(4,13,0);await s.app.tick({wake:true});
+  assert.equal(s.log.length,2);
+  assert.equal(duty().state,'已完成');
+  assert.equal(duty().triggers[0].firedAt,local(13));
+  assert.equal(s.app.teamOverview().duties[0].category,'已完成');
+});
+test('单次提醒中断后保留核对现场，跳过本次后结案',async t=>{
+  const s=await setup(t,undefined,()=>{throw Error('连接中断')});
+  const id=await s.app.createDuty({bot:'kbot',chat:'kbot',goal:'中断提醒',kind:'once',at:+new Date(2026,11,4,10)});
+  s.at(4,10,0);await s.app.tick();s.reopen();await s.app.tick({wake:true});
+  const duty=()=>s.app.snapshot().duties[0];
+  assert.equal(duty().state,'待核对');
+  assert.equal(duty().enabled,0);
+  assert.equal(s.log.length,1);
+  await s.app.recoverDuty({id,mode:'skip_resume'});
+  assert.equal(duty().state,'已完成');
+  assert.equal(duty().enabled,0);
+  assert.equal(duty().due,null);
+});
+test('正在执行单次提醒时暂停，仍需核对已消费的提醒',async t=>{
+  const entered=Promise.withResolvers();
+  const s=await setup(t,undefined,async turn=>{
+    entered.resolve();
+    await new Promise(resolve=>turn.signal.addEventListener('abort',resolve,{once:true}));
+    throw Error('用户暂停');
+  });
+  const id=await s.app.createDuty({bot:'kbot',chat:'kbot',goal:'提醒',kind:'once',at:+new Date(2026,11,4,10)});
+  s.at(4,10,0);
+  const tick=s.app.tick();
+  await entered.promise;
+  s.app.toggleDuty({id,enabled:false});await tick;
+  assert.equal(s.app.snapshot().duties[0].state,'待核对');
+  await s.app.recoverDuty({id,mode:'skip_resume'});
+  assert.equal(s.app.snapshot().duties[0].state,'已完成');
+});
+test('多路径监听与定时同刻只执行一次，恢复时重采所有路径',async t=>{
+  const s=await setup(t),a=join(s.root,'一.txt'),b=join(s.root,'二.txt');
+  const id=await s.app.createDuty({bot:'kbot',chat:'kbot',goal:'巡检',missed:'skip',triggers:[
+    {kind:'once',at:+new Date(2026,11,4,10)},{kind:'watch',path:a},{kind:'watch',path:b},
+    {kind:'schedule',frequency:'daily',time:'10:00'}
+  ]});
+  const duty=()=>s.app.snapshot().duties[0];
+  await writeFile(a,'a');await writeFile(b,'bb');s.at(4,10,0);await s.app.tick();await s.app.tick();
+  assert.equal(s.log.length,1);
+  const prompt=s.log[0].messages.at(-1).content;
+  assert.ok(prompt.includes(a) && prompt.includes(b));
+  assert.equal(duty().state,'就绪');
+  assert.equal(duty().due,+new Date(2026,11,5,10));
+  assert.notEqual(duty().triggers[1].marker,duty().triggers[2].marker);
+  const before=duty().triggers;
+  await writeFile(b,'changed alone');s.at(5,11,0);await s.app.tick({wake:true});
+  assert.equal(s.log.length,2);
+  assert.equal(duty().triggers[1].marker,before[1].marker);
+  assert.notEqual(duty().triggers[2].marker,before[2].marker);
+  await rm(b);await link(join(s.root,'workbench.sqlite'),b);
+  await writeFile(a,'changed before review');await s.app.tick();
+  assert.equal(duty().state,'待核对');assert.match(duty().reviewNote,/私有/);
+  assert.equal(s.log.length,2);
+  await rm(b);await writeFile(b,'safe again');
+  await s.app.recoverDuty({id,mode:'skip_resume'});await s.app.tick();
+  assert.equal(duty().state,'就绪');assert.equal(s.log.length,2);
+  s.app.toggleDuty({id,enabled:false});await writeFile(a,'changed during pause');
+  await s.app.toggleDuty({id,enabled:true});await s.app.tick();
+  assert.equal(s.log.length,2);
+  await writeFile(a,'now active');await s.app.tick();assert.equal(s.log.length,3);
+});
 test('directory watch observes nested creates, size changes and removals, ignores private files and dependencies',async t=>{
   const s=await setup(t),dir=join(s.root,'materials'), path=join(dir,'notes','one.txt');
   await mkdir(join(dir,'notes'),{recursive:true});
@@ -97,6 +207,28 @@ test('directory watch observes nested creates, size changes and removals, ignore
   await writeFile(path,'one');await s.app.tick();await writeFile(path,'extended');await s.app.tick();
   await rm(path);await s.app.tick();await s.app.tick();assert.equal(s.log.length,3);
   await assert.rejects(s.app.createDuty({bot:'kbot',chat:'kbot',goal:'禁止',kind:'watch',path:join(dir,'auth.json')}));
+});
+test('混合监听重新启用遇到私有路径需核对，并发编辑优先于旧指纹',async t=>{
+  const s=await setup(t),path=join(s.root,'观察.txt');
+  const id=await s.app.createDuty({bot:'kbot',chat:'kbot',goal:'巡检',triggers:[
+    {kind:'timer',seconds:60},{kind:'watch',path}
+  ]});
+  const duty=()=>s.app.snapshot().duties[0];
+  await s.app.toggleDuty({id,enabled:false});
+  await link(join(s.root,'workbench.sqlite'),path);
+  await assert.rejects(s.app.toggleDuty({id,enabled:true}),/私有/);
+  assert.equal(duty().state,'待核对');
+  assert.match(duty().reviewNote,/私有/);
+  await rm(path);await writeFile(path,'v1');
+  await s.app.recoverDuty({id,mode:'skip_resume'});
+  await writeFile(path,'longer v2');
+  const tick=s.app.tick();
+  await s.app.updateDuty({id,goal:'新目标'});
+  await tick;
+  assert.equal(s.log.length,0);
+  await s.app.tick();
+  assert.equal(s.log.length,1);
+  assert.match(s.log[0].messages.at(-1).content,/新目标/);
 });
 test('编辑定时职责时留空首次执行保持相位，替换多规则时仅重排修改项',async t=>{
   const s=await setup(t),local=(h,m,sec)=>+new Date(2026,11,4,h,m,sec);

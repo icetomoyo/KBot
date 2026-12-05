@@ -15,7 +15,7 @@ export function teamOperations({s,bot,active,queue,assignments,stop,drain,change
     if(!duty || !bot(duty.bot) || !s.one('SELECT 1 FROM chats,json_each(members) WHERE chats.id=? AND value=?',duty.chat,duty.bot))
       throw invalid('职责或负责人不可用');
     if(dutyVersion(duty)!==expected) throw invalid('职责设置已变化，请核对后再试跑。');
-    if(!['就绪','已暂停','待补查'].includes(duty.state)) throw invalid('职责正在执行或等待核对');
+    if(!['就绪','已暂停','待补查','已完成'].includes(duty.state)) throw invalid('职责正在执行或等待核对');
     const queued=s.one("SELECT id FROM queued_inputs WHERE chat=? AND json_extract(payload,'$.dutyRun')=? AND json_extract(payload,'$.expected')=?",duty.chat,id,expected);
     if(queued) return {id,chat:duty.chat,bot:duty.bot,status:'已排队'};
     const result=enqueue(duty.chat,{dutyRun:id,expected},'立即试跑：'+duty.goal);

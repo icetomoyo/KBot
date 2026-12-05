@@ -27,6 +27,7 @@ import { botAdministration } from './bot-admin.mjs';
 import { previewFile } from './file-preview.mjs';
 import { completeNames } from './local-tools.mjs';
 import { duties } from './duties.mjs';
+import { watchPaths } from './duty-triggers.mjs';
 import { chatManagement } from './chat-management.mjs';
 import { chatRedactor } from './chat-redaction.mjs';
 import { chatState } from './chat-state.mjs';
@@ -382,7 +383,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       turnId:entry.turnId, progress:entry.progress });
   }
   function reviewSummary(d){
-    d={...d,triggers:JSON.parse(d.triggers || '[]').map(t=>t.kind==='watch'?{...t,path:auth.redact(t.path)}:t)};
+    d={...d,path:auth.redact(d.path),triggers:JSON.parse(d.triggers || '[]').map(t=>t.kind==='watch'?{...t,path:auth.redact(t.path)}:t)};
     if(d.state!=='待核对')return d;
     const {reason,at,outputs,steps}=work.interruption(d);
     return {...d,interruption:{reason,at,fileCount:outputs.length,stepCount:steps.length}};
@@ -442,7 +443,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     const turnId = randomUUID();
     const goal = auth.redact(scheduled?.goal || assignment?.goal || address || '').trim().split(/\r?\n/,1)[0].slice(0,200);
     const finished=Promise.withResolvers();
-    active.set(id, { controller, finished:finished.promise, turnId, goal, duty: scheduled?.id, recoveringDuty:!!scheduled?.recovery, assignment:assignment?.id, participants: new Set([actor]) });
+    const reviewOnStop=!!scheduled?.recovery || ['执行中','已完成'].includes(scheduled?.state);
+    active.set(id, { controller, finished:finished.promise, turnId, goal, duty: scheduled?.id, reviewOnStop, assignment:assignment?.id, participants: new Set([actor]) });
     const routing = route && !audience?.members.length;
     live.set(id, { chat: id, turnId, bot: routing ? null : actor, label: scheduled ? '正在启动长期职责' : routing ? '正在选择接单同事' : '正在等待模型响应',
       phase: 'connecting', started: clock(), steps: [], text: '', progress:{notes:[],thinking:false} });
@@ -772,7 +774,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         return await run({
           chat: d.chat,
           actor: d.bot,
-          text: d.goal + (d.path ? '\n观察文件 ' + d.path : ''),
+          text: [d.goal,...watchPaths(d).map(path=>'观察文件 '+path)].join('\n'),
           scheduled: {...d,workId,recovery},
         });
       } catch (error) {
@@ -807,14 +809,18 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   function toggleDuty({ id, enabled }) {
       const d = s.one('SELECT * FROM duties WHERE id=?', id);
       if (!d) throw Error('找不到职责');
+      if(d.state==='已完成') {
+        if(enabled) throw Error('请先编辑职责，重新指定触发时间');
+        return;
+      }
       const task=active.get(d.chat);
-      if(task?.duty===id && task.recoveringDuty){
+      if(task?.duty===id && task.reviewOnStop){
         if(!enabled)task.controller.abort();
         return;
       }
       if(d.state==='待核对')return enabled?scheduler.recover({id,mode:'skip_resume'}):undefined;
       if(enabled)validateDutyOwner(d);
-      if(enabled && !d.enabled && d.kind==='watch')return scheduler.resumeWatch(d);
+      if(enabled && !d.enabled && watchPaths(d).length)return scheduler.resumeWatch(d);
       if (active.get(d.chat)?.duty === id) active.get(d.chat).controller.abort();
       s.run(
         'UPDATE duties SET enabled=?,state=? WHERE id=?',

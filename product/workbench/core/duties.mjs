@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { dutyDue, fingerprint, nextDue, primaryProjection, triggerDefinition } from './duty-triggers.mjs';
+import { allConsumed, dutyDue, fingerprint, primaryProjection, triggerDefinition } from './duty-triggers.mjs';
+import { nextDue, withinWindow } from './duty-time.mjs';
 
 const triggerFields={
-  timer:['seconds','firstAt'],
+  timer:['seconds','firstAt','window'],
+  once:['at'],
   schedule:['frequency','time','times','weekday','weekdays'],
   watch:['path']
 };
@@ -57,7 +59,11 @@ export function duties(
       ids.add(id);
       if(prior && sameRule(definition,prior)) result.push(prior);
       else if(definition.kind==='watch') result.push({id,...definition,marker:await fingerprint(definition.path,guard)});
-      else result.push({id,...definition,due:nextDue(definition,now)});
+      else {
+        const due=nextDue(definition,now);
+        if(due==null) throw Error('单次提醒时间应晚于现在');
+        result.push({id,...definition,due});
+      }
     }
     return result;
   }
@@ -100,8 +106,11 @@ export function duties(
     const triggers=patch.triggers!==undefined || flatFields.some(f=>f in patch) ? await rulesFor(patch,previous) : previous;
     if(JSON.stringify(get())!==JSON.stringify(old)) throw Error('职责已变化，请重新核对');
     const {kind,period,path,marker,calendar}=primaryProjection(triggers);
-    store.run('UPDATE duties SET goal=?,kind=?,period=?,path=?,missed=?,calendar=?,due=?,marker=?,triggers=? WHERE id=?',
-      goal.trim(),kind,period,path,missed,calendar,dutyDue(triggers),marker,JSON.stringify(triggers),id);
+    let {state,enabled}=old;
+    if(state!=='待核对' && allConsumed(triggers)) { state='已完成'; enabled=0; }
+    else if(state==='已完成') { state='就绪'; enabled=1; }
+    store.run('UPDATE duties SET goal=?,kind=?,period=?,path=?,missed=?,calendar=?,due=?,marker=?,triggers=?,state=?,enabled=? WHERE id=?',
+      goal.trim(),kind,period,path,missed,calendar,dutyDue(triggers),marker,JSON.stringify(triggers),state,enabled,id);
     notify();
     return id;
   }
@@ -114,58 +123,44 @@ export function duties(
         "SELECT * FROM duties WHERE enabled=1 AND state IN ('就绪','待补查')"
       )) {
         if (busy(d.chat) && !(wake && d.missed==='skip')) continue;
-        const now = clock();
         const triggers=JSON.parse(d.triggers);
-        let run=d.state==='待补查', changed=false;
+        let changed=false;
         try {
-          for(const t of triggers) {
-            if(t.kind==='watch') {
-              const marker=await fingerprint(t.path,guard);
-              if(closing()) return;
-              if(marker!==t.marker) {
-                t.marker=marker;changed=true;
-                if(!(wake && d.missed==='skip')) run=true;
-              }
-            } else if(t.due<=now) {
-              const late=now-t.due;
-              const grace=t.kind==='timer'?Math.round(t.seconds*1000):60000;
-              if(d.missed==='merge' || (!(wake && late>0) && late<grace)) run=true;
-              t.due=nextDue(t,now);changed=true;
-            }
+          changed=await refreshMarkers(d,triggers);
+        } catch {
+          if(closing())return;
+          continue;
+        }
+        if(closing()) return;
+        const now=clock();
+        // A legacy lone watch skips changes accumulated during sleep. In a union
+        // a changed watch can independently trigger even if all timed slots skip.
+        let run=changed && !(wake && d.missed==='skip' && triggers.length===1);
+        if(d.state==='待补查' && triggers.some(t=>t.kind==='watch' || (t.due!=null && (!t.window || withinWindow(t.window,now))))) run=true;
+        let claimingOnce=false;
+        for(const t of triggers) {
+          if(t.due==null || t.due>now) continue;
+          const late=now-t.due;
+          const grace=t.kind==='timer'?Math.round(t.seconds*1000):60000;
+          if((!t.window || withinWindow(t.window,now)) &&
+            (d.missed==='merge' || (!(wake && late>0) && late<grace))) {
+            run=true;
+            if(t.kind==='once') claimingOnce=true;
           }
-        } catch(e) {
-          if(closing()) return;
-          if(JSON.stringify(store.one('SELECT * FROM duties WHERE id=?',d.id))!==JSON.stringify(d)) continue;
-          store.run("UPDATE duties SET state='待核对',enabled=0,reviewNote=? WHERE id=?",e.code==='E_PRIVATE_PATH'?'观察路径属于工作台私有范围。':'无法读取观察范围，请核对目录和访问权限。',d.id);
-          store.append(d.chat,'system','观察已暂停：'+(e.code==='E_PRIVATE_PATH'?'路径属于工作台私有范围。':'请核对目录范围和访问权限。'));
-          notify();continue;
+          advance(t,now);changed=true;
         }
         if(!changed && !run || run && busy(d.chat)) continue;
         if (JSON.stringify(store.one('SELECT * FROM duties WHERE id=?',d.id))!==JSON.stringify(d)) continue;
-        const skip=!run;
+        const completed=!run && allConsumed(triggers);
+        // A claimed reminder must be reviewed after a crash, even before the first tool call.
+        const state=run ? (claimingOnce ? '执行中' : '巡查中') : completed ? '已完成' : '就绪';
         const result = store.run(
-          'UPDATE duties SET state=?,due=?,marker=?,triggers=? WHERE id=? AND enabled=1 AND state=?',
-          skip ? '就绪' : '巡查中',dutyDue(triggers),primaryProjection(triggers).marker,JSON.stringify(triggers),d.id,d.state
+          'UPDATE duties SET state=?,enabled=?,due=?,marker=?,triggers=? WHERE id=? AND enabled=1 AND state=?',
+          state,Number(!completed),...triggerFieldsForStore(triggers),d.id,d.state
         );
-        if (!result.changes || skip) continue;
-        started.push(
-          (async () => {
-            try {
-              await dispatch(d);
-              store.run(
-                "UPDATE duties SET state='就绪' WHERE id=? AND state IN ('巡查中','执行中')",
-                d.id
-              );
-            } catch {
-              if (!closing())
-                store.run(
-                  "UPDATE duties SET state='待核对',enabled=0 WHERE id=? AND state IN ('巡查中','执行中')",
-                  d.id
-                );
-            }
-            notify();
-          })()
-        );
+        if (!result.changes) continue;
+        if (run) started.push(executeNow({...d,state,triggers:JSON.stringify(triggers)}).catch(()=>{}));
+        else notify();
       }
     } finally {
       ticking = false;
@@ -175,28 +170,58 @@ export function duties(
   async function runNow(id,claim) {
     const duty = store.one('SELECT * FROM duties WHERE id=?', id);
     if (!duty) throw Error('找不到职责');
-    if (busy(duty.chat) || !['就绪', '已暂停', '待补查'].includes(duty.state))
+    if (busy(duty.chat) || !['就绪', '已暂停', '待补查', '已完成'].includes(duty.state))
       throw Error('请先结束当前工作，或核对上次结果');
     store.atomic(()=>{
       claim?.();
-      store.run("UPDATE duties SET state='巡查中' WHERE id=?", id);
+      store.run('UPDATE duties SET state=? WHERE id=?',duty.state==='已完成'?'执行中':'巡查中',id);
     });
     return executeNow(duty);
   }
-  async function refreshed(duty) {
-    const triggers=JSON.parse(duty.triggers),now=clock();
-    for(const t of triggers) {
-      if(t.kind==='watch') t.marker=await fingerprint(t.path,guard);
-      else if(t.due<=now) t.due=nextDue(t,now);
+  function advance(t,now) {
+    if(t.kind==='once') {
+      t.firedAt=now;
+      delete t.due;
+    } else t.due=nextDue(t,now);
+  }
+  async function refreshMarkers(duty,triggers) {
+    let changed=false;
+    try {
+      for(const t of triggers) {
+        if(t.kind!=='watch') continue;
+        const marker=await fingerprint(t.path,guard);
+        if(t.marker!==marker) changed=true;
+        t.marker=marker;
+      }
+    } catch(error) {
+      if(!closing() && JSON.stringify(store.one('SELECT * FROM duties WHERE id=?',duty.id))===JSON.stringify(duty)) {
+        const note=error.code==='E_PRIVATE_PATH'?'观察路径属于工作台私有范围。':'无法读取观察范围，请核对目录和访问权限。';
+        store.run("UPDATE duties SET state='待核对',enabled=0,reviewNote=? WHERE id=?",note,duty.id);
+        if(duty.state!=='待核对')store.append(duty.chat,'system','观察已暂停：'+note);
+        notify();
+      }
+      throw error;
     }
+    return changed;
+  }
+  async function refreshed(duty) {
+    const triggers=JSON.parse(duty.triggers);
+    await refreshMarkers(duty,triggers);
+    const now=clock();
+    for(const t of triggers) {
+      if(t.due!=null && t.due<=now) advance(t,now);
+    }
+    return triggers;
+  }
+  function triggerFieldsForStore(triggers) {
     return [dutyDue(triggers),primaryProjection(triggers).marker,JSON.stringify(triggers)];
   }
   async function resumeWatch(duty){
-    const fields=await refreshed(duty);
+    const triggers=await refreshed(duty);
     if(closing())throw Error('工作台正在关闭');
     validateOwner(duty);
     if(JSON.stringify(store.one('SELECT * FROM duties WHERE id=?',duty.id))!==JSON.stringify(duty))throw Error('职责已变化，请重新核对');
-    store.run("UPDATE duties SET state='就绪',enabled=1,due=?,marker=?,triggers=? WHERE id=?",...fields,duty.id);
+    store.run("UPDATE duties SET state='就绪',enabled=1,due=?,marker=?,triggers=? WHERE id=?",...triggerFieldsForStore(triggers),duty.id);
     notify();
   }
   async function recover({id,mode}) {
@@ -204,8 +229,9 @@ export function duties(
     const duty=store.one('SELECT * FROM duties WHERE id=?',id);
     if(duty?.state!=='待核对')throw Error('此职责已处理或无需核对');
     validateOwner(duty);
-    const fields=await refreshed(duty);
+    const triggers=await refreshed(duty);
     const verify=mode==='verify_resume';
+    const completed=!verify && allConsumed(triggers);
     store.atomic(()=>{
       const latest=store.one('SELECT * FROM duties WHERE id=?',id);
       if(latest?.state!=='待核对')throw Error('此职责已处理或无需核对');
@@ -213,10 +239,10 @@ export function duties(
       if(closing() || busy(duty.chat))throw Error('请先结束会话中的当前工作');
       validateOwner(duty);
       // Claim even the read-only part of a recovery as 执行中. A second crash requires another explicit recovery.
-      store.run('UPDATE duties SET enabled=1,state=?,due=?,marker=?,triggers=?,reviewNote=NULL WHERE id=?',
-        verify?'执行中':'就绪',...fields,id);
+      store.run('UPDATE duties SET enabled=?,state=?,due=?,marker=?,triggers=?,reviewNote=NULL WHERE id=?',
+        Number(!completed),verify?'执行中':completed?'已完成':'就绪',...triggerFieldsForStore(triggers),id);
     });
-    if(verify)return executeNow(duty,true);
+    if(verify)return executeNow({...duty,triggers:JSON.stringify(triggers)},true);
     notify();
   }
   async function executeNow(duty,recovering=false) {
@@ -224,19 +250,19 @@ export function duties(
     notify();
     try {
       await dispatch(duty,recovering);
+      if(closing())return;
+      let triggers=JSON.parse(duty.triggers);
       if(recovering){
-        if(closing())return;
         const latest=store.one("SELECT * FROM duties WHERE id=? AND state='执行中'",id);
-        if(latest){
-          const fields=await refreshed(latest);
-          if(closing())return;
-          store.run("UPDATE duties SET due=?,marker=?,triggers=? WHERE id=? AND state='执行中'",...fields,id);
-        }
+        if(!latest)return;
+        triggers=await refreshed(latest);
+        if(closing() || JSON.stringify(latest)!==JSON.stringify(store.one('SELECT * FROM duties WHERE id=?',id)))return;
+        store.run("UPDATE duties SET due=?,marker=?,triggers=? WHERE id=? AND state='执行中'",...triggerFieldsForStore(triggers),id);
       }
-      store.run(
-        "UPDATE duties SET state=CASE WHEN enabled=1 THEN '就绪' ELSE '已暂停' END WHERE id=? AND state IN ('巡查中','执行中')",
-        id
-      );
+      const completed=allConsumed(triggers);
+      store.run(`UPDATE duties SET state=CASE WHEN ? THEN '已完成' WHEN enabled=1 THEN '就绪' ELSE '已暂停' END,
+        enabled=CASE WHEN ? THEN 0 ELSE enabled END WHERE id=? AND state IN ('巡查中','执行中')`,
+        Number(completed),Number(completed),id);
     } catch (error) {
       if (!closing())
         store.run(
