@@ -8,6 +8,7 @@ import { opensWithSystemApp, officeType } from './file-types.js';
 import { showPlan } from './work-plan.js';
 import { insertTopicDividers } from './chat-context.js';
 import { transcriptReader } from './transcript-reader.js';
+import { chatTables } from './chat-tables.js';
 import { enhanceReport } from './report-preview.js';
 import { createRichRenderer } from './markdown.mjs';
 import { $, esc, call, state, selected, action, notice, byId, botFace, avatar, chart, modeLabels, botEngine, botConnection, connectionReady, avatarState, syncActivityAvatars } from "./view-elements.js";
@@ -21,6 +22,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
   let groupRefreshPending=false;
   const renderMarkdown = createRichRenderer(window);
   const reader = transcriptReader($('thread'),action(value=>call('setReadingSize',value)));
+  const syncTables = chatTables($('thread'));
   function showActivity(label, phase = '', started, steps, helper, helperState = 'working') {
     const el = $('activity');
     if (!el) return;
@@ -108,6 +110,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     const visible = state.messages.filter(m => !folded.has(m.seq));
     const thread = $('thread'), sameChat = thread.dataset.chat === c.id;
     const position = sameChat ? reader.capture() : null;
+    const tableFocus = sameChat && document.activeElement.closest('.chat-table-scroll') && document.activeElement;
     reader.setSize(state.readingSize);
     if (!sameChat) reader.close();
     const focused = thread.dataset.chat === c.id && document.activeElement.closest('#delta .live-worklog');
@@ -423,6 +426,8 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       }
       (live && waiting ? thread : d).append(el);
     }
+    syncTables();
+    if (tableFocus?.isConnected) tableFocus.focus({preventScroll:true});
     reader.search();
     reader.restore(position);
   }

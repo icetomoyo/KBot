@@ -1,4 +1,5 @@
 import {$,call,action,selected,state,byId,notice} from './view-elements.js';
+import {focusHeaderAction} from './header-actions.js';
 
 const warning='分支切换与重试不会撤销磁盘上已经产生的文件修改。';
 export function privateConversation({refresh}) {
@@ -73,7 +74,7 @@ export function privateConversation({refresh}) {
     if(panel.open)panel.close();
   }
   $('sideClose').onclick=closeSide;
-  panel.onkeydown=e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeSide();$('sideChat').focus();}};
+  panel.onkeydown=e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeSide();focusHeaderAction($('sideChat'));}};
   panel.oncancel=event=>{event.preventDefault();closeSide();};
   $('sideForm').onsubmit=e=>{
     e.preventDefault();if(!side || $('sideSend').disabled)return;

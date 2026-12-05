@@ -12,6 +12,7 @@ import { sourceRuntime } from '../scripts/source-runtime.mjs';
 import JSZip from 'jszip';
 import {handoffFixture} from './desktop-handoffs.mjs';
 import {debateFixture} from './desktop-debate.mjs';
+import {reportRequest,report,verifyLayout} from './desktop-layout.mjs';
 
 const liveTeam = process.argv.includes('--live-team');
 const resumeProfile = liveTeam && process.env.KBOT_TEAM_RESUME;
@@ -26,7 +27,7 @@ const ids = {},
   requests = [];
 const handoffs=handoffFixture(root);
 const debate=debateFixture();
-const packagedExe = process.argv.slice(2).find(a=>!['--handoffs','--debate','--live-team','--room-owner','--room-mentions','--group-waves'].includes(a));
+const packagedExe = process.argv.slice(2).find(a=>!['--handoffs','--debate','--live-team','--room-owner','--room-mentions','--group-waves','--layout'].includes(a));
 const executable = packagedExe || await sourceRuntime();
 const appArgs = packagedExe ? [] : [fileURLToPath(new URL('..', import.meta.url))];
 const desktopEnv = { ...process.env, KBOT_WORKBENCH_HOME: root, KBOT_TEST_NO_NOTIFICATIONS: '1' };
@@ -166,6 +167,10 @@ const server = createServer(async (req, res) => {
     }else out={content:'已完成本次能力分配。'};
   } else if (verifyCheckpoint && !body.tools?.length) {
     out = {content:'当前目标：核对桌面步骤。\n已确认结论与约束：保留历史。\n涉及文件与交付路径：无。\n未完成待办：核实新话题。'};
+  } else if (groupRequest===reportRequest) {
+    out={content:report};
+  } else if (groupRequest==='保存本周简报') {
+    out=latest.role==='tool' ? {content:'已交付本周简报。'} : tool('write',{path:'本周简报.md',content:report});
   } else if (groupRequest==='整理附件展示样本') {
     const files=['batch.py','ctx.py','verify.py','collect.py','merge.py','count.py','check.py','附件日报.md'];
     out=latest.role==='tool' ? {content:'已交付附件日报.md。'} : {tool_calls:files.map((name,index)=>({
@@ -482,15 +487,29 @@ async function open() {
       );
     return r.result?.result.value;
   };
-  evaluate.screen = async (narrow) => {
-    await command('Emulation.setDeviceMetricsOverride', {
-      width: narrow ? 726 : 1280,
-      height: narrow ? 623 : 820,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
-    await until(async () => (await evaluate('innerWidth<=960')) === narrow, '窗口未切换宽度');
+  // In a visible Electron window a larger emulated viewport is clipped by the native frame.
+  const viewportSize = () => evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve({width:innerWidth,height:innerHeight}))))');
+  let native;
+  evaluate.viewport = async (width, height) => {
+    if (width == null || !native) {
+      await command('Emulation.clearDeviceMetricsOverride');
+      native = await viewportSize();
+    }
+    if (width != null) {
+      await command('Emulation.setDeviceMetricsOverride', {
+        width:Math.min(width,native.width), height:Math.min(height,native.height),
+        deviceScaleFactor:0, mobile:false
+      });
+      await until(async () => {
+        const actual = await viewportSize();
+        assert.ok(Math.abs(actual.width-Math.min(width,native.width))<=1 && Math.abs(actual.height-Math.min(height,native.height))<=1,
+          JSON.stringify({actual,native,width,height}));
+        return true;
+      }, '页面未完成尺寸切换');
+    }
+    return native;
   };
+  evaluate.screen = narrow => narrow ? evaluate.viewport(726,623) : evaluate.viewport();
   evaluate.reduced = (value) =>
     command('Emulation.setEmulatedMedia', {
       features: [{ name: 'prefers-reduced-motion', value }],
@@ -503,7 +522,8 @@ async function open() {
   };
   evaluate.press = async (key) => {
     for (const type of ['keyDown', 'keyUp'])
-      await command('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: key === 'Enter' ? 13 : 9 });
+      await command('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: key === 'Enter' ? 13 : 9,
+        ...(key === 'Enter' && type === 'keyDown' ? {text:'\r'} : {}) });
   };
   evaluate.escape = async () => {
     for (const type of ['keyDown', 'keyUp'])
@@ -2394,6 +2414,7 @@ try {
     await verifyManagedDesktop(ev,root);
   } else if (process.argv.includes('--debate')) await debate.verify(ev,until,baseUrl);
   else if (process.argv.includes('--group-waves')) await verifyGroupWaves(ev);
+  else if (process.argv.includes('--layout')) await verifyLayout(ev,until,baseUrl);
   else if (process.argv.includes('--room-mentions')) await verifyRoomMentions(ev);
   else if (process.argv.includes('--room-owner')) await verifyRoomOwner(ev);
   else if (process.argv.includes('--handoffs')) await handoffs.verify(ev,until,baseUrl);

@@ -62,7 +62,6 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile,editDut
     group.id='team-section-'+id;group.tabIndex=-1;
     group.setAttribute('aria-label',title);
     const heading=element('h2',title);
-    if(id==='pending') heading.className='team-sr-only';
     group.append(heading, rows, hint);
     parent.append(group);
     sections.set(id,{group,rows,hint});
@@ -221,11 +220,12 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile,editDut
         const badge=element('strong','待核对');badge.className='duty-review-badge';
         body.append(badge,element('p',reviewDescription(row)));
       }
-      const rule=element('p',dutyTrigger(row));
+      const rule=element('p');
       rule.className='team-duty-trigger';
+      rule.append(element('span',dutyTrigger(row)));
       body.append(rule);
       const next=nextDutyRun(row);
-      if(next) body.append(element('small',next));
+      if(next) rule.append(element('small',next));
       if(edit.disabled) body.append(element('small',edit.title));
     }
     if(extra) body.append(extra);
@@ -238,7 +238,7 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile,editDut
     return el;
   }
   function renderGroup(id,parts,workingChats=new Set()) {
-    const {rows,hint}=sections.get(id), existing=new Map([...rows.children].map(el=>[el.dataset.key,el]));
+    const {group,rows,hint}=sections.get(id), existing=new Map([...rows.children].map(el=>[el.dataset.key,el]));
     let i=0;
     for(const [kind,items] of parts) for(const row of items) {
       const id=row.id ?? row.turnId ?? JSON.stringify([row.duty,row.topic]);
@@ -261,6 +261,7 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile,editDut
     }
     for(const stale of existing.values()) stale.remove();
     hint.hidden=i>0;
+    group.hidden=i===0 && id!=='completed';
   }
   function render(data) {
     const workingChats=new Set(data.running.map(row=>row.chat));
@@ -273,7 +274,6 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile,editDut
       number.textContent=n;
       number.closest('button').disabled=n===0 && !(id==='completed' && showCompleted);
     }
-    sections.get('pending').group.hidden=!pending;
     renderGroup('pending',[['pending',data.pending],['input',input],['suggestion',data.suggestions],['duty',reviews]],workingChats);
     renderGroup('active',[['running',data.running]]);
     renderGroup('queued',[['queued',queue]]);
@@ -294,6 +294,7 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile,editDut
     } catch(e) {
       if(version!==fileRevision || center.hidden)return;
       renderGroup('files',[]);
+      sections.get('files').group.hidden=false;
       sections.get('files').hint.textContent='交付文件加载失败：'+e.message;
     }
   }
@@ -313,8 +314,8 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile,editDut
     },100);
   }
   function layout() {
-    const page=element('div'), strip=element('div'), grid=element('div'), main=element('div'), side=element('div');
-    page.className='team-page';strip.className='team-metrics';grid.className='team-grid';
+    const page=element('div'), strip=element('div'), work=element('div'), grid=element('div'), feed=element('div');
+    page.className='team-page';strip.className='team-metrics';work.className='team-work-grid';grid.className='team-grid';
     for(const [id,label,glyph] of metrics) {
       const button=element('button'), number=element('strong'), text=element('span');
       counts.set(id,number);text.append(element('span',label),number);
@@ -338,13 +339,16 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile,editDut
     page.append(strip);
     section(page,'pending','待我处理','目前没有待处理事项。');
     section(page,'completed','今日已完成','今天还没有已完成的工作。');
-    sections.get('completed').group.hidden=true;
-    section(main,'active','当前任务','当前没有正在运行的任务。');
-    section(main,'queued','排队中','没有排队中的任务。');
-    section(side,'files','最近交付','正在读取交付文件…');
-    section(side,'duties','长期职责','还没有长期职责。');
-    grid.append(main,side);page.append(grid);
-    section(page,'recent','近期后台记录','还没有已结束的后台工作。');
+    section(work,'active','当前任务','当前没有正在运行的任务。');
+    section(work,'queued','排队中','没有排队中的任务。');
+    section(feed,'files','最近交付','正在读取交付文件…');
+    section(feed,'recent','近期后台记录','还没有已结束的后台工作。');
+    grid.append(feed);
+    section(grid,'duties','长期职责','还没有长期职责。');
+    const empty=element('p','暂无团队活动。开始会话或安排职责后，可在这里查看进展。');
+    empty.className='team-idle';
+    for(const [id,{group}] of sections) group.hidden=id!=='files';
+    page.append(work,grid,empty);
     content.replaceChildren(page);
   }
   function open() {

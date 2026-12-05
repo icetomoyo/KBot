@@ -16,6 +16,8 @@ import {profilePanel} from './profile-panel.js';
 import {conversationView} from './conversation.js';
 import {contextControls} from './chat-context.js';
 import {teamCenter} from './team-center.js';
+import {bindHeaderActions} from './header-actions.js';
+bindHeaderActions($('head').parentElement);
 let serial=0,timer,collapsed=false;
 const sending = new Set();
 let locate;
@@ -136,6 +138,7 @@ function render() {
     '</div><span class="context">' +
     (c.kind === 'group' ? '群聊' : '私聊') +
     '</span>';
+  heading.querySelector('.title').title = c.title;
   if(c.kind==='group' && c.charter) {
     const announcement=document.createElement('span');
     announcement.className='group-charter';
@@ -143,8 +146,9 @@ function render() {
     heading.append(announcement);
   }
   $('head').append(heading);
-  if (c.kind === 'group')
-    for (const id of c.members) {
+  if (c.kind === 'group') {
+    const visibleMembers = c.members.slice(0,3);
+    for (const id of visibleMembers) {
       const member = document.createElement('button');
       member.className = 'member';
       member.title = byId(id).name + ' · Bot 资料与设置';
@@ -153,6 +157,15 @@ function render() {
       member.onclick = () => panel('profile', id);
       $('head').append(member);
     }
+    if (visibleMembers.length < c.members.length) {
+      const more = document.createElement('button');
+      more.className = 'more-members';
+      more.textContent = '+' + (c.members.length - visibleMembers.length);
+      more.title = more.ariaLabel = '查看全部 ' + c.members.length + ' 位群成员';
+      more.onclick = () => panel('profile');
+      $('head').append(more);
+    }
+  }
   const same = $('speaker').dataset.chat === selected,
     speaker = $('speaker').value;
   if (!same && $('speaker').dataset.chat && c.kind === 'direct' && !c.archived) {

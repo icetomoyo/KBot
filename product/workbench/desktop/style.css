@@ -607,16 +607,18 @@ aside > header {
   background: var(--bg-header);
 }
 #workspace > header {
-  padding: 0 20px;
+  container: chat-bar / inline-size;
+  flex: none;
+  justify-content: flex-start;
+  padding: 4px 20px;
 }
 #head {
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 0;
-  overflow: auto;
-  scrollbar-width: thin;
   flex: 1;
+  min-height: 44px;
 }
 #head > div {
   display: flex;
@@ -636,7 +638,34 @@ aside > header {
   font-size: 15px;
   font-weight: 650;
   letter-spacing: -0.01em;
-  word-break: break-word;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#head .context { flex: none; }
+#head .group-charter { flex: 0 2 auto; }
+#head .member { display: inline-grid; place-items: center; }
+#head .more-members { flex: none; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+#headerMore { display: none; flex: none; anchor-name: --header-more; }
+#headerActions:popover-open {
+  position: fixed; position-anchor: --header-more; inset: auto; top: anchor(bottom); right: anchor(right);
+  display: grid; gap: 2px; min-width: 164px; margin: 6px 0; padding: 4px;
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--bg-elevated); color: var(--text); box-shadow: var(--shadow-md);
+}
+#headerActions > button {
+  justify-content: flex-start; text-align: start; background: transparent;
+  border: 0; border-radius: 6px; padding: 8px 10px; font: inherit; color: inherit;
+}
+#headerActions > button:hover { background: var(--bg-hover); }
+#headerActions #contextGauge[data-count=true]::before { content: '上下文 '; }
+@container chat-bar (max-width: 830px) {
+  #workspace > header > [data-overflow] { display: none; }
+  #headerMore { display: inline-flex; }
+  #workspace :is(#readingMenu,#contextMenu):popover-open { position-anchor: --header-more; }
+}
+@container chat-bar (max-width: 440px) {
+  #head :is(.member,.more-members) { display: none; }
 }
 #avatarInteract { flex:none; display:grid; place-items:center; padding:0; border-radius:10px; background:transparent; border:0; anchor-name:--avatar-interact; }
 #avatarInteract[hidden] { display:none; }
@@ -1026,6 +1055,37 @@ aside > header {
 .message-body tbody tr:nth-child(even) {
   background: var(--table-stripe);
 }
+.chat-table-scroll { container-type: inline-size; overflow-x: auto; margin: .75em 0; }
+.message-body:has(> .chat-table-wide) { overflow: visible; }
+.chat-table-wide { width: calc(100% + var(--table-extra, 0px)); }
+.chat-table-scroll > table { margin: 0; }
+.chat-table-wide > table { width: 100%; }
+.chat-table-scroll :is(th,td) { vertical-align: top; }
+.chat-table-scroll .table-short { white-space: nowrap; }
+.chat-table-scroll .table-word-heading { min-inline-size: 6em; text-wrap: balance; }
+.chat-table-scroll .table-number { text-align: right; font-variant-numeric: tabular-nums; }
+.chat-table-wide td > .table-value { max-inline-size: 34ch; min-inline-size: min(12ch, 18vw); }
+.chat-table-scroll .table-preview {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+.chat-table-scroll .table-expand, .chat-table-scroll .table-close {
+  font: inherit; font-size: .9em; color: var(--text-active); padding: 2px 4px;
+}
+.chat-table-scroll .table-expand::before { content: '▸ '; }
+.chat-table-scroll .table-expand[aria-expanded=true]::before { content: '▾ '; }
+.chat-table-scroll tbody:has(.table-details) tr:not(.table-stripe):not(.table-details) { background: transparent; }
+.chat-table-scroll tbody tr.table-stripe { background: var(--table-stripe); }
+.chat-table-scroll td.table-selected { background: var(--bg-active); }
+.chat-table-scroll .table-details > td { padding: 0; }
+.table-detail-body {
+  contain: inline-size; max-inline-size: 100cqi; padding: 10px 16px; border-inline-start: 3px solid var(--text-active);
+  background: var(--bg-panel);
+}
+.table-detail-body section + section:not([hidden]) { margin-block-start: 6px; }
+.table-detail-heading { display: block; color: var(--text-secondary); font-size: .9em; }
+.table-detail-body .table-value { max-inline-size: 76ch; }
+.table-detail-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 6px; }
+.table-detail-actions label { display: flex; align-items: center; gap: 4px; font-size: .9em; cursor: pointer; }
 .message-body hr {
   border: 0;
   border-top: 1px solid var(--border);
@@ -2534,9 +2594,6 @@ dialog header {
   }
   #head {
     gap: 6px;
-  }
-  #head > .member {
-    display: none;
   }
   .pair {
     grid-template-columns: 1fr;

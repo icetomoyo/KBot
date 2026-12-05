@@ -15,6 +15,7 @@ export function contextControls({editor,refresh}) {
     const detail=known ? (estimate?'估算':'最近一轮')+'上下文用量 '+usage.used.toLocaleString()+' / '+
       usage.limit.toLocaleString()+' Token（'+Math.round(ratio*100)+'%）' : '当前会话暂无模型上下文用量。';
     const overflow=level==='overflow';
+    gauge.dataset.count=known && !overflow;
     const caption=overflow?'上下文已满':known?(estimate?'约 ':'')+tokenCount(usage.used)+' / '+tokenCount(usage.limit):'上下文';
     gauge.textContent=caption+(['high','overflow'].includes(level)?' · 压缩':'');
     gauge.title=(overflow?'上轮输入超出模型上下文。':'')+detail;

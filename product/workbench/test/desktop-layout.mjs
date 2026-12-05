@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict';
+
+export const reportRequest = '生成本周的开源论文对照表';
+export const report = [
+  '### 社区热度与开放资源',
+  '| 论文 | HF 日榜 | 赞 | 开放资源 | Fork | 许可 |',
+  '|---|---:|---:|---|---:|---|',
+  '| TMin | #5 | 21 | `joykirat18/Tmin` | 0 | Apache-2.0 |',
+  '| ABot-World | #35 | 12 | 训练代码和演示页面 | 3 | MIT |',
+  '| SpecWAM · 面向真实环境的世界模型。' +
+    '这项工作将视频预测和动作规划放在同一个模型中比较，关注机器人连续执行多步任务时的误差累积。作者还分别报告了不同相机视角、遮挡条件和预测时长下的结果，可对照附录里的任务分组阅读。' +
+    ' | #44 | 18 | 项目已公开数据说明和推理示例。' +
+    '仓库包含环境配置、演示视频与评测入口。复现实验时需分别核对模型版本、显存需求和权重许可；项目页另列出了尚未发布的训练脚本，以及与论文评测设置的差异。' +
+    ' [实验附录](https://example.org/results) | 7 | 未标注 |',
+  '| InSync | #60 | 35 | `InSync-robotics/InSync` | 3 | Apache-2.0 |',
+].join('\n');
+
+export async function verifyLayout(ev, until, baseUrl) {
+  const call = (method, args) => ev('window.kbot.call('+JSON.stringify(method)+','+JSON.stringify(args)+')');
+  const click = selector => ev('document.querySelector('+JSON.stringify(selector)+').click()');
+  const rectangle = selector => ev('document.querySelector('+JSON.stringify(selector)+').getBoundingClientRect().toJSON()');
+  await ev.screen(false);
+  await click('#openTeamCenter');
+  await until(() => ev('!!document.querySelector(".team-idle")?.checkVisibility()'), '新团队未显示空状态');
+  await click('#returnFromTeam');
+  const connection = await call('saveConnection', {name:'本地回环',protocol:'openai',baseUrl,model:'layout',apiKey:'fixture-key'});
+  const bot = await call('saveBot', {name:'论文观察员',model:'layout',connection,mode:'full-access'});
+  await until(() => ev('!!document.getElementById("chat-"+'+JSON.stringify(bot)+')'), '未显示观察员');
+  await click('#chat-'+bot);
+  await until(() => ev('document.querySelector("#speaker").dataset.chat==='+JSON.stringify(bot)), '未打开观察员私聊');
+  async function send(text) {
+    await ev('document.getElementById("input").focus()');
+    await ev.typeText(text);
+    await ev.press('Enter');
+  }
+  await send(reportRequest);
+  const row = '#thread tr:has(.table-expand)';
+  const first = row+' .table-expand', second = row+' td:nth-child(4) .table-expand';
+  await until(() => ev('document.querySelectorAll(".table-expand").length===2'), '长字段未按实际行高折叠');
+  await click(first);
+  await click(second);
+  assert.deepEqual(await ev('[...document.querySelectorAll(".table-expand")].map(b=>b.ariaExpanded)'), ['false','true']);
+  await click('.table-detail-actions input');
+  await click(first);
+  assert.equal(await ev('document.querySelectorAll(".table-details section:not([hidden])").length'), 2);
+  assert.equal(await ev('document.querySelector(".table-details a").getAttribute("href")'), 'https://example.org/results');
+  assert.match(await ev('document.querySelector(".table-details").nextElementSibling.innerText'), /InSync/);
+  await ev('document.querySelector(".chat-table-scroll").scrollIntoView({block:"start"})');
+  assert.ok(await ev('document.querySelector("#thread").scrollHeight>document.querySelector("#thread").clientHeight'));
+  await ev.capture('table-compare');
+  await click(row+' .table-close');
+  assert.ok(await ev('document.querySelector(".table-details").hidden && document.activeElement.matches(".table-expand")'));
+  await click('#findInChat');
+  await ev('document.querySelector("#chatQuery").value="实验附录"; document.querySelector("#chatQuery").dispatchEvent(new Event("input"))');
+  assert.equal(await ev('document.querySelector("#findCount").innerText'), '1 / 1');
+  assert.ok(await ev('document.querySelector(".table-details a").checkVisibility()'));
+  await click('#closeFind');
+  await send('保存本周简报');
+  await until(() => ev('document.querySelector("#thread .file")?.innerText.includes("本周简报.md")'), '未交付简报');
+  for (const [time, goal] of [['10:00','整理本周 arXiv 新论文并输出中文简报'],['20:00','巡检并更新本地开源项目']]) {
+    await call('createDuty', {chat:bot,bot,kind:'schedule',frequency:'daily',time,goal});
+  }
+  await click('#openTeamCenter');
+  await until(() => ev('document.querySelectorAll("#team-section-duties article").length===2 && !!document.querySelector(".team-file")'), '总控未加载交付与职责');
+  assert.ok(await ev('["pending","active","queued"].every(id=>document.getElementById("team-section-"+id).hidden)'));
+  const files = '#team-section-files', duties = '#team-section-duties';
+  assert.equal((await rectangle(files)).top, (await rectangle(duties)).top);
+  await ev.capture('team-idle');
+  await ev.screen(true);
+  assert.ok((await rectangle(files)).bottom <= (await rectangle(duties)).top);
+  assert.ok(await ev('document.querySelector("#teamCenterContent").scrollWidth <= document.querySelector("#teamCenterContent").clientWidth+1'));
+  await ev.capture('team-narrow');
+  await click('#returnFromTeam');
+  await ev.screen(false);
+  const members = [bot,'kbot',await call('saveBot',{name:'研发工程师'})];
+  const group = await call('createGroup', {title:'产品研发协作群',members});
+  await until(() => ev('!!document.getElementById("chat-"+'+JSON.stringify(group)+')'), '未显示协作群');
+  await click('#chat-'+group);
+  await until(() => ev('document.querySelectorAll("#head .member").length===3'), '群成员快捷入口未加载');
+  async function checkHeader() {
+    const metrics = await ev(`(() => {
+      const head=document.querySelector('#head'), bar=head.parentElement;
+      const hasScrollbar=el=>el.offsetWidth-el.clientWidth>2 || el.offsetHeight-el.clientHeight>2;
+      return {
+        scrollbar:hasScrollbar(head) || hasScrollbar(bar),
+        overflow:bar.scrollWidth>bar.clientWidth+1,
+        title:head.querySelector('.title').clientWidth,
+        actions:[...bar.querySelectorAll(':scope > button')].filter(b=>b.checkVisibility()).every(b=>b.getBoundingClientRect().right<=innerWidth)
+      };
+    })()`);
+    assert.ok(!metrics.scrollbar && !metrics.overflow && metrics.title>0 && metrics.actions, JSON.stringify(metrics));
+  }
+  await checkHeader();
+  await ev.capture('group-header','#workspace > header');
+  const extra = await call('saveBot',{name:'产品经理'});
+  await call('updateGroup', {id:group, title:'产品研发协作群 · 本周工作计划与发布准备',members:[...members,extra],charter:'请在本群同步进度与发布风险。'.repeat(8)});
+  await until(() => ev('document.querySelector("#head .more-members")?.textContent==="+1"'), '群成员溢出入口未显示');
+  await checkHeader();
+  await ev.screen(true);
+  await checkHeader();
+  const openMore = async () => {
+    await click('#headerMore');
+    await until(() => ev('document.querySelector("#headerActions").matches(":popover-open")'), '未打开更多会话操作');
+  };
+  const visibleActions = () => ev('[...document.querySelectorAll("#workspace > header > button")].filter(b=>b.checkVisibility()).map(b=>b.id)');
+  await until(async () => (await visibleActions()).join(',') === 'chatFiles,headerMore', '窄窗应只保留文件和更多');
+  assert.ok(Math.abs((await rectangle('#head')).top+(await rectangle('#head')).height/2 -
+    (await rectangle('#headerMore')).top-(await rectangle('#headerMore')).height/2)<2);
+  await ev.capture('group-header-narrow','#workspace > header');
+  await ev('document.querySelector("#headerMore").focus()');
+  await ev.press('Enter');
+  await until(() => ev('document.activeElement.id==="contextGauge"'), '键盘打开菜单后未聚焦首个操作');
+  assert.deepEqual(await ev('[...document.querySelectorAll("#headerActions button")].filter(b=>b.checkVisibility()).map(b=>b.id)'), ['contextGauge','readMenu','profile']);
+  await ev.capture('group-more-open');
+  await ev.press('Tab');
+  await ev.press('Enter');
+  await until(() => ev('document.querySelector("#readingMenu").matches(":popover-open") && document.activeElement.id==="themeSelect"'), '阅读菜单无法通过键盘进入');
+  await ev.escape();
+  assert.ok(await ev('document.activeElement.id==="headerMore"'), '退出阅读菜单未返回更多按钮');
+  await openMore();
+  await click('#contextGauge');
+  assert.ok(await ev('document.querySelector("#contextMenu").matches(":popover-open") && document.querySelector("#contextMenu").getBoundingClientRect().right<=innerWidth'));
+  await ev.escape();
+  await openMore();
+  await click('#profile');
+  await until(() => ev('document.querySelector("#profileDialog").open'), '更多菜单未打开群聊资料');
+  await ev.escape();
+  assert.ok(await ev('document.activeElement.id==="headerMore"'), '关闭资料未返回更多按钮');
+  await click('#chatFiles');
+  await until(() => ev('document.querySelector("#chatFiles").ariaPressed==="true"'), '文件入口无法直接打开');
+  await click('#dismiss');
+  await openMore();
+  await ev.screen(false);
+  await until(async () => (await visibleActions()).join(',') === 'contextGauge,readMenu,chatFiles,profile', '加宽后操作未恢复原顺序');
+  assert.ok(await ev('!document.querySelector("#headerActions").matches(":popover-open")'));
+  await ev.screen(true);
+  await click('#head .more-members');
+  await until(() => ev('document.querySelector("#panel")?.innerText.includes("产品经理")'), '窄窗不可查看其余群成员');
+  await ev.escape();
+  await click('#primaryBot');
+  await until(() => ev('document.querySelector("#speaker").dataset.chat==="kbot"'), '未切到主 Bot 私聊');
+  await openMore();
+  assert.ok(await ev('["openGoal","sideChat"].every(id=>document.getElementById(id).checkVisibility())'), '私聊菜单缺少长程目标或旁聊');
+  await click('#openGoal');
+  await until(() => ev('document.querySelector("#goalDialog").open'), '窄窗无法打开长程目标');
+  await ev.escape();
+  await openMore();
+  await click('#sideChat');
+  await until(() => ev('document.querySelector("#sidePanel").open'), '窄窗无法打开旁聊');
+  await ev.escape();
+  for (const width of [650,970,1137,1139,undefined]) {
+    const native = await ev.viewport(width,720);
+    await until(() => ev(`(() => {
+      const header=document.querySelector('#workspace > header');
+      const visible=[...header.children].filter(el=>el.tagName==='BUTTON' && el.checkVisibility());
+      const compact=document.querySelector('#headerMore').checkVisibility();
+      return visible.length===(compact?2:6) && visible.every(button=>{
+        const rect=button.getBoundingClientRect();
+        return rect.width>0 && rect.right<=Math.min(innerWidth,${native.width}) &&
+          button.contains(document.elementFromPoint(rect.right-4,rect.top+rect.height/2));
+      });
+    })()`), '私聊顶栏按钮超出可见区域，窗口宽度 '+(width || native.width));
+    await checkHeader();
+  }
+  await ev.capture('direct-header-native','#workspace > header');
+}

@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "meta": {
+    "product_type": "",
+    "audience": "",
+    "scenarios": []
+  },
+  "brand": {
+    "personality": [],
+    "references": []
+  },
+  "style": {
+    "direction": "",
+    "do_not": []
+  },
+  "tokens": {
+    "colors": {
+      "team-blue": "#2459cc"
+    },
+    "typography": {
+      "body": "",
+      "display": "",
+      "scale": []
+    },
+    "spacing": {
+      "base": 4,
+      "scale": []
+    },
+    "radius": {},
+    "shadow": {}
+  },
+  "components": {},
+  "layout": {
+    "breakpoints": {},
+    "density": ""
+  },
+  "a11y": {
+    "min_contrast_normal_text": 4.5,
+    "focus_visible": "required",
+    "keyboard": "required"
+  },
+  "invariants": [],
+  "constraints": {
+    "project": [],
+    "pages": {}
+  },
+  "precedence": [
+    "invariants",
+    "a11y_hard",
+    "project_constraints",
+    "tokens",
+    "style_preferences"
+  ],
+  "provenance": {
+    "created": "2026-12-05",
+    "updated": "2026-12-05",
+    "decisions": ".vismith/decisions.log.md",
+    "note": "draft by vismith extract; review before saving"
+  },
+  "notes": [
+    "未找到 tailwind.config.* 或 Tailwind v4 @theme",
+    "CSS 变量颜色 1 个"
+  ]
+}

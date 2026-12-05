@@ -117,7 +117,7 @@
           <small>私聊输入「/表演 生气」可点播</small>
           <footer><button type="button" data-next>下一招</button><button type="button" data-play>连播</button></footer>
         </section>
-        <button id="contextGauge" class="soft" popovertarget="contextMenu" aria-label="对话上下文">上下文</button>
+        <button id="contextGauge" class="soft" data-overflow popovertarget="contextMenu" aria-label="对话上下文">上下文</button>
         <div id="contextMenu" popover aria-label="对话上下文">
           <strong>对话上下文</strong>
           <p id="contextUsageDetail"></p>
@@ -127,7 +127,7 @@
           <button id="startNewTopic">开启新话题</button>
           <small>从下一条消息重新开始，旧消息仍可翻阅。</small>
         </div>
-        <button id="readMenu" class="soft" popovertarget="readingMenu">
+        <button id="readMenu" class="soft" data-overflow popovertarget="readingMenu">
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
           阅读
         </button>
@@ -155,10 +155,12 @@
             <kbd>Ctrl F</kbd>
           </button>
         </div>
-        <button id="openGoal" class="soft" hidden>长程目标</button>
-        <button id="sideChat" class="soft" hidden>旁聊</button>
+        <button id="openGoal" class="soft" data-overflow hidden>长程目标</button>
+        <button id="sideChat" class="soft" data-overflow hidden>旁聊</button>
         <button id="chatFiles" class="soft" aria-controls="panel" aria-pressed="false" hidden>文件</button>
-        <button id="profile" class="soft">Bot 资料与设置</button>
+        <button id="profile" class="soft" data-overflow>Bot 资料与设置</button>
+        <button id="headerMore" class="soft" popovertarget="headerActions" aria-controls="headerActions">更多 <span aria-hidden="true">⋯</span></button>
+        <div id="headerActions" popover role="group" aria-label="更多会话操作"></div>
       </header>
       <section id="dutyReviewBanner" aria-label="长期职责待核对" hidden></section>
       <section id="goalBar" aria-label="当前长程目标" hidden></section>

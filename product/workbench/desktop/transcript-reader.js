@@ -1,3 +1,5 @@
+import {focusHeaderAction} from './header-actions.js';
+
 // Keep the reader's position relative to a message even when a preceding reply folds.
 export function transcriptReader(thread, saveSize) {
   const get = id => document.getElementById(id);
@@ -84,6 +86,7 @@ export function transcriptReader(thread, saveSize) {
       for (let p = element; p && p !== thread; p = p.parentElement)
         if (p.tagName === 'DETAILS' && !p.open) p.open = true;
       if (reveal) {
+        element.closest('.table-detail-body section[hidden]')?.dispatchEvent(new Event('reveal-table-value'));
         const rect = hit.getBoundingClientRect();
         thread.scrollTop += rect.top - thread.getBoundingClientRect().top - thread.clientHeight / 2;
       }
@@ -102,8 +105,8 @@ export function transcriptReader(thread, saveSize) {
       const groups = new Map();
       let n;
       while ((n = walker.nextNode())) {
-        if (n.parentElement.closest('button,kbot-avatar')) continue;
-        const block = n.parentElement.closest('p,li,summary,pre,td,th,h1,h2,h3,h4,h5,h6') || area;
+        if (n.parentElement.closest('button,kbot-avatar,.table-preview,.table-detail-heading,.table-detail-actions')) continue;
+        const block = n.parentElement.closest('.table-value,p,li,summary,pre,td,th,h1,h2,h3,h4,h5,h6') || area;
         if (!groups.has(block)) groups.set(block,[]);
         groups.get(block).push(n);
       }
@@ -133,7 +136,7 @@ export function transcriptReader(thread, saveSize) {
   }
   function next(delta) { if (hits.length) { index=(index+delta+hits.length)%hits.length; paint(true); } }
   get('findInChat').onclick = open;
-  get('closeFind').onclick = () => { close(); get('readMenu').focus(); };
+  get('closeFind').onclick = () => { close(); focusHeaderAction(get('readMenu')); };
   get('nextMatch').onclick = () => next(1); get('prevMatch').onclick = () => next(-1);
   query.oninput = () => { index=0; search(true); };
   query.onkeydown = e => {
@@ -143,7 +146,7 @@ export function transcriptReader(thread, saveSize) {
     if (get('workspace').hidden || document.querySelector('dialog[open]')) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); open(); }
     if (e.key === 'Escape' && !bar.hidden) {
-      e.preventDefault(); e.stopImmediatePropagation(); close(); get('readMenu').focus();
+      e.preventDefault(); e.stopImmediatePropagation(); close(); focusHeaderAction(get('readMenu'));
     }
   },true);
   return { capture, restore, search, close, setSize(value) { if (size.value !== value) resize(value); } };

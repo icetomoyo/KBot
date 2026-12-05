@@ -1,4 +1,5 @@
 import {avatarStudio,portrait,randomLook} from './avatar-studio.js';
+import {focusHeaderAction} from './header-actions.js';
 import {capabilityPage} from './capability-page.js';
 import {shapes,colors} from './bot-avatar/appearance.js';
 import { filePanel } from './file-views.js';
@@ -54,7 +55,8 @@ export function profilePanel({forms,refresh,clearComposer,openSettings,previewFi
       else $('dismiss').focus();
     }else{
       $('panel').replaceChildren();drawerFocus();
-      (drawerOpener?.isConnected && drawerOpener.getClientRects().length?drawerOpener:$('profile')).focus();
+      if (drawerOpener?.isConnected && drawerOpener.getClientRects().length) drawerOpener.focus();
+      else focusHeaderAction($('profile'));
     }
   }
   function resume(){
