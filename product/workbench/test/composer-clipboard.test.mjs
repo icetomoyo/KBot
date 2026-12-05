@@ -20,7 +20,10 @@ async function setup(t, refs = {}) {
   const editor = composer({
     input, menu: id('attachMenu'), chat: () => 'kbot', changed() {}, notice: msg => notices.push(msg),
     call: async (op, arg) => {
-      if (op === 'clipboardRefs') return refs;
+      if (op === 'clipboardRefs') {
+        if (refs instanceof Error) throw refs;
+        return refs;
+      }
       if (op === 'describePath' && arg === '/资料') return {kind:'folder', value:arg, label:'资料'};
       throw Error('ENOENT');
     },
@@ -34,6 +37,16 @@ async function setup(t, refs = {}) {
   }
   return {editor, dispatch, notices, id};
 }
+
+test('从聊天正文复制相对路径或 Markdown 时，按原文字粘贴，无需读取系统附件', async t => {
+  const {editor, dispatch, notices}=await setup(t,Error('不应探测系统剪贴板'));
+  for (const text of ['decrypted/wechat/keys.json', '**`decrypted/wechat/keys.json`**']) {
+    editor.set([]);
+    await dispatch('paste','input',{files:[],types:['text/plain','text/html'],getData:type=>type==='text/plain'?text:''});
+    assert.deepEqual(editor.parts(),[text]);
+  }
+  assert.deepEqual(notices,[]);
+});
 
 test('缺少路径的 File 回退为原生文件引用，优先于附带的文件名文本', async t => {
   const {editor, dispatch, notices} = await setup(t, {paths:['/资料']});

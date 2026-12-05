@@ -600,7 +600,7 @@ async function verifyClipboard(ev) {
   await writeFile(local, 'fixture');
   await paste(pathToFileURL(local).href);
   await until(() => ev('document.querySelector("#input .ref-file")?.dataset.reference === '+JSON.stringify(local)), '本地 URI 未转换为路径');
-  for (const value of ['普通文本', pathToFileURL(join(root, '不存在.txt')).href]) {
+  for (const value of ['普通文本','decrypted/wechat/keys.json', pathToFileURL(join(root, '不存在.txt')).href]) {
     await paste(value);
     await until(() => ev('document.querySelector("#input").textContent === '+JSON.stringify(value)), '粘贴原文未保留');
   }

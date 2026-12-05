@@ -7,6 +7,7 @@ import {
   Notification,
   nativeImage,
   clipboard,
+  ClipboardItem,
   ipcMain,
   dialog,
   powerMonitor,
@@ -19,7 +20,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { opensWithSystemApp } from './file-types.js';
 import { dirname,join } from 'node:path';
-import { describePath, clipboardPaths, pastedPaths } from './file-references.mjs';
+import { describePath, clipboardBytes, clipboardPaths, pastedPaths } from './file-references.mjs';
 import { webLink } from './web-link.mjs';
 import { approvalInbox } from './approval-inbox.mjs';
 const src = (p) => fileURLToPath(new URL(p, import.meta.url));
@@ -209,21 +210,20 @@ async function start() {
     if (op === 'clipboardRefs') {
       // The desktop harness injects its own URI list, including the empty clipboard.
       const fixture = process.env.KBOT_TEST_CLIPBOARD;
-      const mockUris = fixture ? await readFile(fixture) : null;
-      const source = mockUris
-        ? {readBuffer: name => name === 'text/uri-list' ? mockUris : Buffer.alloc(0)}
-        : {
-            readBuffer: name => clipboard.readBuffer(name),
-            readFileDropList: process.platform === 'win32'
-              ? (await import('./windows-file-drop.mjs')).readFileDropList : undefined,
-          };
-      const paths = clipboardPaths(source);
+      const items = fixture
+        ? [new ClipboardItem({'text/uri-list': new Blob([await readFile(fixture)],{type:'text/uri-list'})})]
+        : await clipboard.read();
+      const nativeFiles = !fixture && process.platform === 'win32'
+        ? (await import('./windows-file-drop.mjs')).readFileDropList : undefined;
+      const paths = await clipboardPaths(items,process.platform,nativeFiles);
       if (paths.length) return { paths };
       const textPaths = pastedPaths(args?.text, args?.uriList);
       if (textPaths.length) return { paths: textPaths };
       if (fixture || args?.readImage === false) return {};
-      const img = clipboard.readImage();
-      if (!img.isEmpty()) return { source: img.toDataURL() };
+      for (const type of ['image/png','image/jpeg','image/webp','image/gif']) {
+        const image=await clipboardBytes(items,type);
+        if (image.length) return {source:'data:'+type+';base64,'+image.toString('base64')};
+      }
       return {};
     }
     if (op === 'hide') {

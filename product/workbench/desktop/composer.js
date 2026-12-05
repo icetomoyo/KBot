@@ -345,7 +345,11 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
       items = Array.from(data.files),
       text = data.getData('text/plain');
     const uriList = data.getData('text/uri-list');
+    const pathCandidate=text.trimStart().replace(/^"/,'');
+    const plainText=text && !items.length && !Array.from(data.types || []).includes('Files') &&
+      !uriList && !isPath(pathCandidate) && !/^file:\/\//i.test(pathCandidate);
     void insertAsync(async () => {
+      if (plainText) return [text];
       const direct = window.kbot.droppedPaths(items);
       if (direct.length && direct.length === items.length) return loadPaths(direct);
       const c = await call('clipboardRefs', {text, uriList, readImage: !items.length && !text});

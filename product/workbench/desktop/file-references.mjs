@@ -67,13 +67,23 @@ export function pastedPaths(text = '', uriList = '', platform = process.platform
   return paths.every(Boolean) ? [...new Set(paths)] : [];
 }
 
-export function clipboardPaths(clipboard, platform = process.platform) {
+// Electron 45 exposes standard MIME types and named OS formats on ClipboardItem.
+export async function clipboardBytes(items, name) {
+  const raw='electron application/osclipboard;format="'+name+'"';
+  for (const item of items) {
+    const type=item.types.find(type=>type===name || type===raw);
+    if (type) return Buffer.from(await (await item.getType(type)).arrayBuffer());
+  }
+  return Buffer.alloc(0);
+}
+
+export async function clipboardPaths(items, platform = process.platform, readFileDropList) {
   const valid = paths => [...new Set(paths.map(path => localPath(path, platform)).filter(Boolean))];
-  const uris = uriPaths(clipboard.readBuffer('text/uri-list'), platform);
+  const uris = uriPaths(await clipboardBytes(items,'text/uri-list'), platform);
   if (uris.length) return uris;
-  if (platform === 'linux') return uriPaths(clipboard.readBuffer('x-special/gnome-copied-files'), platform);
+  if (platform === 'linux') return uriPaths(await clipboardBytes(items,'x-special/gnome-copied-files'), platform);
   if (platform === 'darwin') {
-    const bytes = clipboard.readBuffer('NSFilenamesPboardType');
+    const bytes = await clipboardBytes(items,'NSFilenamesPboardType');
     if (bytes.length && bytes.length < 4 * 1024 * 1024) {
       try {
         const list = plist.parse(bytes);
@@ -81,10 +91,10 @@ export function clipboardPaths(clipboard, platform = process.platform) {
         if (paths.length) return paths;
       } catch { /* Some producers only provide public.file-url. */ }
     }
-    return uriPaths(clipboard.readBuffer('public.file-url'), platform);
+    return uriPaths(await clipboardBytes(items,'public.file-url'), platform);
   }
   if (platform !== 'win32') return [];
-  const bytes = clipboard.readBuffer('CF_HDROP');
+  const bytes = await clipboardBytes(items,'CF_HDROP');
   if (bytes.length >= 20 && bytes.readUInt32LE(16)) {
     const offset = bytes.readUInt32LE(0);
     if (offset >= 20 && offset < bytes.length) {
@@ -94,7 +104,7 @@ export function clipboardPaths(clipboard, platform = process.platform) {
   }
   // Electron reads named formats. Explorer's standard CF_HDROP is numeric (15),
   // and its legacy FileNameW companion contains only the first item.
-  const first = valid(clipboard.readBuffer('FileNameW').toString('utf16le').split('\0'));
-  const paths = valid(clipboard.readFileDropList?.() ?? []);
-  return paths.length ? paths : first;
+  const paths = valid(readFileDropList?.() ?? []);
+  if (paths.length) return paths;
+  return valid((await clipboardBytes(items,'FileNameW')).toString('utf16le').split('\0'));
 }
