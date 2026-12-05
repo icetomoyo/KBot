@@ -1,5 +1,5 @@
+import {realpath} from 'node:fs/promises';
 import {checkCapabilities} from './host.mjs';
-import {checkSkillResources} from './host-skills.mjs';
 import { replyText } from './reply-text.mjs';
 // The Host snapshots extension registrations at the start of each Run. Keep the
 // short registration window exclusive; tool execution and model calls can overlap.
@@ -18,13 +18,16 @@ export function hostTools() {
       if(call.name==='get_goal' || call.name==='update_goal')return;
       await turn.syncView?.();
       const input=call.input;
-      if(call.name==='skill' && turn.connection.hostProvider){
-        const name=input.skill ?? input.name,entry=turn.skills?.find(s=>s.name===name && !s.disabled && !s.disableModelInvocation);
-        if(!entry)return '本轮未启用该技能。';
-        turn.assertHostPath(entry.entryPath,false);
-        await checkSkillResources(entry);
-        const {skill}=await turn.readSkill(name);
-        if(!skill || skill.path!==entry.path)return '技能目录已改变，请刷新后重试。';
+      if(call.name==='skill'){
+        const name=input.skill ?? input.name;
+        const entry=turn.skills?.find(s=>typeof s==='object' && s && s.name===name && !s.disabled && !s.disableModelInvocation);
+        if(entry?.entryPath && turn.assertHostPath) turn.assertHostPath(entry.entryPath,false);
+        if(entry?.path && turn.readSkill){
+          const {skill}=await turn.readSkill(name);
+          const resolved=skill?.path && await realpath(skill.path).catch(()=>null);
+          const expected=await realpath(entry.path).catch(()=>null);
+          if(!resolved || !expected || resolved!==expected)return '技能目录已改变，请刷新后重试。';
+        }
       }
       if(tool.allowedActions && !tool.allowedActions.includes(input.action))return '本次恢复只可查询。';
       if (['todo_create','todo_update'].includes(call.name) && (input.evaluator || input.items?.some(item=>item.evaluator)))
@@ -79,7 +82,6 @@ export function hostTools() {
         let manifest;
         const context={...ctx,reportToolProgress:undefined,recordToolResultArtifact:undefined};
         if (tool.name==='bash') context.recordToolResultArtifact=(id,path)=>{if(id===ctx.toolCallId)manifest=path;};
-        if (tool.name==='skill') Object.assign(context,{...(turn.skillRegistry && {skillRegistry:turn.skillRegistry}),skillDynamicContext:{disable:true}});
         const rawResult=await builtin.handler(input,context);
         const isStructured=rawResult && typeof rawResult==='object' && !Array.isArray(rawResult) && typeof rawResult.content==='string';
         const result=isStructured ? rawResult.content : rawResult;

@@ -9,15 +9,6 @@ import {basename,dirname,isAbsolute,join,relative,sep} from 'node:path';
 
 const within=(base,path)=>{const rel=relative(base,path);return !isAbsolute(rel) && rel!=='..' && !rel.startsWith('..'+sep);};
 
-export async function checkSkillResources(entry) {
-  for(const dir of ['scripts','references','assets','templates','resources']){
-    const path=join(entry.path,dir);
-    if(existsSync(path) && await realpath(path)!==path)throw Error('技能资源路径越界');
-  }
-  const {frontmatter}=parseSkillMarkdown(await readFile(entry.entryPath,'utf8'));
-  if(Object.values(frontmatter.hooks||{}).some(hooks=>hooks.length))throw Error('含自动命令钩子的技能需要通过命令工具单独执行');
-}
-
 export async function nativeSkills(root,query) {
   const home=join(root,'kodax-host','skills'),old=join(root,'skills');
   await mkdir(home,{recursive:true});
@@ -33,18 +24,30 @@ export async function nativeSkills(root,query) {
       await rename(source,destination);
     }
   }
-  async function discoverSkillCatalog({workspace}){
+  async function discoverSkillCatalog({workspace,guard}={}){
     const sharedDir=join(homedir(),'.agents','skills');
+    const realRoot=await realpath(root).catch(()=>root);
+    const realHome=await realpath(home).catch(()=>home);
+    const realShared=await realpath(sharedDir).catch(()=>sharedDir);
     const {items}=await query('skill.list',workspace?{projectRoot:workspace}:{});
     const skills=[],roots=[];
     for(const item of items){
       if(!item.path)continue;
-      const path=item.path,entryPath=join(path,'SKILL.md');
-      const stat=await lstat(entryPath).catch(()=>null);
-      if(!stat?.isFile() || stat.nlink!==1 || await realpath(entryPath)!==entryPath)continue;
-      const source=within(home,path)?'workbench':within(sharedDir,path)?'shared':item.source;
-      skills.push({...item,path,entryPath,source});
-      roots.push({path,alias:path,readable:true});
+      const alias=item.path;
+      const source=within(home,alias)?'workbench':within(sharedDir,alias)?'shared':item.source;
+      const realDir=await realpath(alias).catch(()=>null);
+      if(!realDir)continue;
+      if(source==='workbench' && !within(realHome,realDir))continue;
+      if(source==='shared' && within(realRoot,realDir) && !within(realShared,realDir))continue;
+      const rawEntry=join(alias,'SKILL.md');
+      const stat=await lstat(rawEntry).catch(()=>null);
+      const entryPath=stat?.isFile() && stat.nlink===1 ? await realpath(rawEntry).catch(()=>null) : null;
+      if(!entryPath || entryPath!==join(realDir,'SKILL.md'))continue;
+      if(guard && source!=='workbench'){
+        try { if(guard(entryPath)!==entryPath)continue; } catch { continue; }
+      }
+      skills.push({...item,path:realDir,entryPath,source});
+      roots.push({path:realDir,alias,readable:true});
     }
     return {skills,roots,sharedDir,sharedExists:existsSync(sharedDir)};
   }

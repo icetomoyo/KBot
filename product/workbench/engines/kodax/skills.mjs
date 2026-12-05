@@ -1,8 +1,8 @@
 import { existsSync, statSync } from 'node:fs';
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { homedir } from 'node:os';
-import { discoverSkills, loadFullSkill, parseSkillMarkdown, SkillRegistry } from '@kodax-ai/kodax/skills';
+import { discoverSkills, parseSkillMarkdown } from '@kodax-ai/kodax/skills';
 
 import { readablePathGuard, workbenchPrivatePaths } from '../../core/path-policy.mjs';
 
@@ -87,36 +87,3 @@ export function prepareSkillManifest(text,fallback) {
 }
 
 export async function listSkills(options) { return (await discoverSkillCatalog(options)).skills; }
-
-// The SDK owns prompt formatting, invocation, arguments and expansion. The view
-// restricts lookups to the catalog that was authorized for this particular run.
-export class RunSkillRegistry extends SkillRegistry {
-  constructor(skills,guard) {
-    super();
-    this.entries=new Map(skills.filter(s=>!s.disableModelInvocation).map(s=>[s.name,s]));
-    this.guard=guard;
-  }
-  get size(){return this.entries.size;}
-  get(name){return this.entries.get(name);}
-  has(name){return this.entries.has(name);}
-  list(){return [...this.entries.values()];}
-  async discover(){} // Already discovered; never fall back to ambient SDK sources.
-  async loadFull(name) {
-    const item=this.get(name);
-    if(!item || this.guard(item.entryPath)!==item.entryPath) throw Error('技能已变更，请刷新技能目录');
-    if(!item.legacyBody) {
-      for(const folder of ['scripts','references','assets','templates','resources']) {
-        const dir=join(item.path,folder);
-        if(existsSync(dir) && !inside(item.path,this.guard(dir))) throw Error('技能资源路径越界');
-      }
-      const full=await loadFullSkill(item.path,item.source==='project'?'project':'user');
-      if(!full) throw Error('技能说明已变更，请刷新技能目录');
-      // Frontmatter command hooks execute outside a normal KBot tool call.
-      if(Object.values(full.hooks || {}).some(hooks=>hooks.length))
-        throw Error('该技能含自动命令钩子，请通过工作台命令工具单独执行。');
-      return {...full,name};
-    }
-    const content=await readFile(item.entryPath,'utf8');
-    return {...item,skillFilePath:item.entryPath,loaded:true,content,rawContent:content};
-  }
-}

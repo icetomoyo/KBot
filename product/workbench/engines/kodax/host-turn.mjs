@@ -6,7 +6,6 @@ import { openWorkbenchHost,waitForRun } from './host.mjs';
 import { hostTools } from './host-tools.mjs';
 import { observeQuestions } from './questions.mjs';
 import { shellEnvironment } from './native-tools.mjs';
-import { RunSkillRegistry } from './skills.mjs';
 import { resolveToolOutputDir } from '@kodax-ai/kodax/coding';
 import { shellOutput } from './shell-output.mjs';
 import {readItem,sessionUsage} from './host-runtime.mjs';
@@ -79,7 +78,13 @@ async function execute(host,turn,instructions) {
     }
     if (connection.credentialSource!=='env') await host.command('provider.key.set',{provider,key:connection.apiKey});
   }
-  const policy={tools:[...entries.keys()],interactions:'wait',prompt:{kodaxGuidance:'omit'},
+  const hasMcpTool=['mcp_search','mcp_describe','mcp_call','mcp_read_resource','mcp_get_prompt'].some(name=>entries.has(name));
+  const mcpServers=hasMcpTool ? [...new Set((turn.allowedMcp || []).filter(Boolean))].sort() : [];
+  const skills=entries.has('skill')
+    ? [...new Set((turn.skills || []).map(s=>typeof s==='string' ? s : (!s?.disabled && !s?.disableModelInvocation ? s.name : null)).filter(Boolean))].sort()
+    : [];
+  const policy={tools:[...entries.keys()],mcpServers,skills,skillExecution:{dynamicContext:false,hooks:false},
+    interactions:'wait',prompt:{kodaxGuidance:'omit'},
     agentProfile:{id:bot.id,name:bot.name,surface:'kbot',version:'1',instructions}};
   return host.withTools(turn,()=>host.withSession(turn,policy,async ({client,command,sessionId,resumed})=>{
     const patch={provider,model:connection.model,workMode:turn.side?'coding':'agent',
@@ -203,15 +208,12 @@ export async function runHostTurn(input,providerName,instructions,toolFailure) {
     await mkdir(privateDir,{recursive:true});
     spill=await mkdtemp(join(privateDir,'run-'));
     const tools=(input.tools||[]).map(t=>t.name==='memory'?{...t,name:'bot_memory'}:t);
-    const registry=new RunSkillRegistry(input.skills||[],input.assertPath);
     const turn={...input,workspace:input.workspace || root,tools,entries:new Map(tools.map(t=>[t.name,t])),receipts:new Map(),
-      assertHostPath:input.assertHostPath ?? input.assertPath,skillRegistry:input.connection.hostProvider?null:registry,
+      assertHostPath:input.assertHostPath ?? input.assertPath,
       readSkill:name=>host.client.call('skill.get',{name,projectRoot:input.workspace || root}),
       providerName,toolFailure,redact:input.redact || (text=>String(text).replaceAll(input.connection.apiKey,'[已隐藏]'))};
     turn.logs=shellOutput(spill,resolveToolOutputDir(),turn.redact,input.redactStream,input.signal);
-    const catalog=registry && tools.some(t=>t.name==='skill')?registry.getSystemPromptSnippet():'';
-    const system=[instructions,catalog].filter(Boolean).join('\n\n');
-    let result=await execute(host,turn,system);
+    let result=await execute(host,turn,instructions);
     if (!containsToolEnvelope(result) && !turn.output.malformed) return result;
     const formatError=()=>Object.assign(Error('模型返回的工具调用格式有误，本轮未形成答复。'),{code:'E_TOOL_FORMAT'});
     if (turn.replayUnsafe || (turn.attemptedTool && !turn.recovery)) throw formatError();
@@ -227,7 +229,7 @@ export async function runHostTurn(input,providerName,instructions,toolFailure) {
     const retry={...turn,guidedRetry:undefined,entries:new Map(retryTools.map(t=>[t.name,t])),tools:retryTools,receipts:new Map(),
       messages:[...turn.messages,{role:'user',content:correction+(turn.readEvidence?.length?'\n本轮已取得的只读回执：'+JSON.stringify(turn.readEvidence):'')}],
       connection:turn.recovery?.connection ?? turn.connection,providerName:turn.recovery?.name ?? turn.providerName};
-    result=await execute(host,retry,system);
+    result=await execute(host,retry,instructions);
     if (containsToolEnvelope(result) || retry.output.malformed) throw formatError();
     return result;
   } finally {

@@ -1,29 +1,33 @@
 import { createHash,randomUUID } from 'node:crypto';
 import { isAbsolute, join, resolve, win32 } from 'node:path';
+import { parseMcpCapabilityId } from '@kodax-ai/kodax/coding';
 import { createKodaXHost } from '@kodax-ai/kodax/runtime';
 import pkg from '../../package.json' with { type: 'json' };
 
 const writes = new Set(['write','edit','multi_edit','insert_after_anchor','undo']);
+const mcpTools = new Set(['mcp_search','mcp_describe','mcp_call','mcp_read_resource','mcp_get_prompt']);
 export function checkCapabilities(turn,name,input) {
-  if (name==='skill' && turn.currentCapabilities && !turn.currentCapabilities('skill').includes(input.skill ?? input.name)) return '该技能已停用。';
-  if (name==='skill' && !turn.skills?.some(s=>s.name===(input.skill ?? input.name) && !s.disabled && !s.disableModelInvocation))
-    return '本轮未启用该技能。';
-  if (['mcp_search','mcp_describe','mcp_call'].includes(name) && turn.allowedMcp) {
+  if (name==='skill' || name==='run_skill_script') {
+    const skillName=input?.skill ?? input?.name;
+    if (turn.currentCapabilities && !turn.currentCapabilities('skill').includes(skillName)) return '该技能已停用。';
+    if (turn.skills && !turn.skills.some(s=>(typeof s==='string' ? s : (!s?.disabled && !s?.disableModelInvocation ? s.name : null))===skillName))
+      return '本轮未启用该技能。';
+  }
+  if (mcpTools.has(name) && turn.allowedMcp) {
     const now=turn.currentCapabilities?.('mcp') ?? turn.allowedMcp;
     const allowed=turn.allowedMcp.filter(n=>now.includes(n));
     const denied='本轮未启用该 MCP 服务。可用服务：'+allowed.join('、');
-    if (input.server!==undefined && !allowed.includes(input.server)) return denied;
+    if (!allowed.length) return denied;
+    if (input?.server!==undefined && !allowed.includes(input.server)) return denied;
     if (name==='mcp_search') {
-      let server=input.server;
-      if (input.cursor) {
-        try { server=JSON.parse(Buffer.from(input.cursor,'base64url').toString()).server; } catch { return denied; }
-      }
-      if (!allowed.includes(server)) return '请在 mcp_search 指定获准的 server：'+allowed.join('、');
+      if (allowed.length<turn.allowedMcp.length && (!allowed.includes(input?.server) || input?.cursor)) return denied;
     } else {
-      if (input.ids!==undefined && !Array.isArray(input.ids)) return denied;
-      for(const id of [input.id,...(input.ids || [])]) {
-        const match=typeof id==='string' && /^(?:mcp:)?([^:]+):(?:tool|resource|prompt):.+$/.exec(id);
-        try { if(!match || !allowed.includes(decodeURIComponent(match[1]))) return denied; } catch { return denied; }
+      if (input?.ids!==undefined && !Array.isArray(input.ids)) return denied;
+      for (const id of [...(input?.id!==undefined ? [input.id] : []),...(input?.ids || [])]) {
+        if (typeof id!=='string') return denied;
+        let parsed;
+        try { parsed=parseMcpCapabilityId(id); } catch { return denied; }
+        if (!allowed.includes(parsed.serverId)) return denied;
       }
     }
   }

@@ -4,9 +4,10 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { nativeTools, runTurn } from './index.mjs';
-import {runHostTurn} from './host-turn.mjs';
+import { closeHost, profile, runHostTurn } from './host-turn.mjs';
 
 test('嵌入式团队使用真实权限提示、单次命令审批及跨工作区文本写入授权', async t => {
   const root = await mkdtemp(join(tmpdir(), 'kbot-embedded-permission-'));
@@ -131,4 +132,159 @@ test('格式纠正只重放已核实的读动作，聚合工具的写动作不�
   assert.deepEqual(requests[2].tools.find(t=>t.function.name==='bot_memory').function.parameters.properties.action.enum,['list']);
   assert.match(requests[2].messages.at(-1).content,/已核实的记忆/);
   assert.match(answer,/已根据原有记忆核实/);
+});
+
+test('session.policy 下发逐 Bot mcpServers/skills/skillExecution，MCP 目录与 cursor 由 Host 拦截且热撤权生效', { timeout: 30000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kbot-policy-mcp-'));
+  const workspace = join(root, 'workspace');
+  await mkdir(workspace, { recursive: true });
+  const skillDir = join(root, 'kodax-host', 'skills', 'demo-skill');
+  await mkdir(skillDir, { recursive: true });
+  await writeFile(join(skillDir, 'SKILL.md'), '---\nname: demo-skill\ndescription: 演示技能\n---\n正文内容\n');
+
+  const mcpFixture = fileURLToPath(new URL('../../test/mcp-fixture.mjs', import.meta.url));
+  const alphaReceipt = join(root, 'alpha.txt');
+  const betaReceipt = join(root, 'beta.txt');
+
+  let calls = [];
+  const toolOutputs = [];
+  const payloads = [];
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks));
+    payloads.push(body);
+    const last = body.messages.at(-1);
+    if (last.role === 'tool') toolOutputs.push(last.content);
+    const next = calls.shift();
+    const delta = next
+      ? { tool_calls: [{ index: 0, id: 'call-' + payloads.length, type: 'function', function: { name: next[0], arguments: JSON.stringify(next[1]) } }] }
+      : { content: '完成' };
+    const frame = (d, finish_reason = null) => 'data: ' + JSON.stringify({ choices: [{ index: 0, delta: d, finish_reason }] }) + '\n\n';
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(frame(delta) + frame({}, next ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    await closeHost(root);
+    server.closeAllConnections();
+    await new Promise(done => server.close(done));
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  const host = await profile(root);
+  await host.command('mcp.server.upsert', {
+    name: 'alpha',
+    config: { type: 'stdio', command: process.execPath, args: [mcpFixture, alphaReceipt] },
+  });
+  await host.command('mcp.server.upsert', {
+    name: 'beta',
+    config: { type: 'stdio', command: process.execPath, args: [mcpFixture, betaReceipt] },
+  });
+  await host.command('mcp.server.reload', {});
+
+  const connection = { id: 'policy-conn', protocol: 'openai', baseUrl: 'http://127.0.0.1:' + server.address().port, model: 'fixture', apiKey: 'fixture-key' };
+  let savedSessionId;
+  const sessionBinding = {
+    get: () => savedSessionId,
+    save: id => { savedSessionId = id; },
+    forget: () => { savedSessionId = undefined; },
+  };
+  const mcpToolDefs = ['mcp_search', 'mcp_describe', 'mcp_call', 'mcp_read_resource', 'mcp_get_prompt'].map(name => ({
+    name, native: true, effect: name === 'mcp_call' ? 'external' : 'read',
+    admit: async () => ({ completed() {}, failed() {} }),
+  }));
+
+  // 1. No MCP / no skills allowed -> session.policy gets empty arrays [] and skillExecution disabled.
+  calls = [];
+  await runTurn({
+    workbenchRoot: root, workspace, sessionBinding,
+    bot: { id: 'bot-a', name: 'A', mode: 'full-access' },
+    connection, tools: [], allowedMcp: [], skills: [],
+    assertHostPath: p => p,
+    messages: [{ role: 'user', content: '无能力回合' }],
+    signal: AbortSignal.timeout(20000),
+  });
+  assert.ok(savedSessionId);
+  const emptyPolicy = (await host.call('session.policy.get', { sessionId: savedSessionId })).policy;
+  assert.deepEqual(emptyPolicy.mcpServers, []);
+  assert.deepEqual(emptyPolicy.skills, []);
+  assert.deepEqual(emptyPolicy.skillExecution, { dynamicContext: false, hooks: false });
+  const emptyWire = JSON.stringify(payloads.at(-1).messages);
+  assert.doesNotMatch(emptyWire, /alpha|beta|demo-skill/);
+
+  // 2. Allow alpha + demo-skill -> session.policy.update updates allowlists; Host filters mcp_search without server & blocks beta cursor/ids.
+  let liveMcp = ['alpha'];
+  const betaCursor = Buffer.from(JSON.stringify({ v: 1, server: 'beta', query: '', offset: 0, limit: 10 }), 'utf8').toString('base64url');
+  toolOutputs.length = 0;
+  calls = [
+    ['mcp_search', { query: 'lookup_note' }],
+    ['mcp_search', { cursor: betaCursor }],
+    ['mcp_describe', { id: 'mcp:beta:tool:lookup_note' }],
+    ['mcp_read_resource', { id: 'mcp:beta:resource:readme' }],
+    ['mcp_get_prompt', { id: 'mcp:beta:prompt:summary' }],
+    ['mcp_call', { id: 'mcp:alpha:tool:lookup_note', args: {} }],
+  ];
+  await runTurn({
+    workbenchRoot: root, workspace, sessionBinding,
+    bot: { id: 'bot-a', name: 'A', mode: 'full-access' },
+    connection,
+    tools: [...mcpToolDefs, { name: 'skill', native: true, effect: 'read', admit: async () => ({ completed() {}, failed() {} }) }],
+    allowedMcp: ['alpha'],
+    currentCapabilities: kind => kind === 'mcp' ? liveMcp : ['demo-skill'],
+    skills: [{ name: 'demo-skill', path: skillDir, entryPath: join(skillDir, 'SKILL.md') }],
+    assertHostPath: p => p,
+    messages: [{ role: 'user', content: '检查 MCP 白名单与游标拦截' }],
+    signal: AbortSignal.timeout(20000),
+  });
+  const activePolicy = (await host.call('session.policy.get', { sessionId: savedSessionId })).policy;
+  assert.deepEqual(activePolicy.mcpServers, ['alpha']);
+  assert.deepEqual(activePolicy.skills, ['demo-skill']);
+  assert.deepEqual(activePolicy.skillExecution, { dynamicContext: false, hooks: false });
+  // mcp_search without server returns alpha and hides beta.
+  assert.match(toolOutputs[0], /mcp:alpha:tool:lookup_note/);
+  assert.doesNotMatch(toolOutputs[0], /beta/);
+  // Host policy rejects cursor referencing unauthorized server 'beta'.
+  assert.match(toolOutputs[1], /not allowed by the current Session policy|cursor/i);
+  // Unauthorized describe / read_resource / get_prompt are blocked.
+  assert.match(toolOutputs[2], /未启用该 MCP|not allowed/i);
+  assert.match(toolOutputs[3], /未启用该 MCP|not allowed/i);
+  assert.match(toolOutputs[4], /未启用该 MCP|not allowed/i);
+  // Authorized alpha call executes.
+  assert.match(toolOutputs[5], /note-41/);
+  assert.equal(await readFile(alphaReceipt, 'utf8'), 'once');
+  await assert.rejects(readFile(betaReceipt), { code: 'ENOENT' });
+
+  // 3. Hot revocation mid-turn blocks subsequent calls on revoked server using parseMcpCapabilityId.
+  liveMcp = ['alpha'];
+  toolOutputs.length = 0;
+  calls = [
+    ['mcp_search', { query: 'lookup_note' }],
+    ['mcp_call', { id: 'mcp:alpha:tool:lookup_note', args: {} }],
+  ];
+  let searchSeen = false;
+  await runTurn({
+    workbenchRoot: root, workspace, sessionBinding,
+    bot: { id: 'bot-a', name: 'A', mode: 'full-access' },
+    connection,
+    tools: mcpToolDefs.map(tool => ({
+      ...tool,
+      admit: async () => {
+        if (tool.name === 'mcp_search' && !searchSeen) {
+          searchSeen = true;
+          return { completed() { liveMcp = []; }, failed() {} };
+        }
+        return { completed() {}, failed() {} };
+      },
+    })),
+    allowedMcp: ['alpha'],
+    currentCapabilities: kind => kind === 'mcp' ? liveMcp : [],
+    skills: [],
+    assertHostPath: p => p,
+    messages: [{ role: 'user', content: '测试运行期热撤权' }],
+    signal: AbortSignal.timeout(20000),
+  });
+  assert.match(toolOutputs[0], /mcp:alpha:tool:lookup_note/);
+  assert.match(toolOutputs[1], /未启用该 MCP/);
 });
