@@ -158,6 +158,24 @@ test('跨夏令时固定间隔按实际时刻核对日历和时段规则',async 
   await create('周日十点无交集',{kind:'schedule',frequency:'weekly',weekdays:[0],time:'10:00'});
 });
 
+test('固定偏移时区仍能识别三年后才首次相遇的周排程',async t=>{
+  const original=process.env.TZ;
+  process.env.TZ='Asia/Shanghai';
+  t.after(()=>{if(original===undefined) delete process.env.TZ; else process.env.TZ=original;});
+  let args;
+  const firstAt=+new Date(2026,2,7,9),year=365*86400000;
+  const {app}=await setup(t,turn=>call(turn,'manage_duty',args),undefined,()=>firstAt-3600000);
+  const create=(goal,rule)=>{
+    args={action:'create',goal,triggers:[rule]};
+    return app.run({chat:'kbot',text:'安排 '+goal});
+  };
+  await create('每365天',{kind:'timer',seconds:year/1000,firstAt});
+  assert.deepEqual([0,1,2,3].map(i=>new Date(firstAt+i*year).getDay()),[6,0,1,2]);
+  await assert.rejects(create('周二九点',{kind:'schedule',frequency:'weekly',weekdays:[2],time:'09:00'}),{code:'E_DUTY_ACTION'});
+  await assert.rejects(create('周二八点半起每半小时',{kind:'timer',seconds:1800,window:{start:'08:30',end:'10:00',weekdays:[2]}}),{code:'E_DUTY_ACTION'});
+  await create('周二十点',{kind:'schedule',frequency:'weekly',weekdays:[2],time:'10:00'});
+});
+
 test('私聊查群、转发交付、群内点名回应，回看附件并限制非成员和递归通知',async t=>{
   let reviewer, outsider, group, other, file, phase='write', shared='';
   const {app,root}=await setup(t,async turn=>{

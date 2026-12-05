@@ -36,6 +36,39 @@ function shareSlot(a,b) {
   return false;
 }
 
+// Inverse for coprime integers. Multiplying the result by a millisecond phase
+// can exceed Number's exact integer range for supported intervals.
+function modularInverse(value,modulus) {
+  let a=value,b=modulus,x=1n,y=0n;
+  while(b) {
+    const quotient=a/b;
+    [a,b]=[b,a%b];
+    [x,y]=[y,x-quotient*y];
+  }
+  return x;
+}
+
+function laterFixedMatch(fixed,local,after) {
+  const anchor=nextDue(fixed,after),step=period(fixed);
+  const date=new Date(anchor);
+  if(!Number.isFinite(+date)) return false;
+  const phase=date.getDay()*dayMs+((date.getHours()*60+date.getMinutes())*60+date.getSeconds())*1000+date.getMilliseconds();
+  const week=7*dayMs,divisor=gcd(step,week);
+  const cycle=BigInt(week/divisor),inverse=modularInverse(BigInt(step/divisor),cycle);
+  for(const slot of weeklySlots(local)) {
+    if((slot.start-phase)%gcd(slot.step,divisor)!==0) continue;
+    for(let time=slot.start;time<=slot.end;time+=slot.step) {
+      if((time-phase)%divisor!==0) continue;
+      // Solve anchor + n * step = local slot (mod one week), then verify the
+      // actual local rule at that instant in case the clock offset changed.
+      const n=BigInt((time-phase)/divisor)*inverse%cycle;
+      const at=anchor+Number((n+cycle)%cycle)*step;
+      if(Number.isFinite(+new Date(at)) && nextDue(local,at-1)===at) return true;
+    }
+  }
+  return false;
+}
+
 function fixedMeetsLocal(fixed,local) {
   // Compare real instants over two full years from the first shared active date.
   // Wall time and a rolling interval can change relative phase when clocks shift.
@@ -57,7 +90,7 @@ function fixedMeetsLocal(fixed,local) {
       if(bounds && shareSlot(fixedSlots,{...bounds,step:period(local)})) return true;
     }
   }
-  return false;
+  return laterFixedMatch(fixed,local,+horizon);
 }
 
 function overlappingRules(a,b) {
