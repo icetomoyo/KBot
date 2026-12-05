@@ -32,6 +32,7 @@ import { chatState } from './chat-state.mjs';
 import { chatCheckpoints } from './chat-checkpoints.mjs';
 import { tokenUsage } from './token-usage.mjs';
 import { teamOverview } from './team-overview.mjs';
+import { questionInbox } from './questions.mjs';
 import { desktopSearch } from './search.mjs';
 import { documentExtractor, isOfficeDocument } from './document-extract.mjs';
 import { skillPackages } from './skill-packages.mjs';
@@ -383,7 +384,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     const {reason,at,outputs,steps}=work.interruption(d);
     return {...d,interruption:{reason,at,fileCount:outputs.length,stepCount:steps.length}};
   }
-  const overview=teamOverview({s,pending,active,live,clock,redact:auth.redact,reviewSummary});
+  const questions=questionInbox(s,changed,safeChatText);
+  const overview=teamOverview({s,pending,questions,active,live,clock,redact:auth.redact,reviewSummary});
   const branches=privateHistory({s,host,active,queue,parts,run,drain,prepareInput,changed,bot});
   const sides=sideChats({s,root,host,bot,engineFor,connection,privatePaths,work,auth,event,active,usage});
   const permit = toolPolicy({bot,chat,engineFor,auth,pending,event,changed,activity,clock});
@@ -391,7 +393,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     botCreation,prepareProfile,writeProfiles,saveBot,capabilities,integrations,skillsFor,mcpTools});
   const execute = turnRunner({
     root, s, auth, active, liveSpeaker, speakerEvent, goals, parts, integrations, capabilities, skillsFor, extras, privatePaths, engineFor, modelSettings, memories, work, pending, assignments,
-    management, bot, chat, botAdmin, permit, activity, event, changed, clock,
+    management, bot, chat, botAdmin, permit, questions, activity, event, changed, clock,
     extractDocument, usageEvents:usage.events,
     onContextUsage(chat, usage) {
       const previous = contextUsage.get(chat);
@@ -870,7 +872,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       pending: [...pending.values()]
         .filter((p) => p.chat === id)
         .map(({ settle, chain, ...p }) => p),
-      waitingChats: [...new Set([...pending.values()].map((p) => p.chat))],
+      questions:questions.list(id),
+      waitingChats: [...new Set([...pending.values(),...questions.list()].map((p) => p.chat))],
       live: [...live.values()].filter((l) => l.chat === id),
       waitingInput:s.all(`SELECT DISTINCT m.author AS bot FROM visible_messages m
         JOIN reply_links l ON l.seq=m.seq AND l.kind='assignment_input'
@@ -1091,6 +1094,7 @@ async function mcpTools({server,refresh}){
     listChatFiles: workspaceFiles.list,
     usageSummary:usage.summary,
     teamOverview:overview.read,
+    answerQuestion:questions.answer,
     startNewTopic:checkpoints.startNewTopic, compactChat:checkpoints.compactChat,
     setReadingSize(value) {
       if (!['14','15','18'].includes(value)) throw Error('请选择有效字号');

@@ -1,9 +1,9 @@
 // Desktop-only: this directory spans private conversations and is never a model tool.
-export function teamOverview({s,pending,active,live,clock,redact,reviewSummary}) {
+export function teamOverview({s,pending,questions,active,live,clock,redact,reviewSummary}) {
   function badge() {
     const {suggestionCount}=s.one("SELECT COUNT(*) AS suggestionCount FROM suggestions WHERE state='待决定'");
     const reviews=s.one("SELECT COUNT(*) AS n FROM duties WHERE state='待核对'").n;
-    return {pendingCount:pending.size+reviews,runningCount:active.size,suggestionCount};
+    return {pendingCount:pending.size+questions.list().length+reviews,runningCount:active.size,suggestionCount};
   }
   function read({includeCompleted=false}={}) {
     const bots=new Map(s.all('SELECT id,name FROM bots').map(b=>[b.id,redact(b.name)]));
@@ -14,12 +14,13 @@ export function teamOverview({s,pending,active,live,clock,redact,reviewSummary})
       for(const field of fields) if(typeof result[field]==='string') result[field]=redact(result[field]);
       return result;
     };
-    const waiting=new Set([...pending.values()].map(p=>p.chat));
+    const openQuestions=questions.list();
+    const waiting=new Set([...pending.values(),...openQuestions].map(p=>p.chat));
     const running=[...active].map(([chat,task])=>{
       const current=live.get(chat);
       const participants=[...task.participants];
       const phase=task.controller.signal.aborted ? 'stopping' : waiting.has(chat) ? 'waiting' : current?.phase || task.kind;
-      const label=phase==='stopping' ? '正在停止' : phase==='waiting' ? '等你确认' :
+      const label=phase==='stopping' ? '正在停止' : phase==='waiting' ? (openQuestions.some(q=>q.chat===chat)?'等你回答':'等你确认') :
         current?.label || (task.kind==='compact' ? '正在压缩历史' : '正在开启新话题');
       return present({chat,turnId:task.turnId,bot:current ? current.bot : null,phase,label,goal:task.goal,
         started:current?.started ?? task.started,participants,...(current && {
@@ -46,6 +47,7 @@ export function teamOverview({s,pending,active,live,clock,redact,reviewSummary})
       completedCount, ...(includeCompleted && {completed:s.all(`SELECT id,chat,bot,state,topic,ended
         FROM bot_work WHERE ${completedWhere} ORDER BY ended DESC,rowid DESC`,...bounds).map(row=>present(row,['topic']))}),
       pending:[...pending.values()].map(({id,chat,bot,label,detail,grantSuggestions,createdAt})=>present({id,chat,bot,label,detail,grantSuggestions,createdAt},['label'])),
+      questions:openQuestions.map(q=>present(q)),
       suggestions:s.all(`SELECT a.duty,a.topic,a.chat,a.bot,a.body,d.goal AS dutyGoal FROM suggestions a
         JOIN duties d ON d.id=a.duty WHERE a.state='待决定' ORDER BY a.rowid`).map(row=>present(row,['body','dutyGoal'])),
       running,queued:queued.map(row=>present(row,['preview','paused'])),

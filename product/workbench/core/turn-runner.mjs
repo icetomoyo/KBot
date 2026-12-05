@@ -105,7 +105,7 @@ function withSkillReferences(messages,skills) {
 
 export function turnRunner({ root, s, auth, active, liveSpeaker, speakerEvent, goals, parts, integrations, capabilities, skillsFor, extras, privatePaths,
   engineFor, memories, work, pending, assignments, management, botAdmin, teamOperations, modelSettings: { connection, publicBot,judge:chosenJudge }, bot, chat,
-  permit, activity, event, changed, clock, dutyActions, toolsVersion, onContextUsage, usageEvents, extractDocument }) {
+  permit, questions, activity, event, changed, clock, dutyActions, toolsVersion, onContextUsage, usageEvents, extractDocument }) {
   const mk = (name, effect, description, fields, execute, required) => ({
     name,
     effect,
@@ -162,6 +162,7 @@ export function turnRunner({ root, s, auth, active, liveSpeaker, speakerEvent, g
       return checkAudience(installedResource(input,write,recursive) ?? hostGuard(input,recursive),input,write);
     }
     const toolContext = {
+      directUser:isDirectUserTurn(ctx,b),
       activeGoal:!!ctx.longGoal && !ctx.nested,
       assertPath,sharedPath:path=>skillResource(catalog,workspace,path,installedResource(path,false,false) ?? guard(path)) || work.sharedPath(path,ctx) || assignedRead(path),
       workspace, privatePaths, signal:ctx.signal, redact:protectedOutput.redact,
@@ -568,6 +569,7 @@ export function turnRunner({ root, s, auth, active, liveSpeaker, speakerEvent, g
       guidedRetry: kind==='chat' && !ctx.nested ? ctx.guidedRetry : undefined,
       assertHostPath,
       requestPermission:(interaction,signal,ask)=>ctx.groupSummary ? {type:'reject'} : permit.hostApproval({...ctx,signal},b,interaction,ask),
+      bindQuestions:toolContext.directUser ? control=>questions.bind(ctx,b.id,control) : undefined,
       assertPath,allowedMcp,currentCapabilities:kind=>capabilities.names(kind,b.id),skills:enabledSkills,
       redact: protectedOutput.redact,
       redactStream: protectedOutput.stream,

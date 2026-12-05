@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openWorkbenchHost,waitForRun } from './host.mjs';
 import { hostTools } from './host-tools.mjs';
+import { observeQuestions } from './questions.mjs';
 import { shellEnvironment } from './native-tools.mjs';
 import { RunSkillRegistry } from './skills.mjs';
 import { resolveToolOutputDir } from '@kodax-ai/kodax/coding';
@@ -105,12 +106,14 @@ async function execute(host,turn,instructions) {
     turn.signal?.addEventListener('abort',stop,{once:true});
     if (turn.signal?.aborted) stop();
     let observation;
+    const questions=observeQuestions(turn,client,sessionId,runId);
     try {
       let plan='',outputLimit=false;
       const seen=new Map(),truncated=new Map();
       let lastAssistantId;
       const started=new Set();
       const render=view=>{
+        questions?.sync(view.interactions);
         // The Host has bound this Run's tools before its first model iteration.
         if(view.activity?.runId===runId && view.activity.iteration?.current>0)turn.registered();
         for (const item of view.items) {
@@ -178,6 +181,7 @@ async function execute(host,turn,instructions) {
       return turn.redact(finalText);
     } finally {
       observation?.close();
+      await questions?.close();
       turn.signal?.removeEventListener('abort',stop);
       await guidance?.close();
     }

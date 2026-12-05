@@ -25,8 +25,9 @@ const native = {
   web_search: ['web_search', 'read'],
   web_fetch: ['web_fetch', 'read'],
 };
-export function nativeTools({activeGoal=false}={}) {
-  const offered=activeGoal ? {...native,get_goal:['get_goal','read'],update_goal:['update_goal','internal']} : native;
+export function nativeTools({activeGoal=false,directUser=false}={}) {
+  const offered={...native,...(activeGoal && {get_goal:['get_goal','read'],update_goal:['update_goal','internal']}),
+    ...(directUser && {ask_user_question:['ask_user_question','internal']})};
   return KODAX_TOOLS.filter((t) => Object.hasOwn(offered, t.name))
     .map((t) => ({
       name: t.name,

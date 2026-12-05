@@ -31,7 +31,7 @@ const allowed = new Set([
   'saveBot','listMemories','saveMemory','deleteMemory',
   'createGroup',
   'submit','retryTurn',
-  'decide',
+  'decide','answerQuestion',
   'stop',
   'removeQueued','resumeQueue','steerQueued',
   'createDuty',
