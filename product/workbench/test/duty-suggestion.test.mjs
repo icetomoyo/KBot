@@ -18,9 +18,9 @@ async function until(check){
   for(let i=0;i<200;i++){if(check())return;await delay(10);}
   assert.fail('预期状态未出现');
 }
-async function fixture(t,runTurn){
+async function fixture(t,runTurn,clock=Date.now){
   const root=await mkdtemp(join(tmpdir(),'kbot-duty-decision-'));
-  const open=()=>workbench({root,engine:{listProviders:()=>[],nativeTools:fixtureTools,runTurn}});
+  const open=()=>workbench({root,clock,engine:{listProviders:()=>[],nativeTools:fixtureTools,runTurn}});
   let app=open(),db;
   t.after(async()=>{db?.close();await app.close();await rm(root,{recursive:true,force:true});});
   app.saveConnection({name:'本地回环',model:'fixture',protocol:'openai',baseUrl:'http://localhost:19000',apiKey:'fixture-secret'});
@@ -30,10 +30,14 @@ async function fixture(t,runTurn){
 }
 
 test('巡检结束并重启后，私聊与总控仍展示同一张待答卡，选项稳定值仅供后台办理',async t=>{
+  let now=Date.UTC(2026,11,1);
+  const createdAt=now;
   const f=await fixture(t,async turn=>{
     await call(turn,'duty_submit_suggestion',proposal);
+    now+=9000;
+    await call(turn,'duty_submit_suggestion',proposal);
     return '巡检结束';
-  });
+  },()=>now);
   await f.app.runDuty(f.duty);
   await f.reopen();
   const form={question:proposal.question,options:[
@@ -42,6 +46,8 @@ test('巡检结束并重启后，私聊与总控仍展示同一张待答卡，�
   ],allowCustomInput:false};
   assert.deepEqual(f.app.snapshot(chat).suggestions[0].form,form);
   assert.deepEqual(f.app.teamOverview().suggestions[0].form,form);
+  assert.equal(f.app.snapshot(chat).suggestions[0].createdAt,createdAt);
+  assert.equal(f.app.teamOverview().suggestions[0].createdAt,createdAt);
 });
 
 test('无效表单不留下旧式建议，重复登记也不能替换用户已经看到的选项',async t=>{
@@ -57,6 +63,22 @@ test('无效表单不留下旧式建议，重复登记也不能替换用户已�
   await f.app.runDuty(f.duty);
   assert.equal(f.app.snapshot(chat).suggestions.length,1);
   assert.deepEqual(f.app.suggestion({chat,duty:f.duty,topic:proposal.topic,choice:'回答',answer:{option:1}}),{status:'recorded'});
+});
+
+test('缺登记时间的已有建议表可升级，旧卡继续可答，新卡保留实际登记时间',async t=>{
+  let topic='旧卡';
+  const now=Date.UTC(2026,11,1);
+  const f=await fixture(t,async turn=>{
+    await call(turn,'duty_submit_suggestion',{...proposal,topic});
+    return '已登记';
+  },()=>now);
+  await f.app.runDuty(f.duty);
+  f.db.exec('ALTER TABLE suggestion_forms DROP COLUMN createdAt');
+  await f.reopen();
+  topic='新卡';
+  await f.app.runDuty(f.duty);
+  assert.deepEqual(f.app.teamOverview().suggestions.map(s=>[s.topic,s.createdAt]),[['旧卡',null],['新卡',now]]);
+  assert.deepEqual(f.app.suggestion({chat,duty:f.duty,topic:'旧卡',choice:'回答',answer:{option:1}}),{status:'recorded'});
 });
 
 test('结案只登记一次，拒绝越会话、含糊和禁用自填的回答，迟到的答案不能生成工作',async t=>{

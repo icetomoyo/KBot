@@ -883,7 +883,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         JOIN bot_work w ON w.id=l.ref AND w.state='待补件'
         WHERE m.chat=? UNION SELECT w.bot FROM bot_work w JOIN visible_messages m ON m.seq=w.replySeq WHERE w.chat=? AND w.state='待补件'`,id,id).map(row=>row.bot),
       duties: s.all('SELECT * FROM duties WHERE chat=?', id).map(reviewSummary),
-      suggestions: s.all(`SELECT a.*,f.form FROM suggestions a LEFT JOIN suggestion_forms f USING(duty,topic)
+      suggestions: s.all(`SELECT a.*,f.form,f.createdAt FROM suggestions a LEFT JOIN suggestion_forms f USING(duty,topic)
         WHERE a.chat=? AND a.state='待决定' ORDER BY a.rowid`,id).map(presentSuggestion),
       files: s.all('SELECT path FROM files WHERE chat=? ORDER BY rowid DESC', id),
       integrations: integrations.visible(),

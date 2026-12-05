@@ -32,24 +32,28 @@ function readForm(item,redact){
 }
 
 export function initSuggestionForms(store){
-  store.db.exec(`CREATE TABLE IF NOT EXISTS suggestion_forms(
-    duty TEXT NOT NULL,topic TEXT NOT NULL,form TEXT NOT NULL,answer TEXT,decidedBy TEXT,decidedAt INTEGER,
-    PRIMARY KEY(duty,topic),FOREIGN KEY(duty,topic) REFERENCES suggestions(duty,topic) ON DELETE CASCADE)`);
+  store.atomic(()=>{
+    store.db.exec(`CREATE TABLE IF NOT EXISTS suggestion_forms(
+      duty TEXT NOT NULL,topic TEXT NOT NULL,form TEXT NOT NULL,createdAt INTEGER,answer TEXT,decidedBy TEXT,decidedAt INTEGER,
+      PRIMARY KEY(duty,topic),FOREIGN KEY(duty,topic) REFERENCES suggestions(duty,topic) ON DELETE CASCADE)`);
+    if(!store.all('PRAGMA table_info(suggestion_forms)').some(column=>column.name==='createdAt'))
+      store.db.exec('ALTER TABLE suggestion_forms ADD COLUMN createdAt INTEGER');
+  });
 }
 
-export function presentSuggestion({form,...row}){
+export function presentSuggestion({form,createdAt,...row}){
   if(!form)return row;
   const {question,options,allowCustomInput}=JSON.parse(form);
-  return {...row,form:{question,options:options.map(({value,...display})=>display),allowCustomInput}};
+  return {...row,createdAt,form:{question,options:options.map(({value,...display})=>display),allowCustomInput}};
 }
 
-export function recordSuggestion(store,ctx,bot,item,redact,changed) {
+export function recordSuggestion(store,ctx,bot,item,redact,changed,clock) {
   const topic=field(item.topic,string(200),redact);
   const body=field(item.body,string(4000),redact);
   const form=readForm(item,redact);
   const added=store.atomic(()=>{
     const {changes}=store.run("INSERT OR IGNORE INTO suggestions VALUES(?,?,?,?,?,'待决定')",ctx.duty,topic,ctx.chat,bot,body);
-    if(changes && form)store.run('INSERT INTO suggestion_forms(duty,topic,form) VALUES(?,?,?)',ctx.duty,topic,JSON.stringify(form));
+    if(changes && form)store.run('INSERT INTO suggestion_forms(duty,topic,form,createdAt) VALUES(?,?,?,?)',ctx.duty,topic,JSON.stringify(form),clock());
     return changes;
   });
   if(added)changed();

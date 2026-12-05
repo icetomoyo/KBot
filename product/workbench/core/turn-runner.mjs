@@ -187,7 +187,7 @@ export function turnRunner({ root, s, auth, active, liveSpeaker, speakerEvent, g
     }));
     const built = [...engineTools];
     const waiting=ctx.duty ? [] : assignments.waiting(ctx,b.id);
-    const submit=item=>recordSuggestion(s,ctx,b.id,item,text=>safeChatText(protectedOutput.redact(text)),changed);
+    const submit=item=>recordSuggestion(s,ctx,b.id,item,text=>safeChatText(protectedOutput.redact(text)),changed,clock);
     built.push(
       ...dutyControls(mk,ctx,submit,protectedOutput.redact),
       ...teamWorkTools({mk,s,work,pending,publicBot,ctx,b,bot,assignments,waiting,dutyActions,active,teamOperations}),
