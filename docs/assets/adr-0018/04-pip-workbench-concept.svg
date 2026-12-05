@@ -1,0 +1,180 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 650" width="1080" height="650">
+  <defs>
+    <style>
+      .font { font-family: 'Microsoft YaHei', 'PingFang SC', 'Segoe UI', sans-serif; }
+      .mono { font-family: 'Consolas', 'Cascadia Code', 'Courier New', monospace; }
+      .title { font-size: 21px; font-weight: 700; fill: #0f172a; }
+      .subtitle { font-size: 13px; fill: #64748b; }
+      .ui-title { font-size: 13.5px; font-weight: 700; fill: #0f172a; }
+      .ui-body { font-size: 12px; fill: #334155; }
+      .ui-muted { font-size: 11px; fill: #64748b; }
+      .badge { font-size: 11px; font-weight: 700; }
+      .callout { font-size: 11.5px; font-weight: 700; fill: #0369a1; }
+    </style>
+    <filter id="win-shadow" x="-3%" y="-3%" width="106%" height="108%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#0f172a" flood-opacity="0.10"/>
+    </filter>
+    <filter id="card-shadow" x="-4%" y="-4%" width="108%" height="108%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="0" y="0" width="1080" height="650" rx="16" fill="#f1f5f9"/>
+  <rect x="1" y="1" width="1078" height="648" rx="15" fill="none" stroke="#e2e8f0" stroke-width="1.5"/>
+
+  <!-- Page Header -->
+  <text x="36" y="40" class="font title">KBot 工作台画中画与人机接管概念布局示意</text>
+  <text x="36" y="61" class="font subtitle">左中区延续现有具名同事与对话交付体验，右侧展开可切换模式的 AI 专属画面，随时旁观、标框审批或一键接管</text>
+
+  <!-- ==================== MOCK ELECTRON WINDOW ==================== -->
+  <g filter="url(#win-shadow)">
+    <rect x="32" y="80" width="1016" height="538" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+  </g>
+
+  <!-- Window Titlebar -->
+  <rect x="32" y="80" width="1016" height="36" rx="14" fill="#0f172a"/>
+  <rect x="32" y="102" width="1016" height="14" fill="#0f172a"/>
+  <rect x="48" y="90" width="16" height="16" rx="4" fill="#38bdf8"/>
+  <text x="72" y="103" class="font ui-title" style="fill:#f8fafc">KBot 个人数字同事工作台</text>
+  <rect x="252" y="89" width="150" height="18" rx="9" fill="#1e293b" stroke="#334155"/>
+  <circle cx="264" cy="98" r="3.5" fill="#34d399"/>
+  <text x="274" y="102" class="font badge" fill="#cbd5e1">托盘常驻 · 后台运行中</text>
+  <!-- Window controls -->
+  <circle cx="994" cy="98" r="5" fill="#475569"/>
+  <circle cx="1012" cy="98" r="5" fill="#475569"/>
+  <circle cx="1030" cy="98" r="5" fill="#ef4444"/>
+
+  <!-- ==================== LEFT SIDEBAR (BOT ROSTER) ==================== -->
+  <rect x="32" y="116" width="164" height="502" fill="#f8fafc"/>
+  <line x1="196" y1="116" x2="196" y2="618" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="48" y="142" class="font badge" fill="#64748b">具名同事</text>
+
+  <!-- Bot 1 -->
+  <rect x="42" y="154" width="144" height="48" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+  <rect x="52" y="165" width="26" height="26" rx="7" fill="#38bdf8"/>
+  <text x="86" y="175" class="font ui-title">KBot 主理</text>
+  <text x="86" y="191" class="font ui-muted">空闲 · 纯文本</text>
+
+  <!-- Bot 2 (Active) -->
+  <rect x="42" y="210" width="144" height="52" rx="10" fill="#e0f2fe" stroke="#38bdf8" stroke-width="1.4"/>
+  <rect x="52" y="223" width="26" height="26" rx="7" fill="#0284c7"/>
+  <text x="86" y="233" class="font ui-title" fill="#0369a1">财务专员</text>
+  <text x="86" y="250" class="font badge" fill="#d97706">● 等待接管</text>
+
+  <!-- Bot 3 -->
+  <rect x="42" y="270" width="144" height="48" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+  <rect x="52" y="281" width="26" height="26" rx="7" fill="#818cf8"/>
+  <text x="86" y="291" class="font ui-title">调研专员</text>
+  <text x="86" y="307" class="font ui-muted">网页工位运行中</text>
+
+  <!-- Bottom mode indicator in sidebar -->
+  <rect x="42" y="546" width="144" height="56" rx="10" fill="#f1f5f9" stroke="#cbd5e1"/>
+  <text x="52" y="566" class="font badge" fill="#334155">本机桌面能力</text>
+  <text x="52" y="584" class="font ui-muted" style="fill:#059669">✓ Child Session 就绪</text>
+  <text x="52" y="597" class="font ui-muted" style="fill:#0284c7">✓ 网页工位 就绪</text>
+
+  <!-- ==================== MIDDLE PANE (CHAT & APPROVAL) ==================== -->
+  <rect x="196" y="116" width="332" height="502" fill="#ffffff"/>
+  <line x1="528" y1="116" x2="528" y2="618" stroke="#e2e8f0" stroke-width="1"/>
+
+  <text x="214" y="142" class="font ui-title">财务专员 · 私聊</text>
+  <rect x="336" y="128" width="84" height="20" rx="10" fill="#f1f5f9"/>
+  <text x="378" y="142" text-anchor="middle" class="mono ui-muted">ask-on-write</text>
+  <line x1="196" y1="156" x2="528" y2="156" stroke="#f1f5f9" stroke-width="1"/>
+
+  <!-- User bubble -->
+  <rect x="258" y="170" width="252" height="50" rx="12" fill="#0284c7"/>
+  <text x="272" y="191" class="font ui-body" style="fill:#ffffff">去公司老 ERP 导出 11 月报销明细，</text>
+  <text x="272" y="209" class="font ui-body" style="fill:#ffffff">核对后整理成 Excel 放我桌面。</text>
+
+  <!-- Bot progress card -->
+  <rect x="212" y="232" width="298" height="84" rx="12" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="226" y="253" class="font badge" fill="#0369a1">已接入独立桌面（Session 2 · 不干扰前台）</text>
+  <text x="226" y="274" class="font ui-body">✓ 启动 ERP 客户端（UIA 语义定位）</text>
+  <text x="226" y="292" class="font ui-body">✓ 筛选日期 2026-11-01 ~ 11-30</text>
+  <text x="226" y="309" class="font ui-muted">→ 遇到登录滑块验证，已挂起等待接管</text>
+
+  <!-- Passive Handoff / Permission Card -->
+  <g filter="url(#card-shadow)">
+    <rect x="212" y="328" width="298" height="122" rx="12" fill="#fffbeb" stroke="#fbbf24" stroke-width="1.5"/>
+  </g>
+  <rect x="226" y="340" width="76" height="18" rx="9" fill="#d97706"/>
+  <text x="264" y="353" text-anchor="middle" class="font badge" fill="#ffffff">请求接管</text>
+  <text x="310" y="354" class="font ui-title" style="fill:#92400e">需要完成滑块验证</text>
+  <text x="226" y="378" class="font ui-body" style="fill:#78350f">已在右侧画中画解锁键鼠透传，接管期间</text>
+  <text x="226" y="396" class="font ui-body" style="fill:#78350f">自动停止截屏与落盘以保护账号隐私。</text>
+  <rect x="226" y="412" width="128" height="26" rx="7" fill="#d97706"/>
+  <text x="290" y="429" text-anchor="middle" class="font badge" fill="#ffffff">放大右侧窗口接管</text>
+  <rect x="364" y="412" width="132" height="26" rx="7" fill="#ffffff" stroke="#fbbf24"/>
+  <text x="430" y="429" text-anchor="middle" class="font badge" fill="#92400e">中止本次任务</text>
+
+  <!-- Bottom composer -->
+  <rect x="212" y="556" width="298" height="46" rx="10" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="226" y="584" class="font ui-muted">给财务专员发消息，或 @同事 协助...</text>
+
+  <!-- ==================== RIGHT PANE (LIVE PIP VIRTUAL DESKTOP) ==================== -->
+  <rect x="528" y="116" width="520" height="502" fill="#f8fafc"/>
+
+  <!-- Mode switcher tabs -->
+  <rect x="544" y="128" width="90" height="26" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+  <text x="589" y="145" text-anchor="middle" class="font ui-muted">网页工位</text>
+
+  <rect x="640" y="128" width="144" height="26" rx="8" fill="#0284c7"/>
+  <text x="712" y="145" text-anchor="middle" class="font badge" fill="#ffffff">独立桌面 · Session 2</text>
+
+  <rect x="790" y="128" width="84" height="26" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+  <text x="832" y="145" text-anchor="middle" class="font ui-muted">前台协作</text>
+
+  <!-- Control buttons top-right -->
+  <rect x="900" y="128" width="66" height="26" rx="8" fill="#e11d48"/>
+  <text x="933" y="145" text-anchor="middle" class="font badge" fill="#ffffff">接管中</text>
+  <rect x="972" y="128" width="60" height="26" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="1002" y="145" text-anchor="middle" class="font badge" fill="#334155">放大</text>
+
+  <!-- Privacy banner above viewport -->
+  <rect x="544" y="162" width="488" height="26" rx="7" fill="#ffe4e6" stroke="#fda4af"/>
+  <text x="788" y="179" text-anchor="middle" class="font badge" fill="#be123c">● 人类接管中 · 隐私静默已开启（当前画面不上传模型、不写入审计）</text>
+
+  <!-- Simulated Virtual Desktop Viewport -->
+  <rect x="544" y="196" width="488" height="328" rx="10" fill="#1e293b" stroke="#e11d48" stroke-width="2"/>
+  <!-- Simulated desktop wallpaper & app window inside Session 2 -->
+  <rect x="554" y="206" width="468" height="284" rx="6" fill="#0f172a"/>
+  <!-- Fake ERP App window -->
+  <rect x="580" y="224" width="416" height="248" rx="8" fill="#ffffff"/>
+  <rect x="580" y="224" width="416" height="28" rx="8" fill="#e2e8f0"/>
+  <rect x="580" y="242" width="416" height="10" fill="#e2e8f0"/>
+  <text x="594" y="242" class="font badge" fill="#334155">企业内部 ERP 客户端（本机已安装软件）</text>
+
+  <!-- Fake ERP content -->
+  <rect x="604" y="268" width="160" height="16" rx="4" fill="#f1f5f9"/>
+  <rect x="604" y="294" width="368" height="26" rx="5" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="616" y="311" class="font ui-muted">筛选区间：2026-11-01 至 2026-11-30</text>
+
+  <!-- Captcha / Target highlight box -->
+  <rect x="604" y="334" width="368" height="78" rx="8" fill="#fffbeb" stroke="#f59e0b" stroke-width="2" stroke-dasharray="6 3"/>
+  <text x="620" y="357" class="font ui-title" style="fill:#92400e">安全验证（滑块 / 扫码区域）</text>
+  <rect x="620" y="370" width="336" height="28" rx="14" fill="#fef3c7" stroke="#fbbf24"/>
+  <rect x="622" y="372" width="52" height="24" rx="12" fill="#f59e0b"/>
+  <text x="648" y="388" text-anchor="middle" class="font badge" fill="#ffffff">&gt;&gt;</text>
+  <text x="790" y="388" text-anchor="middle" class="font ui-muted" style="fill:#b45309">请向右拖动滑块完成验证</text>
+
+  <!-- High-risk button preview (Red gate box illustration) -->
+  <rect x="852" y="426" width="120" height="30" rx="6" fill="#e0f2fe" stroke="#e11d48" stroke-width="1.8"/>
+  <text x="912" y="445" text-anchor="middle" class="font badge" fill="#0369a1">导出明细报表</text>
+  <rect x="604" y="430" width="236" height="22" rx="6" fill="#fff1f2"/>
+  <text x="722" y="445" text-anchor="middle" class="font ui-muted" style="fill:#be123c">高危提交前将在目标按钮原位标红框确认</text>
+
+  <!-- Simulated Taskbar inside Session 2 -->
+  <rect x="554" y="492" width="468" height="22" rx="4" fill="#020617"/>
+  <text x="566" y="507" class="mono ui-muted" style="fill:#cbd5e1">Win · Session 2 (ADMIN) · 同机文件与软件镜像</text>
+  <text x="954" y="507" class="mono ui-muted" style="fill:#34d399">1920×1080</text>
+
+  <!-- Bottom Handoff Return Bar -->
+  <rect x="544" y="534" width="488" height="68" rx="10" fill="#ffffff" stroke="#34d399" stroke-width="1.6"/>
+  <text x="558" y="554" class="font badge" fill="#047857">操作完成后交还给 KBot（自动抓取最新画面重同步）</text>
+  <rect x="558" y="562" width="320" height="30" rx="7" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="570" y="581" class="font ui-muted">可选备注：滑块已过，直接点导出保存到桌面</text>
+  <rect x="886" y="562" width="134" height="30" rx="7" fill="#059669"/>
+  <text x="953" y="581" text-anchor="middle" class="font badge" fill="#ffffff">完成并交还 KBot</text>
+</svg>

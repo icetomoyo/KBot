@@ -1,0 +1,184 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 680" width="1080" height="680">
+  <defs>
+    <style>
+      .font { font-family: 'Microsoft YaHei', 'PingFang SC', 'Segoe UI', sans-serif; }
+      .mono { font-family: 'Consolas', 'Cascadia Code', 'Courier New', monospace; }
+      .title { font-size: 22px; font-weight: 700; fill: #0f172a; }
+      .subtitle { font-size: 13px; fill: #64748b; }
+      .col-title { font-size: 15px; font-weight: 700; fill: #0f172a; }
+      .card-title { font-size: 13.5px; font-weight: 700; fill: #0f172a; }
+      .body { font-size: 12px; fill: #334155; }
+      .badge { font-size: 11px; font-weight: 700; }
+      .cap { font-size: 11.5px; fill: #475569; }
+    </style>
+    <filter id="shadow" x="-4%" y="-4%" width="108%" height="108%">
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+    <marker id="arrow-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1 L 8 5 L 0 9 z" fill="#0284c7"/>
+    </marker>
+    <marker id="arrow-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1 L 8 5 L 0 9 z" fill="#059669"/>
+    </marker>
+    <marker id="arrow-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1 L 8 5 L 0 9 z" fill="#d97706"/>
+    </marker>
+  </defs>
+
+  <!-- Background -->
+  <rect x="0" y="0" width="1080" height="680" rx="16" fill="#f8fafc"/>
+  <rect x="1" y="1" width="1078" height="678" rx="15" fill="none" stroke="#e2e8f0" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="36" y="42" class="font title">跨平台虚拟桌面隔离策略与 Windows 能力探针决策流</text>
+  <text x="36" y="64" class="font subtitle">全平台默认提供零干扰 Browser Use；桌面级隔离不按 EditionID 硬拦截，严格按系统能力探测与安全边界路由</text>
+
+  <!-- Universal Browser Use Banner -->
+  <g filter="url(#shadow)">
+    <rect x="32" y="82" width="1016" height="54" rx="12" fill="#e0f2fe" stroke="#38bdf8" stroke-width="1.5"/>
+  </g>
+  <rect x="48" y="96" width="128" height="26" rx="13" fill="#0284c7"/>
+  <text x="112" y="113" text-anchor="middle" class="font badge" fill="#ffffff">全平台零干扰主力</text>
+  <text x="190" y="114" class="font card-title">网页工位（Browser Use）</text>
+  <text x="364" y="114" class="font body">Electron 内嵌持久化 Chromium (CDP) + 画中画预览 · Win / macOS / Linux 全平台一致，覆盖 ~80% 网页任务</text>
+
+  <!-- ==================== COLUMN 1: WINDOWS (WIDE) ==================== -->
+  <g filter="url(#shadow)">
+    <rect x="32" y="152" width="498" height="496" rx="14" fill="#ffffff" stroke="#38bdf8" stroke-width="1.8"/>
+    <rect x="32" y="152" width="498" height="40" rx="14" fill="#f0f9ff"/>
+    <rect x="32" y="178" width="498" height="14" fill="#f0f9ff"/>
+  </g>
+  <text x="50" y="178" class="font col-title" fill="#0369a1">Windows 10 / 11（专业版 &amp; 家庭版统一探针）</text>
+  <rect x="396" y="162" width="118" height="20" rx="10" fill="#0284c7"/>
+  <text x="455" y="176" text-anchor="middle" class="font badge" fill="#ffffff">不按版本名硬拦</text>
+
+  <!-- Probe box -->
+  <rect x="50" y="206" width="462" height="104" rx="10" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.4"/>
+  <text x="66" y="228" class="font card-title">运行时 4 道能力探针（EditionID 仅遥测，不参与拦截）</text>
+  <rect x="66" y="240" width="102" height="54" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="117" y="259" text-anchor="middle" class="mono badge" fill="#0284c7">G0 组件门</text>
+  <text x="117" y="278" text-anchor="middle" class="font cap">WTS 枚举</text>
+
+  <rect x="176" y="240" width="102" height="54" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="227" y="259" text-anchor="middle" class="mono badge" fill="#0284c7">G1 开关门</text>
+  <text x="227" y="278" text-anchor="middle" class="font cap">ChildEnabled</text>
+
+  <rect x="286" y="240" width="102" height="54" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="337" y="259" text-anchor="middle" class="mono badge" fill="#0284c7">G2 传输门</text>
+  <text x="337" y="278" text-anchor="middle" class="font cap">Transport 探针</text>
+
+  <rect x="396" y="240" width="102" height="54" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="447" y="259" text-anchor="middle" class="mono badge" fill="#0284c7">G3 会话门</text>
+  <text x="447" y="278" text-anchor="middle" class="font cap">活动子会话</text>
+
+  <!-- Branches from Probe -->
+  <line x1="164" y1="310" x2="164" y2="346" stroke="#059669" stroke-width="2" marker-end="url(#arrow-g)"/>
+  <rect x="108" y="316" width="112" height="20" rx="10" fill="#ecfdf5" stroke="#6ee7b7"/>
+  <text x="164" y="330" text-anchor="middle" class="font badge" fill="#047857">探针通过</text>
+
+  <line x1="398" y1="310" x2="398" y2="346" stroke="#d97706" stroke-width="2" marker-end="url(#arrow-a)"/>
+  <rect x="316" y="316" width="164" height="20" rx="10" fill="#fffbeb" stroke="#fcd34d"/>
+  <text x="398" y="330" text-anchor="middle" class="font badge" fill="#b45309">探针失败 / 主屏防互踢</text>
+
+  <!-- Branch A: Child Session -->
+  <rect x="50" y="352" width="226" height="194" rx="10" fill="#ecfdf5" stroke="#34d399" stroke-width="1.5"/>
+  <text x="64" y="376" class="font card-title" fill="#065f46">Child Session 独立桌面</text>
+  <text x="64" y="398" class="font body">• 官方 WTS 子会话 (Session N)</text>
+  <text x="64" y="418" class="font body">• 同账号镜像，全软件文件互通</text>
+  <text x="64" y="438" class="font body">• mstscax.dll 画中画 + 接管</text>
+  <text x="64" y="458" class="font body">• 100% 不抢前台键鼠与焦点</text>
+  <rect x="62" y="472" width="202" height="62" rx="8" fill="#ffffff" stroke="#a7f3d0"/>
+  <text x="72" y="490" class="font badge" fill="#047857">最小系统攻击面原则</text>
+  <text x="72" y="507" class="font cap">不注入全局 explorer Shell 扩展</text>
+  <text x="72" y="523" class="font cap">禁外网 3389 入站 · 一键彻底还原</text>
+
+  <!-- Branch B: Foreground / WSL2 Fallback -->
+  <rect x="288" y="352" width="224" height="194" rx="10" fill="#fffbeb" stroke="#fbbf24" stroke-width="1.5"/>
+  <text x="302" y="376" class="font card-title" fill="#92400e">前台安全协作（合规回退）</text>
+  <text x="302" y="398" class="font body">• 动鼠标 / 按 Esc 毫秒级暂停</text>
+  <text x="302" y="418" class="font body">• WGC 窗口级抓帧防隐私泄露</text>
+  <text x="302" y="438" class="font body">• 托盘空闲时段自动接力执行</text>
+  <text x="302" y="458" class="font body">• 适合主屏微信防挤下线场景</text>
+  <rect x="300" y="472" width="200" height="62" rx="8" fill="#ffffff" stroke="#fde68a"/>
+  <text x="310" y="490" class="font badge" fill="#b45309">家庭版可选无干扰沙箱</text>
+  <text x="310" y="507" class="font cap">原生免费 WSL2 + Xvnc 桌面</text>
+  <text x="310" y="523" class="font cap">挂载 C:/D: 盘 · 零报毒零驱动</text>
+
+  <!-- Windows shared native engine strip -->
+  <rect x="50" y="560" width="462" height="72" rx="10" fill="#f1f5f9" stroke="#cbd5e1"/>
+  <text x="66" y="582" class="font card-title">共享同一套 Windows 执行底座（零重复开发）</text>
+  <text x="66" y="603" class="font body">WGC/DXGI 抓屏 + 原生 COM UIA + SendInput(Unicode) / 剪贴板粘贴</text>
+  <text x="66" y="621" class="font cap" fill="#e11d48">明确红线：绝不破解 termsrv.dll · 不强推高 HVNC 误报的 CreateDesktop 方案</text>
+
+  <!-- ==================== COLUMN 2: LINUX (X11 + WAYLAND + XINCHUANG) ==================== -->
+  <g filter="url(#shadow)">
+    <rect x="548" y="152" width="250" height="496" rx="14" fill="#ffffff" stroke="#34d399" stroke-width="1.8"/>
+    <rect x="548" y="152" width="250" height="40" rx="14" fill="#ecfdf5"/>
+    <rect x="548" y="178" width="250" height="14" fill="#ecfdf5"/>
+  </g>
+  <text x="564" y="178" class="font col-title" fill="#065f46">Linux / 信创（麒麟·龙蜥·UOS）</text>
+
+  <rect x="564" y="206" width="218" height="32" rx="8" fill="#059669"/>
+  <text x="673" y="227" text-anchor="middle" class="font badge" fill="#ffffff">全平台上限最高 · 支持多桌面并发</text>
+
+  <!-- X11 box -->
+  <rect x="564" y="252" width="218" height="150" rx="10" fill="#f0fdf4" stroke="#86efac"/>
+  <text x="578" y="275" class="font card-title" fill="#166534">X11（麒麟 V10 / UOS / 龙蜥）</text>
+  <text x="578" y="297" class="mono body">Xvnc :99 + dbus-run-session</text>
+  <text x="578" y="317" class="font body">• 轻量 openbox（防重壳冲突）</text>
+  <text x="578" y="337" class="font body">• Electron 内嵌 noVNC 画中画</text>
+  <text x="578" y="357" class="font body">• 免 root · 同用户全软件可用</text>
+  <text x="578" y="377" class="font body">• 多 Bot 各自独享 :99 / :100</text>
+  <text x="578" y="394" class="font cap">单实例应用自动隔 UserDataDir</text>
+
+  <!-- Wayland box -->
+  <rect x="564" y="416" width="218" height="130" rx="10" fill="#eef2ff" stroke="#a5b4fc"/>
+  <text x="578" y="439" class="font card-title" fill="#3730a3">Wayland（龙蜥 23 / 新麒麟）</text>
+  <text x="578" y="461" class="mono body">labwc (headless) + wayvnc</text>
+  <text x="578" y="481" class="font body">• 独立 WAYLAND_DISPLAY</text>
+  <text x="578" y="501" class="font body">• 同样用 noVNC 统一画中画</text>
+  <text x="578" y="521" class="font body">• 天然绕开前台 Wayland 弹窗</text>
+  <text x="578" y="538" class="font cap">兼容 ARM64 / LoongArch 源组件</text>
+
+  <!-- Linux native stack -->
+  <rect x="564" y="560" width="218" height="72" rx="10" fill="#f1f5f9" stroke="#cbd5e1"/>
+  <text x="578" y="582" class="font card-title">Linux 原生执行底座</text>
+  <text x="578" y="603" class="font body">AT-SPI2 (GTK/Qt/Electron)</text>
+  <text x="578" y="621" class="font body">XTest / RFB + xclip/wl-copy</text>
+
+  <!-- ==================== COLUMN 3: macOS ==================== -->
+  <g filter="url(#shadow)">
+    <rect x="816" y="152" width="232" height="496" rx="14" fill="#ffffff" stroke="#818cf8" stroke-width="1.8"/>
+    <rect x="816" y="152" width="232" height="40" rx="14" fill="#eef2ff"/>
+    <rect x="816" y="178" width="232" height="14" fill="#eef2ff"/>
+  </g>
+  <text x="832" y="178" class="font col-title" fill="#3730a3">macOS（M 系列 / Intel）</text>
+
+  <!-- Route 1 -->
+  <rect x="832" y="206" width="200" height="162" rx="10" fill="#ecfdf5" stroke="#6ee7b7"/>
+  <rect x="844" y="218" width="112" height="18" rx="6" fill="#059669"/>
+  <text x="900" y="231" text-anchor="middle" class="font badge" fill="#ffffff">100% 零干扰推荐</text>
+  <text x="844" y="255" class="font card-title" fill="#065f46">本地第二账号 + 屏幕共享</text>
+  <text x="844" y="277" class="font body">• 独立 Aqua WindowServer</text>
+  <text x="844" y="297" class="font body">• 苹果原生支持，不破大版本</text>
+  <text x="844" y="317" class="font body">• 共享 /Applications 全部 App</text>
+  <text x="844" y="337" class="font body">• 授权目录互通 · noVNC 画中画</text>
+  <text x="844" y="357" class="font cap">绝对不抢主屏鼠标与剪贴板</text>
+
+  <!-- Route 2 -->
+  <rect x="832" y="382" width="200" height="164" rx="10" fill="#fffbeb" stroke="#fcd34d"/>
+  <rect x="844" y="394" width="106" height="18" rx="6" fill="#d97706"/>
+  <text x="897" y="407" text-anchor="middle" class="font badge" fill="#ffffff">主屏直控 / 可选</text>
+  <text x="844" y="431" class="font card-title" fill="#92400e">前台协作模式（零折腾）</text>
+  <text x="844" y="453" class="font body">• 直接复用当前账号与登录态</text>
+  <text x="844" y="473" class="font body">• 动鼠标 / 按 Esc 毫秒级暂停</text>
+  <text x="844" y="493" class="font body">• 按单个 App 抓帧保隐私</text>
+  <text x="844" y="513" class="font cap">注：CGVirtualDisplay 属私有 API，</text>
+  <text x="844" y="530" class="font cap">仅作可选探索项不做硬依赖</text>
+
+  <!-- macOS native stack -->
+  <rect x="832" y="560" width="200" height="72" rx="10" fill="#f1f5f9" stroke="#cbd5e1"/>
+  <text x="842" y="582" class="font card-title">macOS 原生执行底座</text>
+  <text x="842" y="603" class="font cap">ScreenCaptureKit + AXUIElement</text>
+  <text x="842" y="621" class="font cap">CGEventPost + NSPasteboard</text>
+</svg>
