@@ -410,6 +410,47 @@ test('建群默认带上接单同事，重复请求复用原 ID；成员增减�
   assert.deepEqual(app.snapshot().chats.find(c=>c.id===separate).members,[member]);
 });
 
+test('专员仅管理已加入群，私聊的建群和共享操作遵守写入确认',async t=>{
+  let action;
+  const {app}=await fixture(t,turn=>action(turn));
+  const writer=app.saveBot({name:'文档专员',mode:'ask-on-write'});
+  const outsider=app.createGroup({title:'独立小组',members:['kbot']});
+  const run=(tool,args)=>{
+    action=turn=>call(turn,tool,args);
+    return app.run({chat:writer,text:'办理群操作'});
+  };
+  async function decide(allow) {
+    await until(()=>app.snapshot(writer).pending.length===1);
+    app.decide({chat:writer,id:app.snapshot(writer).pending[0].id,allow});
+  }
+  const create={action:'create',title:'专员评审',members:['kbot']};
+  const refused=run('manage_group',create);
+  await decide(false);
+  assert.match(await refused,/拒绝/);
+  assert.ok(!app.snapshot().chats.some(c=>c.title===create.title));
+  const approved=run('manage_group',create);
+  await decide(true);
+  const group=await approved;
+  const [joined]=JSON.parse(await run('manage_group',{action:'list'}));
+  assert.equal(joined.id,group);
+  assert.ok(joined.members.includes(writer));
+  assert.equal(JSON.parse(await run('manage_group',{action:'list'})).length,1);
+  assert.deepEqual(JSON.parse(await run('manage_group',{action:'read_recent',group})),[]);
+  const change=run('manage_group',{action:'update',group,title:'专员复核'});
+  await decide(true);
+  assert.equal(JSON.parse(await change).title,'专员复核');
+  const post=run('group_post',{group,text:'请审阅',notifyMembers:['kbot']});
+  await decide(false);
+  assert.match(await post,/拒绝/);
+  assert.deepEqual(app.snapshot(group).messages,[]);
+  assert.deepEqual(app.snapshot(group).queue,[]);
+  await assert.rejects(run('manage_group',{action:'list',scope:'workspace'}),{code:'E_GROUP_ACTION',message:/主 Bot/});
+  await assert.rejects(run('manage_group',{action:'update',group:outsider,addMembers:[writer]}),{code:'E_GROUP_ACTION'});
+  await assert.rejects(run('manage_group',{action:'delete',group}),{code:'E_TEAM_ACTION'});
+  await assert.rejects(run('manage_group',{action:'create',title:'独立小组',members:['kbot'],includeSelf:false}),
+    {code:'E_GROUP_ACTION',message:/改用更具体的群名.*主 Bot/});
+});
+
 test('不同查询、文件分页和记忆主题在工作过程中可区分', async t=>{
   const {app,root}=await fixture(t,async turn=>{
     for(const query of ['日报','简报']) await call(turn,'search_files',{path:root,query});

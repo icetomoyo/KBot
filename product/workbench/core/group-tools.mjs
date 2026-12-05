@@ -2,11 +2,12 @@ import { basename } from 'node:path';
 
 const memberList = { type: 'array', items: { type: 'string' }, description: '具名同事的 ID' };
 // Only fixed, public diagnostics carry this code across an engine boundary.
-const groupError = message => Object.assign(Error(message), {code:'E_GROUP_ACTION'});
+export const groupError = message => Object.assign(Error(message), {code:'E_GROUP_ACTION'});
 const titleKey = title => title.trim().normalize('NFKC').toLowerCase();
 
-export function groupTools({mk,s,b,ctx,management,bot,work,changed,teamOperations}) {
+export function groupTools({mk,s,b,ctx,workspace,management,bot,work,changed,teamOperations}) {
   const privateRequest = ctx.chat === b.id && !ctx.nested && !ctx.assignment && !ctx.duty && !ctx.synthesis && ctx.userInitiated!==false;
+  const workspaceAdmin = privateRequest && b.id === 'kbot';
   const groups = () => s.all("SELECT id,title,members FROM chats WHERE kind='group'")
     .map(g => ({...g,members:JSON.parse(g.members)}));
   function counts(id) {
@@ -15,13 +16,13 @@ export function groupTools({mk,s,b,ctx,management,bot,work,changed,teamOperation
   }
   function find(id) {
     const g = groups().find(group => group.id === id);
-    if (!g || (!privateRequest && (!g.members.includes(b.id) || ctx.chat !== id)))
+    if (!g || (!workspaceAdmin && (!g.members.includes(b.id) || (!privateRequest && ctx.chat !== id))))
       throw groupError('当前会话不能管理该群。请在本人与用户的私聊中查找并核对原群 ID。');
     return g;
   }
   function joined(id) {
     const g = groups().find(row => row.id === id && row.members.includes(b.id));
-    if (!g) throw groupError('未加入此群。请在用户私聊里核对原群并用 manage_group.update 加入。');
+    if (!g) throw groupError('未加入此群。请核对群 ID，或请用户通过主 Bot 将你加入原群。');
     return g;
   }
   function people(ids) { return ids.map(id => bot(id)?.name || id).join('、'); }
@@ -32,14 +33,16 @@ export function groupTools({mk,s,b,ctx,management,bot,work,changed,teamOperation
     const matches = groups().filter(g => titleKey(g.title) === titleKey(a.title));
     if (matches.length) {
       const [g] = matches;
-      if (matches.length === 1 && (privateRequest || g.members.includes(b.id)) &&
+      if (matches.length === 1 && (workspaceAdmin || g.members.includes(b.id)) &&
           g.members.length === members.length && members.every(id => g.members.includes(id))) return {existing:g.id,noChange:true,label:g.title};
+      if (!workspaceAdmin && !matches.some(match=>match.members.includes(b.id)))
+        throw groupError('工作台已有同名群，且你未加入该群。请改用更具体的群名新建，或请用户通过主 Bot 将你加入原群。');
       throw groupError('已有同名群。请核对原群 ID 和成员，用 manage_group.update 修改原群。');
     }
     return {members,label:a.title + ' · 成员：' + people(members)};
   }
   function mutation(a, deletion) {
-    if (deletion && !privateRequest) throw groupError('删除群聊请在与用户的私聊中办理。');
+    if (deletion && !workspaceAdmin) throw groupError('删除群聊请在与主 Bot 的私聊中办理。');
     const g = find(a.group);
     const expected = {title:g.title,members:g.members};
     const identity = g.title + '（' + g.id + '）';
@@ -66,6 +69,13 @@ export function groupTools({mk,s,b,ctx,management,bot,work,changed,teamOperation
     if(ids.length && !privateRequest) throw groupError('仅在用户直接私聊中可邀请群成员回应');
     return [...new Set(ids)];
   }
+  function attachments(a) {
+    if ((a.files !== undefined && !Array.isArray(a.files)) ||
+        (a.file !== undefined && typeof a.file !== 'string')) throw groupError('请提供有效的文件路径。');
+    const files=[...(a.file === undefined ? [] : [a.file]), ...(a.files || [])];
+    if (files.some(path=>typeof path!=='string' || !path.trim())) throw groupError('请提供有效的文件路径。');
+    return [...new Set(files)];
+  }
   return [
     mk('read_group_recent','read','读取本人所在群的近期公开发言和附件名。',{group:'群 ID',limit:{type:'integer'}},a=>{
       joined(a.group);
@@ -83,9 +93,9 @@ export function groupTools({mk,s,b,ctx,management,bot,work,changed,teamOperation
         return {author,stamp,body:excerpt,attachments:[...new Set([...links,...attachments])]};
       });
     },['group']),
-    mk('list_groups','internal','查询群 ID、名称、成员和记录数。默认只列本人加入的群；用户私聊可用 workspace 范围查找已有群，目录不含消息正文。',
+    mk('list_groups','internal','查询群 ID、名称、成员和记录数。默认只列本人加入的群；主 Bot 私聊可用 workspace 范围查找已有群，目录不含消息正文。',
       {scope:{type:'string',enum:['joined','workspace']},query:'按群名筛选'}, async a => {
-        if (a.scope === 'workspace' && !privateRequest) throw groupError('全工作台群目录仅在与用户的私聊中可查。');
+        if (a.scope === 'workspace' && !workspaceAdmin) throw groupError('全工作台群目录仅在与主 Bot 的私聊中可查。');
         return groups().filter(g => (a.scope === 'workspace' || g.members.includes(b.id)) &&
           (!a.query || titleKey(g.title).includes(titleKey(a.query))))
           .map(g => ({...g,joined:g.members.includes(b.id),...counts(g.id)}));
@@ -119,15 +129,23 @@ export function groupTools({mk,s,b,ctx,management,bot,work,changed,teamOperation
         await management.deleteGroup(a.group);
         return '已删除群 ' + a.group;
       }),prepare:a=>mutation(a,true)},
-    {...mk('group_post','write','向本群发消息或交付。notifyMembers 邀只读评审；执行任务用 manage_task(assign)。',
-      {group:'群 ID',text:'正文',file:'本会话交付路径',notifyMembers:memberList}, async a => {
+    {...mk('group_post','write','群内交付。notifyMembers 邀只读评审；派单用 manage_task。',
+      {group:'群 ID',text:'正文',file:'交付路径',files:{type:'array',items:{type:'string'}},notifyMembers:{type:'array',items:{type:'string'}}}, async a => {
         const g = joined(a.group);
         if(typeof a.text!=='string' || !a.text.trim()) throw groupError('请输入群消息');
-        const post=seq=>{const ids=recipients(a);if(ids.length) teamOperations.notifyGroup(g.id,b.id,seq,ids);};
-        if (a.file) await work.postFile(ctx,b.id,g.id,a.text,a.file,()=>{ctx.signal.throwIfAborted();joined(g.id);},post);
+        let invited=[];
+        const post=seq=>{
+          invited=recipients(a);
+          if(invited.length) teamOperations.notifyGroup(g.id,b.id,seq,invited);
+        };
+        const files=attachments(a);
+        if (files.length) await work.postFiles(ctx,b.id,g.id,a.text,files,workspace,privateRequest,()=>{ctx.signal.throwIfAborted();joined(g.id);},post);
         else s.atomic(()=>post(s.append(g.id,b.id,a.text).lastInsertRowid));
         changed();
-        return a.notifyMembers?.length ? '已发布并通知所选同事回应' : '已发布';
-      },['group','text']),prepare:a=>({label:[joined(a.group).title,a.file && basename(a.file),people(recipients(a))].filter(Boolean).join(' · ')})},
+        if (!invited.length) return '已发布';
+        const names=[...new Set(files.map(path=>basename(path)))];
+        return '已发布到「'+g.title+'」，已安排'+people(invited)+'在群内依次回应。'+
+          (names.length?'已共享：'+names.join('、')+'。':'')+'请直接向用户汇报，无需再调用 delegate_to_bot 或轮询。';
+      },['group','text']),prepare:a=>({label:[joined(a.group).title,...attachments(a).map(path=>basename(path)),people(recipients(a))].filter(Boolean).join(' · ')})},
   ];
 }

@@ -23,7 +23,7 @@ export const teamToolName = name => names.get(name) || name;
 const primary = ['team_roster','manage_bot','manage_group','group_post','manage_duty','delegate_to_bot','manage_task','inspect_work','memory'];
 const selfScope = {inspect_work:['self'],memory:['list']};
 const specialist = {team_roster:true, inspect_work:true, delegate_to_bot:true, manage_task:['assign','status'],
-  group_post:true, manage_duty:true, memory:true};
+  manage_group:['list','read_recent','create','update'], group_post:true, manage_duty:true, memory:true};
 const group = {team_roster:true,inspect_work:true,delegate_to_bot:true,manage_task:['assign','status'],
   manage_group:['update','read_recent'],memory:true};
 const invalid = message => Object.assign(Error(message),{code:'E_TEAM_ACTION'});
@@ -52,6 +52,7 @@ function aggregate(name, available, selection) {
   for (const [field,{schema,owners}] of fields) {
     const subset=owners.length<actions.length ? owners.join('/') : '';
     const {description:original,...type}=schema;
+    if (name==='manage_group' && field==='scope' && selection!==true) type.enum=['joined'];
     const hint=fieldHints[name]?.[field];
     if (hint) type.description=subset?'('+subset+') '+hint:hint;
     else if (subset && !['botId','chatId','group','id','query','topic','content','limit'].includes(field)) {

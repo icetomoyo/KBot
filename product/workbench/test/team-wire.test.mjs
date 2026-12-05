@@ -68,4 +68,10 @@ test('供应商实际收到主私聊九个领域工具，派单与职责只携�
     t.diagnostic(marker+' '+fields.length+' 项，'+Buffer.byteLength(JSON.stringify(custom(request)))+' 字节');
   }
   t.diagnostic('主 Bot '+main.length+' 项，'+Buffer.byteLength(JSON.stringify(main))+' 字节');
+  await app.run({chat:peer,text:'核对我可以管理的群'});
+  const specialist=custom(requests.at(-1)).map(t=>t.function);
+  assert.deepEqual(specialist.find(t=>t.name==='manage_group').parameters.properties.action.enum,
+    ['list','read_recent','create','update']);
+  assert.deepEqual(specialist.find(t=>t.name==='manage_group').parameters.properties.scope.enum,['joined']);
+  assert.equal(specialist.find(t=>t.name==='group_post').parameters.properties.files.items.type,'string');
 });

@@ -1,6 +1,9 @@
-import { win32, join, isAbsolute } from 'node:path';
-import { mkdir, mkdtemp, copyFile, unlink, rmdir } from 'node:fs/promises';
-import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
+import { win32, join, isAbsolute, relative, resolve, sep } from 'node:path';
+import { mkdir, mkdtemp, open, unlink, rmdir } from 'node:fs/promises';
+import { closeSync, createWriteStream, fstatSync, openSync, readSync, statSync } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { localWorkspaceFile } from './path-policy.mjs';
+import { groupError } from './group-tools.mjs';
 
 const prefixBytes = 16 * 1024;
 export function fileOutline(path, guard, redact) {
@@ -44,7 +47,7 @@ export function deliveryInfo(path,guard,redact) {
     const canonical=guard(path);
     if (redact(canonical)!==canonical) return null;
     const stat=statSync(canonical);
-    return stat.isFile() ? {canonical,size:stat.size} : null;
+    return stat.isFile() ? {canonical,size:stat.size,modified:stat.mtimeMs} : null;
   } catch { return null; }
 }
 
@@ -64,16 +67,19 @@ export function botWork(store, clock, redact, guard) {
     CREATE INDEX IF NOT EXISTS messages_author_seq ON messages(author,seq);
     CREATE INDEX IF NOT EXISTS files_path ON files(path);
     CREATE INDEX IF NOT EXISTS reply_file_path ON reply_links(ref) WHERE kind='files';
+    CREATE TABLE IF NOT EXISTS shared_file_authors(seq INTEGER REFERENCES messages(seq) ON DELETE CASCADE,
+      path TEXT NOT NULL,bot TEXT NOT NULL,PRIMARY KEY(seq,path));
     UPDATE bot_work SET state='中断待核对' WHERE state='进行中';`);
-  if (!store.one("SELECT sql FROM sqlite_master WHERE name='team_outputs'")?.sql.includes('shared_author')) store.atomic(()=>store.db.exec(`
+  if (!store.one("SELECT sql FROM sqlite_master WHERE name='team_outputs'")?.sql.includes('shared_file_authors')) store.atomic(()=>store.db.exec(`
     DROP VIEW IF EXISTS team_outputs;
     CREATE VIEW team_outputs AS
       SELECT w.bot,w.chat,w.origin,j.value AS path,COALESCE(w.ended,w.started) AS stamp,w.topic,w.summary FROM bot_work w,json_each(w.outputs) j
       WHERE w.origin<>'delegation' OR NOT EXISTS(SELECT 1 FROM chats c WHERE c.id=w.chat AND c.kind='group')
-      UNION ALL SELECT COALESCE(owner.ref,assigned.bot,m.author),m.chat,
-        CASE WHEN owner.ref IS NOT NULL THEN 'shared' WHEN assigned.id IS NOT NULL THEN 'assignment' ELSE 'legacy' END,
+      UNION ALL SELECT COALESCE(f.bot,owner.ref,assigned.bot,m.author),m.chat,
+        CASE WHEN f.bot IS NOT NULL OR owner.ref IS NOT NULL THEN 'shared' WHEN assigned.id IS NOT NULL THEN 'assignment' ELSE 'legacy' END,
         l.ref,m.stamp,'','' FROM messages m JOIN reply_links l ON l.seq=m.seq
       LEFT JOIN reply_links owner ON owner.seq=m.seq AND owner.kind='shared_author'
+      LEFT JOIN shared_file_authors f ON f.seq=m.seq AND f.path=l.ref
       LEFT JOIN reply_links receipt ON receipt.seq=m.seq AND receipt.kind='assignment'
       LEFT JOIN bot_work assigned ON assigned.id=receipt.ref
       WHERE l.kind='files' AND NOT EXISTS(SELECT 1 FROM bot_work w WHERE w.replySeq=m.seq);`));
@@ -200,28 +206,70 @@ export function botWork(store, clock, redact, guard) {
       throw Object.assign(Error('该文件不属于本会话的共享交付。请在原会话选择交付并转发。'), {code:'E_PATH_AUDIENCE'});
   }
   // A forwarded attachment keeps the version the user shared.
-  async function postFile(ctx,author,group,body,input,recheck,onPosted) {
+  async function postFiles(ctx,author,group,body,inputs,workspace,privateRequest,recheck,onPosted) {
     ctx=audience(ctx);
-    const source=guard(input), record=output(source,ctx);
-    if (!record || !available(source)) throw Error('只能转发当前会话已登记且可读的交付文件。');
-    const base=guard(join(guard('.'),'shared-files',group));
-    await mkdir(base,{recursive:true});
-    const dir=await mkdtemp(join(guard(base),'post-')), path=join(dir,win32.basename(source));
+    function sourceInfo(input) {
+      const raw=resolve(workspace,input), rel=relative(workspace,raw);
+      if (!isAbsolute(input) && (isAbsolute(rel) || rel==='..' || rel.startsWith('..'+sep))) return;
+      const source=guard(raw);
+      if (relative(raw,source) || redact(raw)!==raw || redact(source)!==source) return;
+      let owner=output(source,ctx)?.bot;
+      if (!owner && privateRequest && localWorkspaceFile(workspace,raw,guard,redact)) {
+        assertAudience(source,ctx);
+        if (!store.one('SELECT 1 FROM team_outputs WHERE path=? LIMIT 1',source)) owner=author;
+      }
+      if (owner) {
+        const stat=statSync(source,{bigint:true,throwIfNoEntry:false});
+        if (stat?.isFile()) return {source,owner,stat};
+      }
+    }
+    const sameVersion=(a,b)=>a.dev===b.dev && a.ino===b.ino && a.size===b.size && a.ctimeNs===b.ctimeNs && a.mtimeNs===b.mtimeNs;
+    const copies=[];
     try {
-      await copyFile(guard(source),guard(path));
+      const base=join(guard('.'),'shared-files',group);
+      if (relative(base,guard(base))) throw groupError('群共享目录已变更，请重新选择。');
+      await mkdir(base,{recursive:true});
+      const seen=new Set();
+      for (const input of inputs) {
+        const info=sourceInfo(input);
+        if (!info) throw groupError('只能转发当前会话已登记的交付或本人私聊中工作区内可共享的文件。');
+        if (seen.has(info.source)) continue;
+        seen.add(info.source);
+        const dir=await mkdtemp(join(base,'post-'));
+        const path=join(dir,win32.basename(info.source));
+        copies.push({...info,input,dir,path});
+        if (relative(path,guard(path))) throw groupError('群共享目录已变更，请重新选择。');
+        const fd=await open(info.source,'r');
+        try {
+          if (!sameVersion(info.stat,await fd.stat({bigint:true}))) throw groupError('文件已变更，请重新选择。');
+          await pipeline(fd.createReadStream(),createWriteStream(path,{flags:'wx'}));
+        } finally { await fd.close(); }
+      }
       recheck();
-      if (!output(source,ctx) || !available(source) || !available(path)) throw Error('文件已变更，请重新选择。');
+      for (const copy of copies) {
+        const fresh=sourceInfo(copy.input);
+        if (!fresh || fresh.owner!==copy.owner || !sameVersion(copy.stat,fresh.stat) ||
+            relative(copy.path,guard(copy.path)) || !available(copy.path))
+          throw groupError('文件已变更，请重新选择。');
+      }
       store.atomic(()=>{
         const seq=store.append(group,author,body).lastInsertRowid;
-        store.run("INSERT INTO reply_links VALUES(?,'shared_author',?)",seq,record.bot);
-        store.run("INSERT INTO reply_links VALUES(?,'files',?)",seq,path);
-        store.run('INSERT INTO files VALUES(?,?)',group,path);
+        for (const {path,owner} of copies) {
+          store.run('INSERT INTO shared_file_authors VALUES(?,?,?)',seq,path,owner);
+          store.run("INSERT INTO reply_links VALUES(?,'files',?)",seq,path);
+          store.run('INSERT INTO files VALUES(?,?)',group,path);
+        }
         onPosted?.(seq);
       });
     } catch (error) {
-      await unlink(path).catch(()=>{});
-      await rmdir(dir).catch(()=>{});
-      throw error;
+      for (const {dir,path} of copies) {
+        // Do not follow a replaced parent when discarding a failed snapshot.
+        try { if (relative(dir,guard(dir))) continue; } catch { continue; }
+        await unlink(path).catch(()=>{});
+        await rmdir(dir).catch(()=>{});
+      }
+      if (error.code==='E_GROUP_ACTION' || ctx.signal.aborted) throw error;
+      throw groupError('无法共享该文件，请核对本会话交付范围、文件路径与可读权限。');
     }
   }
   function deliverables({botId=null,query=''}={},limit=20,ctx={},includeBrief=true) {
@@ -274,7 +322,7 @@ export function botWork(store, clock, redact, guard) {
       return result;
     });
   }
-  return {start,finish,file,assertAudience,postFile,audience,dutyIndex,
+  return {start,finish,file,assertAudience,postFiles,audience,dutyIndex,
     inspect:(ctx,viewer,target)=>inspect(audience(ctx),viewer,target),
     selfIndex:(ctx,id,redact)=>selfIndex(audience(ctx),id,redact),
     roster:(bots,pending,details,ctx={})=>roster(bots,pending,details,audience(ctx)),

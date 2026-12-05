@@ -5,6 +5,21 @@ const inside = (root, path) => {
   const rel = relative(root, path);
   return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
 };
+export const internalWorkspaceName = name => name.startsWith('.') || name.startsWith('~$') ||
+  ['node_modules','__pycache__'].includes(name.toLowerCase());
+
+export function localWorkspaceFile(workspace,path,guard,redact) {
+  if (!workspace || typeof path!=='string' || !isAbsolute(path)) return null;
+  const name=relative(workspace,path);
+  if (!name || isAbsolute(name) || name.split(sep).some(internalWorkspaceName)) return null;
+  try {
+    const info=lstatSync(path);
+    if (!info.isFile() || info.nlink!==1 || redact(path)!==path) return null;
+    const canonical=guard(path);
+    if (relative(path,canonical)!=='' || redact(canonical)!==canonical) return null;
+    return {path:canonical,modified:info.mtimeMs,workspacePath:name};
+  } catch { return null; }
+}
 const deniedPath = (code, message) => Object.assign(Error(message), { code });
 function canonical(path) {
   const tail = [];

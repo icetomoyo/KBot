@@ -6,7 +6,7 @@ import {validateAppearance} from '../desktop/bot-avatar/appearance.js';
 import { dutyPrompt } from './duty-turn.mjs';
 import {numberedStatement} from './close-debate.mjs';
 import { groupPlan } from './group-plan.mjs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { turnRunner } from './turn-runner.mjs';
 import { botWork, deliveryInfo } from './bot-work.mjs';
 import { teamAssignments } from './team-assignments.mjs';
@@ -424,9 +424,16 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       changed();
       const messages = scheduled ? [{role:'user',content:auth.redact(dutyPrompt(scheduled,work,s))}] : transcript(id, actor);
       let responders = [b], discussion = false, noTools = !!synthesis, dependencies = [], debateRounds = 1;
+      let reviewPrompt;
       if(groupReply) {
         responders=groupReply.targets.map(bot);
         discussion=true;
+        const attachments=s.all(`SELECT l.ref FROM reply_links l JOIN messages m USING(seq)
+          WHERE m.chat=? AND l.seq=? AND l.kind='files' ORDER BY l.rowid`,id,groupReply.seq)
+          .filter(({ref})=>dirname(dirname(ref))===join(root,'shared-files',id) && auth.redact(ref)===ref);
+        reviewPrompt='请以本人身份在本群回应同事的第 '+groupReply.seq+' 条消息：\n'+text;
+        if (attachments.length) reviewPrompt+='\n群内共享附件（纯文本用 read_file，办公文档如 .docx/.xlsx/.pdf 用 read_document）：\n'+
+          attachments.map(({ref})=>basename(ref)+' — '+auth.redact(ref)).join('\n');
         routeInfo={entry:'同事邀请',scope:'查阅共享交付'};
       } else if (groupInput) {
         const roster = members.map(id => publicBot(bot(id)));
@@ -522,7 +529,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
             synthesis ? [{role:'user',content:text}] : assignment ? [{role:'user',content:assignedImages.length?[{type:'text',text},...assignedImages]:text}] : scheduled
               ? messages
               : [...transcript(id, member.id, publicBot(member).capabilities.imageInput, debate && userSeq, debate?.closing),
-                ...(groupReply?[{role:'user',content:'请以本人身份在本群回应同事的第 '+groupReply.seq+' 条消息：\n'+text}]:[])]
+                ...(groupReply?[{role:'user',content:reviewPrompt}]:[])]
           );
         } catch (error) {
           if ((!groupInput && !groupReply) || controller.signal.aborted || responders.length === 1) throw error;

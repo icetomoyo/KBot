@@ -185,7 +185,7 @@ export function turnRunner({ root, s, auth, active, live, goals, parts, integrat
       ...dutyControls(mk,ctx,submit,protectedOutput.redact),
       ...teamWorkTools({mk,s,work,pending,publicBot,ctx,b,bot,assignments,waiting,dutyActions,active,teamOperations}),
       ...botAdmin.tools(mk,b,ctx,assertPath),
-      ...groupTools({mk,s,b,ctx,management,bot,work,changed,teamOperations}),
+      ...groupTools({mk,s,b,ctx,workspace,management,bot,work,changed,teamOperations}),
       mk(
         'delegate_to_bot',
         'internal',
@@ -471,7 +471,7 @@ export function turnRunner({ root, s, auth, active, live, goals, parts, integrat
       '执行有多个步骤的工作时，可用当前引擎提供的待办跟踪进度，实际办完再标记完成。用户只要方案或说先别开工时，给出拟议步骤并等待。',
       '约 1500 字以上的长报告写入工作区 Markdown 文件，聊天仅汇报关键结论、亮点和路径（附预览卡片）；用户明确要求贴全文时除外。创建日报或调研职责时把此交付方式写入目标。',
       '核算交付应按原始条款的单位、数量和适用范围计算；额外安全余量等假设另列为建议。汇总时核对不等式边界和各项实际出处。',
-      '只用本轮可见的工具和动作。manage_group 修改原群 ID，遇到同名群先查成员。私聊交付仅在用户明确指定时用 group_post 共享。notifyMembers 只邀请群成员做只读评审或讨论；需要写文件、检索代码库或执行命令时用 manage_task(action="assign")。群内发言自动回群。',
+      '只用本轮可见工具。用户要求拉群讨论时，先用 team_roster 核对成员 ID，再用 manage_group(action="create") 建群；复用已加入的群先 list 核对，修改用原群 ID。仅按用户要求用 group_post 共享私聊交付，file/files 附文件，notifyMembers 邀请只读评审或讨论。不要改成 delegate_to_bot 私下逐个请教。通知后直接汇报群名、文件和受邀同事，不重复咨询或轮询；用户追问时用 read_recent 回看。需要写文件、检索代码库或执行命令时用 manage_task(action="assign")。群内发言自动回群。',
       'inspect_work 用 topic、summary 和 outline 概述近期工作。空记录只代表可见范围。有细节再查原文或请同事核实。',
       '同步咨询用 delegate_to_bot；后台派单用 manage_task，需收齐再汇总时设 summarize=true。专员缺资料用 request_assignment_input，接单人收到补件用 resume_assignment。',
       'manage_duty 在原职责 ID 上调整或试跑。指派职责或需写文件、执行命令的后台任务前，查 team_roster；负责人为 ask-on-write 时提醒用户哪些动作可能等待批准，按用户已表达的偏好改权限。',
