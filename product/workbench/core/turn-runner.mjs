@@ -571,7 +571,7 @@ export function turnRunner({ root, s, auth, active, liveSpeaker, speakerEvent, g
       guidedRetry: kind==='chat' && !ctx.nested ? ctx.guidedRetry : undefined,
       assertHostPath,
       requestPermission:(interaction,signal,ask)=>ctx.groupSummary ? {type:'reject'} : permit.hostApproval({...ctx,signal},b,interaction,ask),
-      bindQuestions:toolContext.directUser ? control=>questions.bind(ctx,b.id,control) : undefined,
+      bindQuestions:toolContext.directUser ? control=>questions.bind(ctx,b.id,control,text=>safeChatText(protectedOutput.redact(text))) : undefined,
       assertPath,allowedMcp,currentCapabilities:kind=>capabilities.names(kind,b.id),skills:enabledSkills,
       redact: protectedOutput.redact,
       redactStream: protectedOutput.stream,

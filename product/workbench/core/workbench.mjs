@@ -386,7 +386,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     const {reason,at,outputs,steps}=work.interruption(d);
     return {...d,interruption:{reason,at,fileCount:outputs.length,stepCount:steps.length}};
   }
-  const questions=questionInbox(s,changed,safeChatText);
+  const questions=questionInbox(s,changed);
   const overview=teamOverview({s,pending,questions,active,live,clock,redact:auth.redact,reviewSummary});
   const branches=privateHistory({s,host,active,queue,parts,run,drain,prepareInput,changed,bot});
   const sides=sideChats({s,root,host,bot,engineFor,connection,privatePaths,work,auth,event,active,usage});
@@ -875,6 +875,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         .filter((p) => p.chat === id)
         .map(({ settle, chain, ...p }) => p),
       questions:questions.list(id),
+      questionResults:questions.results(id),
       questionChats:[...new Set(questions.list().map(q=>q.chat))],
       waitingChats: [...new Set([...pending.values(),...questions.list()].map((p) => p.chat))],
       live: [...live.values()].filter((l) => l.chat === id),
