@@ -1,4 +1,5 @@
-import { dutyControls, dutyReply, recordSuggestion } from './duty-turn.mjs';
+import { dutyControls, dutyReply } from './duty-turn.mjs';
+import {recordSuggestion} from './duty-suggestions.mjs';
 import {selectTeamTools,teamToolName} from './team-tools.mjs';
 import {isDirectUserTurn,leastPermission} from './tool-policy.mjs';
 import {closeDebate,closingFormat} from './close-debate.mjs';
@@ -105,7 +106,7 @@ function withSkillReferences(messages,skills) {
 
 export function turnRunner({ root, s, auth, active, liveSpeaker, speakerEvent, goals, parts, integrations, capabilities, skillsFor, extras, privatePaths,
   engineFor, memories, work, pending, assignments, management, botAdmin, teamOperations, modelSettings: { connection, publicBot,judge:chosenJudge }, bot, chat,
-  permit, questions, activity, event, changed, clock, dutyActions, toolsVersion, onContextUsage, usageEvents, extractDocument }) {
+  permit, questions, activity, event, changed, clock, dutyActions, safeChatText, toolsVersion, onContextUsage, usageEvents, extractDocument }) {
   const mk = (name, effect, description, fields, execute, required) => ({
     name,
     effect,
@@ -186,7 +187,7 @@ export function turnRunner({ root, s, auth, active, liveSpeaker, speakerEvent, g
     }));
     const built = [...engineTools];
     const waiting=ctx.duty ? [] : assignments.waiting(ctx,b.id);
-    const submit=item=>recordSuggestion(s,ctx,b.id,item,protectedOutput.redact,changed);
+    const submit=item=>recordSuggestion(s,ctx,b.id,item,text=>safeChatText(protectedOutput.redact(text)),changed);
     built.push(
       ...dutyControls(mk,ctx,submit,protectedOutput.redact),
       ...teamWorkTools({mk,s,work,pending,publicBot,ctx,b,bot,assignments,waiting,dutyActions,active,teamOperations}),
@@ -321,7 +322,7 @@ export function turnRunner({ root, s, auth, active, liveSpeaker, speakerEvent, g
           delegate_to_bot: '请教同事',
           skill: '加载技能',
           mcp_search:'查询 MCP 工具',mcp_describe:'查看 MCP 工具',
-          duty_verify_state:'登记核对结论',duty_mark_quiet:'标记静默结束',duty_submit_suggestion:'登记职责建议',list_memories:'查看记忆',save_memory:'保存记忆',delete_memory:'删除记忆',
+          ask_user_question:'向你提问',duty_verify_state:'登记核对结论',duty_mark_quiet:'标记静默结束',duty_submit_suggestion:'登记职责建议',list_memories:'查看记忆',save_memory:'保存记忆',delete_memory:'删除记忆',
           get_bot_work: '查看同事工作记录',
           read_my_work:'回顾本人工作',assign_task:'派发后台工作',list_team_deliverables:'查找团队交付',
           request_assignment_input:'请用户补件',resume_assignment:'原派单补件续办',
@@ -497,6 +498,7 @@ export function turnRunner({ root, s, auth, active, liveSpeaker, speakerEvent, g
       allowedMcp.length && '可用 MCP 服务（mcp_search 请指定 server）：'+allowedMcp.join('、'),
       '执行有多个步骤的工作时，可用当前引擎提供的待办跟踪进度，实际办完再标记完成。用户只要方案或说先别开工时，给出拟议步骤并等待。',
       '约 1500 字以上的长报告写入工作区 Markdown 文件，聊天仅汇报关键结论、亮点和路径（附预览卡片）；用户明确要求贴全文时除外。创建日报或调研职责时把此交付方式写入目标。',
+      tools.some(t=>t.name==='ask_user_question') && '私聊确实需要用户决定才能继续时，用 ask_user_question 展示简短题文和具体选项。有几项独立问题可一起回答时放入同一题组。用户跳过的部分仍未决定。文件写入等权限由工具审批处理。',
       '核算交付应按原始条款的单位、数量和适用范围计算；额外安全余量等假设另列为建议。汇总时核对不等式边界和各项实际出处。',
       '只用本轮可见工具。用户要求拉群讨论时，先用 team_roster 核对成员 ID，再用 manage_group(action="create") 建群；复用已加入的群先 list 核对，修改用原群 ID。仅按用户要求用 group_post 共享私聊交付，file/files 附文件，notifyMembers 邀请只读评审或讨论。不要改成 delegate_to_bot 私下逐个请教。通知后直接汇报群名、文件和受邀同事，不重复咨询或轮询；用户追问时用 read_recent 回看。需要写文件、检索代码库或执行命令时用 manage_task(action="assign")。群内发言自动回群。',
       'inspect_work 用 topic、summary 和 outline 概述近期工作。空记录只代表可见范围。有细节再查原文或请同事核实。',

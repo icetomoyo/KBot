@@ -5,6 +5,7 @@ import {privateHistory} from './private-history.mjs';
 import {redactDiagnostics} from './diagnostics.mjs';
 import {validateAppearance} from '../desktop/bot-avatar/appearance.js';
 import { dutyPrompt } from './duty-turn.mjs';
+import {initSuggestionForms,presentSuggestion,resolveSuggestion} from './duty-suggestions.mjs';
 import {numberedStatement} from './close-debate.mjs';
 import { groupPlan, speakingWaves } from './group-plan.mjs';
 import { basename, dirname, join } from 'node:path';
@@ -83,6 +84,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   s.db.exec(
     'CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY,v TEXT); CREATE TABLE IF NOT EXISTS suggestions(duty TEXT,topic TEXT,chat TEXT,bot TEXT,body TEXT,state TEXT,PRIMARY KEY(duty,topic)); CREATE TABLE IF NOT EXISTS files(chat TEXT,path TEXT,PRIMARY KEY(chat,path));'
   );
+  initSuggestionForms(s);
   s.db.exec(
     'CREATE TABLE IF NOT EXISTS reply_links(seq INTEGER REFERENCES messages(seq) ON DELETE CASCADE,kind TEXT,ref TEXT,PRIMARY KEY(seq,kind,ref))'
   );
@@ -393,7 +395,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     botCreation,prepareProfile,writeProfiles,saveBot,capabilities,integrations,skillsFor,mcpTools});
   const execute = turnRunner({
     root, s, auth, active, liveSpeaker, speakerEvent, goals, parts, integrations, capabilities, skillsFor, extras, privatePaths, engineFor, modelSettings, memories, work, pending, assignments,
-    management, bot, chat, botAdmin, permit, questions, activity, event, changed, clock,
+    management, bot, chat, botAdmin, permit, questions, activity, event, changed, clock, safeChatText,
     extractDocument, usageEvents:usage.events,
     onContextUsage(chat, usage) {
       const previous = contextUsage.get(chat);
@@ -419,14 +421,14 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       }) || bot(members[0])
     );
   }
-  async function run({ chat: id, actor, text, scheduled, prepared, queuedId, assignment, synthesis, groupReply, fromSuggestion,fromComposer,goalWake,first,receipts,retrySeq,guidedRetry }) {
+  async function run({ chat: id, actor, text, scheduled, prepared, queuedId, assignment, synthesis, groupReply, fromSuggestion,dutyDecision,fromComposer,goalWake,first,receipts,retrySeq,guidedRetry }) {
     const c = chat(id);
     if (!c) throw Error('找不到对话');
     const members = JSON.parse(c.members),
       route = c.kind === 'group' && !actor;
     if (!members.length) throw Error('请先添加群成员');
     const address = prepared?.address ?? text;
-    const groupInput = c.kind === 'group' && !scheduled && !synthesis && !groupReply;
+    const groupInput = c.kind === 'group' && !scheduled && !synthesis && !groupReply && !dutyDecision;
     const audience=groupInput && groupAudience(members.map(bot),address,prepared?.mentions,
       prepared?.layout.some(p=>p.kind==='all'),actor);
     const b = initialResponder(c, members, actor, audience);
@@ -881,7 +883,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         JOIN bot_work w ON w.id=l.ref AND w.state='待补件'
         WHERE m.chat=? UNION SELECT w.bot FROM bot_work w JOIN visible_messages m ON m.seq=w.replySeq WHERE w.chat=? AND w.state='待补件'`,id,id).map(row=>row.bot),
       duties: s.all('SELECT * FROM duties WHERE chat=?', id).map(reviewSummary),
-      suggestions: s.all("SELECT * FROM suggestions WHERE chat=? AND state='待决定'", id),
+      suggestions: s.all(`SELECT a.*,f.form FROM suggestions a LEFT JOIN suggestion_forms f USING(duty,topic)
+        WHERE a.chat=? AND a.state='待决定' ORDER BY a.rowid`,id).map(presentSuggestion),
       files: s.all('SELECT path FROM files WHERE chat=? ORDER BY rowid DESC', id),
       integrations: integrations.visible(),
       judgeConnection: judge(),
@@ -889,7 +892,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       settings: {defaultNewBotMode:defaultNewBotMode()},
     };
   }
-  function prepareInput(v,catalog) {
+  function prepareInput(v,catalog,dutyDecision=false) {
     const c = chat(v.chat);
     if (!c) throw Error('找不到对话');
     const members = JSON.parse(c.members);
@@ -904,7 +907,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     if (!clean(v.text)) throw Error('请输入内容');
     if (!members.length || !bot(v.actor || members[0])) throw Error('请先选择有效的同事');
     if (v.actor && !members.includes(v.actor)) throw Error('请选择群内同事');
-    const audience=c.kind==='group' && groupAudience(members.map(bot),prepared?.address ?? v.text,prepared?.mentions,
+    const audience=c.kind==='group' && !dutyDecision && groupAudience(members.map(bot),prepared?.address ?? v.text,prepared?.mentions,
       prepared?.layout.some(p=>p.kind==='all'),v.actor);
     connection(initialResponder(c, members, v.actor, audience));
     return { chat:c.id, actor:v.actor, text:v.text, prepared };
@@ -957,10 +960,10 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         void skillsFor(skillOwner({...payload,chat})).then(c=>drain(chat,first.id,c)).catch(pause);
         return;
       }
-      const input = prepareInput({...payload,chat},catalog);
       // Queues written before source tracking used this fixed prefix for accepted suggestions.
       const fromSuggestion=payload.fromSuggestion ?? (typeof payload.text==='string' && payload.text.startsWith('同意继续办理这项建议：'));
-      void run({...input,queuedId:first.id,assignment:payload.assignment,synthesis:payload.synthesis,fromSuggestion}).catch(e => {
+      const input = prepareInput({...payload,chat},catalog,payload.dutyDecision);
+      void run({...input,queuedId:first.id,assignment:payload.assignment,synthesis:payload.synthesis,fromSuggestion,dutyDecision:payload.dutyDecision}).catch(e => {
         // Errors before claiming the head need an explicit retry. Later errors
         // already paused the remaining messages in the turn's catch block.
         if (queue.head(chat)?.id === first.id) pause(e);
@@ -1012,14 +1015,15 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     changed();
     return true;
   }
-  function suggestion({ duty, topic, choice }) {
-    if (!['接受', '忽略', '拒绝'].includes(choice)) throw Error('无效决定');
-    const a = s.one("SELECT * FROM suggestions WHERE duty=? AND topic=? AND state='待决定'", duty, topic);
-    if (!a) throw Error('已处理');
-    if (choice === '接受')
-      submit({ chat: a.chat, actor: a.bot, text: '同意继续办理这项建议：' + a.body },true);
-    s.run('UPDATE suggestions SET state=? WHERE duty=? AND topic=?', choice, duty, topic);
-    changed();
+  function suggestion(input) {
+    const {status,chat}=resolveSuggestion(s,input,{clock,redact:safeChatText,enqueue(row,text,preview){
+      validateDutyOwner(row);
+      const reason=queue.head(row.chat)?.paused || (active.get(row.chat)?.controller.signal.aborted?'本轮已停止':'');
+      queue.add(row.chat,{actor:row.bot,text,fromSuggestion:true,dutyDecision:!!row.form},preview,reason);
+    }});
+    if(status==='queued')drain(chat);
+    if(status!=='already_resolved')changed();
+    return {status};
   }
 async function mcpTools({server,refresh}){
       if(!host) return {items:[]};

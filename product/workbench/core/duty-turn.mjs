@@ -1,3 +1,5 @@
+import {formFields} from './duty-suggestions.mjs';
+
 const quiet = '[静默]';
 
 export function dutyPrompt(duty, work, store, recovery) {
@@ -26,8 +28,8 @@ export function dutyControls(mk,ctx,submit,redact) {
       ctx.dutyReview.outcome=outcome;ctx.dutyReview.reason=redact(reason.trim()).slice(0,240);
       return outcome==='partial'?'已登记。仅补办核实缺少的步骤。':'已登记。请向用户简报。';
     },['outcome','reason'])]:[]),
-    mk('duty_submit_suggestion','internal','登记一项需要用户决定的职责外建议。',
-      {topic:{type:'string',maxLength:200},body:{type:'string',maxLength:4000}},submit,['topic','body']),
+    mk('duty_submit_suggestion','internal','登记需要用户决定的职责外建议。需要选择时给出题文和各选项的稳定值，continue 表示按该答案续办，close 表示直接结案；允许自填时，自填答案将续办。',
+      {topic:{type:'string',maxLength:200},body:{type:'string',maxLength:4000},...formFields},submit,['topic','body']),
     mk('duty_mark_quiet','internal','本轮无新进展时静默结束。',{reason:{type:'string',maxLength:200}},({reason=''})=>{
       if(typeof reason!=='string' || reason.length>200) throw Object.assign(Error('静默说明限 200 字。'),{code:'E_DUTY_ACTION'});
       ctx.dutyQuiet=true;
@@ -35,14 +37,6 @@ export function dutyControls(mk,ctx,submit,redact) {
       return '已标记本轮静默结束，无需输出正文汇报。';
     },[]),
   ];
-}
-
-export function recordSuggestion(store,ctx,bot,{topic,body},redact,changed) {
-  if(typeof topic!=='string' || !topic.trim() || topic.length>200 || typeof body!=='string' || !body.trim() || body.length>4000)
-    throw Object.assign(Error('建议须包含主题（最多 200 字）及依据（最多 4000 字）。'),{code:'E_DUTY_ACTION'});
-  const inserted=store.run("INSERT OR IGNORE INTO suggestions VALUES(?,?,?,?,?,'待决定')",ctx.duty,redact(topic.trim()),ctx.chat,bot,redact(body.trim()));
-  if(inserted.changes) changed();
-  return inserted.changes?'已登记待用户决定的建议。':'该主题已登记。';
 }
 
 export function dutyReply(answer,ctx,submit) {

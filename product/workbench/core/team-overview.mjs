@@ -1,3 +1,5 @@
+import {presentSuggestion} from './duty-suggestions.mjs';
+
 // Desktop-only: this directory spans private conversations and is never a model tool.
 export function teamOverview({s,pending,questions,active,live,clock,redact,reviewSummary}) {
   function badge() {
@@ -48,8 +50,9 @@ export function teamOverview({s,pending,questions,active,live,clock,redact,revie
         FROM bot_work WHERE ${completedWhere} ORDER BY ended DESC,rowid DESC`,...bounds).map(row=>present(row,['topic']))}),
       pending:[...pending.values()].map(({id,chat,bot,label,detail,grantSuggestions,createdAt})=>present({id,chat,bot,label,detail,grantSuggestions,createdAt},['label'])),
       questions:openQuestions.map(q=>present(q)),
-      suggestions:s.all(`SELECT a.duty,a.topic,a.chat,a.bot,a.body,d.goal AS dutyGoal FROM suggestions a
-        JOIN duties d ON d.id=a.duty WHERE a.state='待决定' ORDER BY a.rowid`).map(row=>present(row,['body','dutyGoal'])),
+      suggestions:s.all(`SELECT a.duty,a.topic,a.chat,a.bot,a.body,d.goal AS dutyGoal,f.form FROM suggestions a
+        JOIN duties d ON d.id=a.duty LEFT JOIN suggestion_forms f USING(duty,topic)
+        WHERE a.state='待决定' ORDER BY a.rowid`).map(row=>present(presentSuggestion(row),['body','dutyGoal'])),
       running,queued:queued.map(row=>present(row,['preview','paused'])),
       duties:s.all(`SELECT id,chat,bot,goal,kind,state,enabled,due,period,calendar,path,missed,reviewNote,
         CASE WHEN state='待核对' THEN '异常' WHEN enabled THEN '启用' ELSE '暂停' END AS category

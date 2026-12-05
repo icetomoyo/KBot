@@ -74,13 +74,15 @@ export function teamWorkTools({mk,s,work,ctx,b,bot,assignments,waiting,dutyActio
       return {...teamOperations.runDuty(id,plan.expected),
         message:'试跑已受理。请告知用户已交给负责人，结果会出现在负责人的会话。无需轮询、睡眠、代跑或再次委托。'};
     }),prepare:({id})=>runDetails(id)},
-    {...mk('decide_duty_suggestion','write','处理指定职责的待定建议。',{id:'职责 ID',topic:'主题',choice:{type:'string',enum:['接受','忽略','拒绝']}},
+    {...mk('decide_duty_suggestion','write','处理旧式职责建议。带具体选项的建议须由用户在原会话的建议卡中回答。',{id:'职责 ID',topic:'主题',choice:{type:'string',enum:['接受','忽略','拒绝']}},
       ({id,topic,choice})=>{ownedDuty(id);dutyActions.suggestion({duty:id,topic,choice});return {topic,choice};}),
       prepare:({id,topic,choice})=>{
         ownedDuty(id);
         if(typeof topic!=='string' || !['接受','忽略','拒绝'].includes(choice) ||
           !s.one("SELECT 1 FROM suggestions WHERE duty=? AND topic=? AND state='待决定'",id,topic))
           throw dutyError('请核对待决定的建议和处理方式。');
+        if(s.one('SELECT 1 FROM suggestion_forms WHERE duty=? AND topic=?',id,topic))
+          throw dutyError('请用户在原会话的建议卡中选择具体答案。');
         return {label:choice+'建议 · '+topic};
       }},
     ...(ctx.assignment && !ctx.assignment.supplemented && !ctx.nested ? [
