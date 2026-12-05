@@ -152,7 +152,7 @@ async function loopbackHost(t, respond, activate) {
     baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',apiKeyEnv:'KBOT_TEST_ONLY'};
   await command('provider.custom.upsert',{provider});
   await command('provider.key.set',{provider:provider.name,key:'local-fixture'});
-  const {session} = await command('session.create',{projectRoot:root});
+  const {session} = await command('session.create',{projectRoot:root,title:'fixture'});
   await command('session.settings.update',{sessionId:session.id,patch:{provider:provider.name,model:provider.model}});
   const say = async (sessionId,text) => {
     const {input} = await command('input.submit',{sessionId,text});

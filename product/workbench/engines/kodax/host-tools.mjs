@@ -80,9 +80,12 @@ export function hostTools() {
         const context={...ctx,reportToolProgress:undefined,recordToolResultArtifact:undefined};
         if (tool.name==='bash') context.recordToolResultArtifact=(id,path)=>{if(id===ctx.toolCallId)manifest=path;};
         if (tool.name==='skill') Object.assign(context,{...(turn.skillRegistry && {skillRegistry:turn.skillRegistry}),skillDynamicContext:{disable:true}});
-        const result=await builtin.handler(input,context);
+        const rawResult=await builtin.handler(input,context);
+        const isStructured=rawResult && typeof rawResult==='object' && !Array.isArray(rawResult) && typeof rawResult.content==='string';
+        const result=isStructured ? rawResult.content : rawResult;
         if (tool.name==='bash') {
-          const log=await turn.logs.describe({input},{content:result,metadata:{outputPath:manifest,truncated:!!manifest}});
+          const outputPath=manifest ?? rawResult?.metadata?.outputPath;
+          const log=await turn.logs.describe({input},{content:result,isError:rawResult?.isError,metadata:{outputPath,truncated:!!outputPath}});
           if (log.failed) receipt.failed?.(Error('命令未完成'),log.detail);
           else receipt.completed?.(log.content,undefined,undefined,log.detail);
           return log.content;
