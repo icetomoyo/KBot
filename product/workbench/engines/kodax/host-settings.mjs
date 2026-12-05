@@ -1,19 +1,36 @@
-import {createHash,randomUUID} from 'node:crypto';
 import {join} from 'node:path';
-import {createCustomProvider,createStoredProviderApiKeyReader,getModelCapabilities,getProvider,isProviderName,
-  registerModelProvider,runWithProviderCredential,verifyProviderCredential} from '@kodax-ai/kodax/llm';
+import {createCustomProvider,createStoredProviderApiKeyReader,getModelCapabilities,isProviderName} from '@kodax-ai/kodax/llm';
 import {readItem,sessionUsage,statsPages} from './host-runtime.mjs';
 import {nativeSkills} from './host-skills.mjs';
 import {profile} from './host-turn.mjs';
+import {connectionRouteName,normalizeBaseUrl,providerDisplayNames} from './index.mjs';
 
 function config(c) {
-  const hash=createHash('sha256').update(JSON.stringify([c.id,c.protocol,new URL(c.baseUrl).href])).digest('hex');
   const caps=isProviderName(c.provider) && getModelCapabilities(c.provider,c.model);
   const preset=caps?.reasoningProfile?.reasoningPreset;
-  return {name:'kbot-connection-'+hash,apiKeyEnv:'KBOT_'+hash.toUpperCase(),model:c.model,
+  return {name:connectionRouteName(c),model:c.model,
     baseUrl:c.baseUrl.replace(/\/+$/,''),protocol:c.protocol,imageInput:c.imageInput || caps?.multimodalSupport==='full' || caps?.multimodalSupport==='image-input',
     ...(caps?.contextWindow && {contextWindow:caps.contextWindow}),...(caps?.maxOutputTokens && {maxOutputTokens:caps.maxOutputTokens}),
     ...(preset?{reasoningPreset:preset}:{reasoning:c.reasoning?{efforts:['off','low','medium','high'],default:'medium'}:'none'})};
+}
+
+function verifyFailure(error) {
+  if (error?.code === 'unconfigured') return Error('连接没有可用的 API Key');
+  const status = Number.isInteger(error?.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599 ? error.httpStatus : undefined;
+  const prefix = status ? `模型连接测试失败（HTTP ${status}）` : '模型连接测试失败';
+  let reason;
+  if (status === 401) reason = '请检查此连接的 API 密钥是否有效';
+  else if (status === 403) reason = '请核对账号是否有权使用此服务和模型';
+  else if (status === 402) reason = '请在供应商处核对余额与模型配额';
+  else if (status === 429 || error?.code === 'rate_limited') reason = '模型服务限流，请降低请求频率，稍后再试';
+  else if (status === 404) reason = '请检查模型 ID、服务地址和兼容协议';
+  else if (status === 413) reason = '请求过大，请减少材料或缩短对话';
+  else if (status >= 500 || error?.code === 'server_error') reason = '模型服务暂时不可用，请检查供应商状态';
+  else if (error?.code === 'unauthorized') reason = '请检查此连接的 API 密钥是否有效';
+  else if (error?.code === 'timeout') reason = '连接超时，请检查网络和服务状态';
+  else if (error?.code === 'network') reason = '请检查网络并确认服务正在运行';
+  else reason = '请检查模型服务地址、协议和连接设置';
+  return Error(`${prefix}。${reason}。`);
 }
 
 export async function profileAdapter(root,engine) {
@@ -21,11 +38,16 @@ export async function profileAdapter(root,engine) {
   const query=(method,params={})=>host.call(method,params);
   const {command}=host;
   const reader=createStoredProviderApiKeyReader(join(root,'kodax-host','auth.json'));
-  const presets=engine.listProviders();
-  const providers=(await query('provider.list')).items.flatMap(item=>{
-    const preset=presets.find(p=>p.id===item.name);
-    return preset?[{...preset,models:item.models,defaultModel:item.model}]:[];
-  });
+  const providers=(await query('provider.list')).items.flatMap(item=>
+    item.source==='builtin' && (item.protocol==='openai' || item.protocol==='anthropic') && item.baseUrl
+      ? [{id:item.name,name:providerDisplayNames[item.name] || item.name,protocol:item.protocol,baseUrl:item.baseUrl,
+        apiKeyEnv:item.apiKeyEnv || '',defaultModel:item.model,models:item.models}]
+      : []);
+  const listProviders=()=>providers.map(p=>({...p,environmentAvailable:Boolean(p.apiKeyEnv && process.env[p.apiKeyEnv]?.trim())}));
+  const environmentCredential=(c,env=process.env)=>{
+    const preset=providers.find(p=>p.id===c.provider && p.protocol===c.protocol && normalizeBaseUrl(p.baseUrl)===normalizeBaseUrl(c.baseUrl));
+    return preset?.apiKeyEnv ? env[preset.apiKeyEnv]?.trim() || '' : '';
+  };
   const efforts=new Map();
   async function loadEfforts(c){
     const name=c.credentialSource==='env'?c.provider:config(c).name;
@@ -66,14 +88,22 @@ export async function profileAdapter(root,engine) {
     await loadEfforts(c);
   }
   async function verifyConnection(c) {
-    const builtin=isProviderName(c.provider) && providers.some(p=>p.id===c.provider && new URL(p.baseUrl).href===new URL(c.baseUrl).href && p.protocol===c.protocol);
-    const provider=builtin?getProvider(c.provider):createCustomProvider({...config(c),name:'kbot-probe-'+randomUUID()});
-    const dispose=builtin?undefined:registerModelProvider(provider.name,()=>provider);
-    try {
-      if(!c.apiKey)throw Error('连接没有可用的 API Key');
-      const result=await runWithProviderCredential(provider.name,c.apiKey,()=>verifyProviderCredential(provider.name,{timeoutMs:30000}));
-      if(!result.ok)throw Error(result.message || '模型连接测试失败');
-    } finally {dispose?.();}
+    if (c.credentialSource === 'none') throw Error('连接没有可用的 API Key');
+    const model = c.model?.trim() || undefined;
+    let params;
+    if (c.hostProvider) {
+      if (c.apiKey !== undefined && !c.apiKey.trim()) throw Error('连接没有可用的 API Key');
+      params = { provider: c.hostProvider, ...(model && { model }) };
+    } else {
+      const apiKey = c.apiKey?.trim();
+      if (!apiKey) throw Error('连接没有可用的 API Key');
+      const builtin = providers.find(p => p.id === c.provider && p.protocol === c.protocol && normalizeBaseUrl(p.baseUrl) === normalizeBaseUrl(c.baseUrl));
+      params = builtin
+        ? { provider: builtin.id, ...(model && { model }), apiKey }
+        : { draft: config(c), ...(model && { model }), apiKey };
+    }
+    const result = await command('provider.verify', params);
+    if (!result.ok) throw verifyFailure(result.error);
   }
   async function retireRunProviders(){
     const {items}=await query('provider.custom.list');
@@ -101,6 +131,6 @@ export async function profileAdapter(root,engine) {
     return {logs:entries,session:session.diagnostics,stats,tools:tools.map(({name,state,result})=>({name,state,result}))};
   }
   const skills=await nativeSkills(root,query);
-  return {...engine,discoverSkillCatalog:skills.discoverSkillCatalog,listProviders:()=>providers,hostSettings:{goalCharge:host.goalCharge,goalGet:host.goalGet,goalCreate:host.goalCreate,goalPause:host.goalPause,goalResume:host.goalResume,goalClear:host.goalClear,resolveTurn:host.resolveTurn,lineageGet:host.lineageGet,historyRead:host.historyRead,selectBranch:host.selectBranch,forkSession:host.forkSession,openSideChat:host.openSideChat,compact,diagnostics,longItems,readItem:(sessionId,itemId,part)=>readItem(host.client,sessionId,itemId,part),skillsHome:skills.home,migrateSkillLinks:skills.migrateLinks,query,command,savedKey,syncConnection,forget,retireRunProviders,verifyConnection,
+  return {...engine,discoverSkillCatalog:skills.discoverSkillCatalog,listProviders,environmentCredential,hostSettings:{goalCharge:host.goalCharge,goalGet:host.goalGet,goalCreate:host.goalCreate,goalPause:host.goalPause,goalResume:host.goalResume,goalClear:host.goalClear,resolveTurn:host.resolveTurn,lineageGet:host.lineageGet,historyRead:host.historyRead,selectBranch:host.selectBranch,forkSession:host.forkSession,openSideChat:host.openSideChat,compact,diagnostics,longItems,readItem:(sessionId,itemId,part)=>readItem(host.client,sessionId,itemId,part),skillsHome:skills.home,migrateSkillLinks:skills.migrateLinks,query,command,savedKey,syncConnection,forget,retireRunProviders,verifyConnection,
     route:c=>c.credentialSource==='env'?c.provider:config(c).name,efforts:id=>efforts.get(id)}};
 }

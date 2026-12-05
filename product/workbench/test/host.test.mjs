@@ -676,6 +676,9 @@ test('真实 Host 单轮回复的表情元数据回环',async t=>{
   assert.equal(requests,1);
   assert.equal(app.snapshot().messages.at(-1).body,reply);
   assert.equal(events.some(e=>Object.hasOwn(e,'expression') || e.type==='avatar_expression'),false);
+  const hostConfig=await readFile(join(root,'kodax-host','config.json'),'utf8');
+  assert.doesNotMatch(hostConfig,/kbot-workbench-|KBOT_/);
+  assert.match(hostConfig,/kbot-connection-[a-f0-9]{64}/);
 });
 test('移除密钥后不可新选为 Bot/默认/裁判，已绑定 Bot 可保留编辑且默认连接自动顺延', async () => {
   const root = await profile();

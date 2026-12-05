@@ -378,6 +378,7 @@ test('custom provider names are stable per connection and tool failures are safe
     });
   }
   const observedNames = new Map();
+  const observedApiKeyEnvs = new Map();
   const apiKeys = new Map([['Bearer fixture-key-a', 'a'], ['Bearer fixture-key-b', 'b']]);
   const streams = KodaXOpenAICompatProvider.prototype.stream;
   t.mock.method(KodaXOpenAICompatProvider.prototype, 'stream', function (...args) {
@@ -386,6 +387,7 @@ test('custom provider names are stable per connection and tool failures are safe
     const names = observedNames.get(label) ?? [];
     names.push(this.name);
     observedNames.set(label, names);
+    observedApiKeyEnvs.set(label, this.getApiKeyEnv());
     return streams.apply(this, args);
   });
   const baseUrl = await serve(t, (req, res, body) => {
@@ -437,6 +439,10 @@ test('custom provider names are stable per connection and tool failures are safe
   const [aFirst, aSecond] = observedNames.get('a');
   const [bFirst] = observedNames.get('b');
   assert.ok(aFirst && aSecond && bFirst);
+  assert.match(aFirst, /^kbot-connection-[a-f0-9]{64}$/);
+  assert.match(bFirst, /^kbot-connection-[a-f0-9]{64}$/);
+  assert.equal(observedApiKeyEnvs.get('a'), '');
+  assert.equal(observedApiKeyEnvs.get('b'), '');
   assert.equal(aFirst, aSecond);
   assert.notEqual(aFirst, bFirst);
 });

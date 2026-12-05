@@ -1,5 +1,4 @@
 import { containsToolEnvelope } from './reply-text.mjs';
-import { createHash } from 'node:crypto';
 import { mkdir,mkdtemp,rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -67,17 +66,19 @@ function inputFor(messages,resumed,guidedRetry,sessionId) {
 async function execute(host,turn,instructions) {
   const {bot,connection,entries}=turn;
   const provider=turn.providerName;
-  if (provider!==connection.hostProvider && provider!==connection.provider) {
-    await host.command('provider.custom.upsert',{provider:{
-      name:provider,model:connection.model,protocol:connection.protocol,baseUrl:connection.baseUrl,
-      apiKeyEnv:connection.apiKeyEnv || 'KBOT_'+createHash('sha256').update(provider).digest('hex').toUpperCase(),
-      imageInput:!!connection.imageInput,
-      ...(connection.contextWindow && {contextWindow:connection.contextWindow}),
-      ...(connection.maxOutputTokens && {maxOutputTokens:connection.maxOutputTokens}),
-      ...(connection.reasoningPreset ? {reasoningPreset:connection.reasoningPreset} : {reasoning:connection.reasoning?{efforts:['off','low','medium','high'],default:'medium'}:'none'}),
-    }});
+  if (provider!==connection.hostProvider) {
+    if (provider!==connection.provider) {
+      await host.command('provider.custom.upsert',{provider:{
+        name:provider,model:connection.model,protocol:connection.protocol,baseUrl:connection.baseUrl.replace(/\/+$/,''),
+        ...(connection.apiKeyEnv && {apiKeyEnv:connection.apiKeyEnv}),
+        imageInput:!!connection.imageInput,
+        ...(connection.contextWindow && {contextWindow:connection.contextWindow}),
+        ...(connection.maxOutputTokens && {maxOutputTokens:connection.maxOutputTokens}),
+        ...(connection.reasoningPreset ? {reasoningPreset:connection.reasoningPreset} : {reasoning:connection.reasoning?{efforts:['off','low','medium','high'],default:'medium'}:'none'}),
+      }});
+    }
+    if (connection.credentialSource!=='env') await host.command('provider.key.set',{provider,key:connection.apiKey});
   }
-  if (provider!==connection.hostProvider && connection.credentialSource!=='env') await host.command('provider.key.set',{provider,key:connection.apiKey});
   const policy={tools:[...entries.keys()],interactions:'wait',prompt:{kodaxGuidance:'omit'},
     agentProfile:{id:bot.id,name:bot.name,surface:'kbot',version:'1',instructions}};
   return host.withTools(turn,()=>host.withSession(turn,policy,async ({client,command,sessionId,resumed})=>{

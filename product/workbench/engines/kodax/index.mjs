@@ -14,10 +14,8 @@ import {
   getModelCapabilities,
   isProviderQuotaError,
   KODAX_PROVIDER_SNAPSHOTS,
-  KodaXAnthropicCompatProvider,
   KodaXContextOverflowError,
   KodaXNetworkError,
-  KodaXOpenAICompatProvider,
   KodaXRateLimitError,
   runWithProviderCredential,
 } from '@kodax-ai/kodax/llm';
@@ -75,12 +73,7 @@ export function classifyToolAction(tool, args, { workspace, assertPath } = {}) {
   return 'read';
 }
 
-function protocolOf(provider) {
-  if (provider instanceof KodaXAnthropicCompatProvider) return 'anthropic';
-  if (provider instanceof KodaXOpenAICompatProvider) return 'openai';
-}
-
-const displayNames = {
+export const providerDisplayNames = {
   anthropic: 'Anthropic', openai: 'OpenAI', deepseek: 'DeepSeek', kimi: 'Kimi (Moonshot)',
   'kimi-code': 'Kimi for Coding', qwen: 'Qwen (Alibaba)', 'qwen-token-plan': 'Qwen Token Plan',
   zhipu: 'Zhipu (BigModel)', 'zhipu-coding': 'Zhipu Coding Plan', 'zai-coding': 'Z.ai Coding Plan',
@@ -90,13 +83,13 @@ const displayNames = {
 export function listProviders() {
   return Object.keys(KODAX_PROVIDER_SNAPSHOTS).flatMap((name) => {
     const provider = getProvider(name);
-    const protocol = protocolOf(provider);
+    const protocol = provider.getProtocol();
     const baseUrl = provider.getBaseUrl();
-    return protocol && baseUrl ? [{ id: name, name: displayNames[name] || name, protocol, baseUrl, apiKeyEnv: KODAX_PROVIDER_SNAPSHOTS[name].apiKeyEnv, environmentAvailable: !!process.env[KODAX_PROVIDER_SNAPSHOTS[name].apiKeyEnv]?.trim(), defaultModel: KODAX_PROVIDER_SNAPSHOTS[name].model, models: provider.getAvailableModels() }] : [];
+    return (protocol === 'openai' || protocol === 'anthropic') && baseUrl ? [{ id: name, name: providerDisplayNames[name] || name, protocol, baseUrl, apiKeyEnv: KODAX_PROVIDER_SNAPSHOTS[name].apiKeyEnv, environmentAvailable: !!process.env[KODAX_PROVIDER_SNAPSHOTS[name].apiKeyEnv]?.trim(), defaultModel: KODAX_PROVIDER_SNAPSHOTS[name].model, models: provider.getAvailableModels() }] : [];
   });
 }
 
-function normalizeBaseUrl(value) {
+export function normalizeBaseUrl(value) {
   let url;
   try {
     url = new URL(value);
@@ -113,9 +106,16 @@ function normalizeBaseUrl(value) {
 export function environmentCredential(c, env = process.env) {
   if (!Object.hasOwn(KODAX_PROVIDER_SNAPSHOTS,c.provider)) return '';
   const known=getProvider(c.provider);
-  if (!known.getBaseUrl() || protocolOf(known)!==c.protocol ||
+  if (!known.getBaseUrl() || known.getProtocol()!==c.protocol ||
     normalizeBaseUrl(known.getBaseUrl())!==normalizeBaseUrl(c.baseUrl)) return '';
   return env[KODAX_PROVIDER_SNAPSHOTS[c.provider].apiKeyEnv]?.trim() || '';
+}
+
+export function connectionRouteName(c) {
+  const hash = createHash('sha256')
+    .update(JSON.stringify([c.id, c.protocol, new URL(c.baseUrl).href]))
+    .digest('hex');
+  return 'kbot-connection-' + hash;
 }
 
 function resolveProvider(connection, model) {
@@ -125,18 +125,15 @@ function resolveProvider(connection, model) {
   if (Object.hasOwn(KODAX_PROVIDER_SNAPSHOTS, connection.provider)) {
     const known = getProvider(connection.provider);
     const defaultUrl = known.getBaseUrl();
-    if (protocolOf(known) === protocol && defaultUrl && normalizeBaseUrl(defaultUrl) === baseUrl) return known;
+    if (known.getProtocol() === protocol && defaultUrl && normalizeBaseUrl(defaultUrl) === baseUrl) return known;
   }
 
   if (typeof connection.id !== 'string' || !connection.id) throw new Error('自定义模型连接缺少 ID');
-  const connectionHash = createHash('sha256').update(JSON.stringify([connection.id, baseUrl, model, protocol, !!connection.reasoning, !!connection.imageInput])).digest('hex');
   return createCustomProvider({
-    name: `kbot-workbench-${connectionHash}`,
+    name: connectionRouteName(connection),
     protocol,
     baseUrl,
     model,
-    // The SDK requires an environment fallback name even with request-local credentials.
-    apiKeyEnv: 'KBOT_WORKBENCH_REQUEST_KEY',
     reasoning: connection.reasoning ? { efforts: ['off', 'low', 'medium', 'high'], default: 'medium' } : 'none',
     imageInput: connection.imageInput === true,
     ...(protocol === 'openai' ? { maxOutputTokensField: 'max_tokens' } : {}),
@@ -255,9 +252,9 @@ async function runSdk(turn) {
       imageInput:supportsImages(connection),contextWindow:capabilities?.contextWindow ?? preset.contextWindow,
       maxOutputTokens:capabilities?.maxOutputTokens ?? preset.maxOutputTokens,
     })};
-    const name=connection.hostProvider ?? (preset && connection.credentialSource!=='env'
-      ? 'kbot-workbench-'+createHash('sha256').update(JSON.stringify([connection.id,provider.name,model])).digest('hex')
-      : provider.name);
+    const name=connection.hostProvider ?? (connection.credentialSource==='env' && preset
+      ? provider.name
+      : connectionRouteName(connection));
     const recovery=provider.name==='deepseek' && ['deepseek-flash','deepseek-v4-pro'].includes(model)
       ? {name:name+'-chat',connection:{...route,protocol:'openai',baseUrl:'https://api.deepseek.com',
         ...(connection.credentialSource==='env' && {apiKeyEnv:'DEEPSEEK_API_KEY'}),
