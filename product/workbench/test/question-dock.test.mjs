@@ -5,7 +5,7 @@ import {questionDock} from '../desktop/questions.js';
 
 const single={question:'先做哪一步？',options:[{label:'核对'}],allowCustomInput:false};
 const free={question:'补充范围',type:'text',options:[]};
-const item=(id,...questions)=>({id,chat:'a',bot:'a',questions});
+const item=(id,...questions)=>({id,revision:'v1',chat:'a',bot:'a',questions});
 function setup(call=async()=>({status:'answered'})){
   const dom=new JSDOM('<section></section>',{url:'https://workbench.local'});
   const root=dom.window.document.querySelector('section'), messages=[];
@@ -27,7 +27,7 @@ test('新问题不抢输入焦点；切换请求、重新加载后草稿保留�
   assert.equal(root.ownerDocument.activeElement,field);
   dock.locate('a','second');dock.update('a',[a,b],[]);
   root.querySelector('input[type=radio]').click();click('提交回答');await tick();
-  assert.deepEqual(sent[0],{op:'answerQuestion',data:{id:'second',chat:'a',answers:[{options:[0]}]}});
+  assert.deepEqual(sent[0],{op:'answerQuestion',data:{id:'second',chat:'a',revision:'v1',answers:[{options:[0]}]}});
   dock=mount();dock.update('a',[a],[]);
   assert.equal(root.querySelector('textarea').value,'保留输入');
   const composition=new dom.window.KeyboardEvent('keydown',{key:'Enter',ctrlKey:true,isComposing:true,bubbles:true});
@@ -65,11 +65,36 @@ test('多选校验、零项决定和其他答复使用各自的协议值',async(
 test('结构化职责决定与前台问题共存，提交后台卡保留前台草稿',async()=>{
   const sent=[];
   const {root,mount,click,dom}=setup(async(op,data)=>{sent.push({op,data});return {status:'recorded'};});
-  const dock=mount(),a=item('q',free);
-  const suggestion={duty:'d',topic:'规则',chat:'a',bot:'a',body:'本次依据',form:{question:'下一次怎么做？',allowCustomInput:false,options:[{label:'保持现状'}]}};
+  const dock=mount(),a={...item('q',free),createdAt:2};
+  const suggestion={duty:'d',topic:'规则',chat:'a',bot:'a',createdAt:1,body:'本次依据',form:{question:'下一次怎么做？',allowCustomInput:false,options:[{label:'保持现状'}]}};
   dock.update('a',[a],[suggestion]);
+  assert.equal(root.querySelector('legend').textContent,suggestion.form.question);
+  click('补充范围');
   const input=root.querySelector('textarea');input.value='未完成的范围';input.dispatchEvent(new dom.window.Event('input'));
   click('规则');root.querySelector('input').click();click('提交决定');await tick();
   assert.deepEqual(sent,[{op:'suggestion',data:{chat:'a',duty:'d',topic:'规则',choice:'回答',answer:{option:0}}}]);
   assert.equal(root.querySelector('textarea').value,'未完成的范围');
+});
+
+test('回执丢失、修改草稿、重载窗口后仍能精确重发原文',async()=>{
+  const sent=[];
+  const {root,mount,click,dom}=setup(async(op,data)=>{
+    sent.push(data);if(sent.length===1)throw Error('连接已断开');return {status:'answered'};
+  });
+  const row=item('retry',free);
+  mount().update('a',[row],[]);
+  const type=text=>{const field=root.querySelector('textarea');field.value=text;field.dispatchEvent(new dom.window.Event('input'));};
+  type('原文\n保留换行');click('提交回答');await tick();type('编辑后的内容');
+  mount().update('a',[row],[]);
+  assert.equal(root.querySelector('textarea').value,'编辑后的内容');
+  click('重试刚才的回答');await tick();assert.deepEqual(sent[1],sent[0]);
+});
+
+test('旧卡提交遇题目修订时保留待答入口，停止后给出确切状态',async()=>{
+  const {root,mount,click,messages}=setup(async()=>({status:'stale'}));
+  const dock=mount(),row=item('same',single);
+  dock.update('a',[row],[]);root.querySelector('input').click();click('提交回答');await tick();
+  dock.update('a',[{...row,revision:'v2'}],[]);
+  assert.equal(root.hidden,false);assert.equal(root.querySelector('input').checked,false);
+  dock.update('a',[],[],[{id:'same',status:'stopped'}]);assert.match(messages.at(-1),/停止/);
 });

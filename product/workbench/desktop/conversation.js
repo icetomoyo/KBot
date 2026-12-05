@@ -109,7 +109,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
   }
   function renderChat(c) {
     groupRefreshPending=false;
-    dock.update(c.id,state.questions || [],state.suggestions);
+    dock.update(c.id,state.questions || [],state.suggestions,state.questionResults);
     const live = state.live.find((l) => l.chat === selected);
     const progressByReply = progressForReplies(c, state.messages, state.replyLinks);
     const folded = foldedNoteIds([live?.progress,...progressByReply.values()]);

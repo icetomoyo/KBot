@@ -1,8 +1,12 @@
 const storagePrefix='kbot.questionDraft.';
 const suggestionKey=row=>JSON.stringify([row.duty,row.topic]);
+const resultText={
+  answered:'已提交回答',unanswered:'已跳过',dismissed:'问题已关闭',expired:'问题已失效',stopped:'本轮已停止，问题已关闭',
+  already_resolved:'此项已处理或已失效',queued:'已记录决定，后续办理已排队',recorded:'已记录决定，本项已结案',
+};
 
 function dutyQuestion(row) {
-  return {id:suggestionKey(row),chat:row.chat,bot:row.bot,duty:row.duty,topic:row.topic,body:row.body,
+  return {id:suggestionKey(row),chat:row.chat,bot:row.bot,duty:row.duty,topic:row.topic,body:row.body,createdAt:row.createdAt,
     questions:[{...row.form,question:row.form.question || row.topic}]};
 }
 
@@ -33,7 +37,7 @@ export function questionDock(root,{call,notice,schedule,botName}) {
   };
   function getDraft(row) {
     const key=keyFor(row);
-    const shape=JSON.stringify(row.questions);
+    const shape=row.revision || JSON.stringify(row.questions);
     let saved=drafts.get(key);
     if(!saved)try{saved=JSON.parse(doc.defaultView.sessionStorage.getItem(key));}catch{}
     const draft=saved?.shape===shape && Array.isArray(saved.answers) && Number.isInteger(saved.page) && saved.page>=0 && saved.page<row.questions.length
@@ -77,7 +81,9 @@ export function questionDock(root,{call,notice,schedule,botName}) {
   async function submit(row,answers) {
     const key=keyFor(row);
     if(submitting.has(key) || settled.has(key))return;
-    const lastAttempt=errors.get(key)?.answers;
+    const draft=getDraft(row);
+    draft.attempt ??= answers;
+    persist(key,draft);
     submitting.add(key);errors.delete(key);draw();
     try{
       let result;
@@ -85,14 +91,15 @@ export function questionDock(root,{call,notice,schedule,botName}) {
         const first=answers[0];
         result=await call('suggestion',{chat:row.chat,duty:row.duty,topic:row.topic,choice:'回答',
           answer:first.text!==undefined?{text:first.text}:{option:first.options[0]}});
-      }else result=await call('answerQuestion',{chat:row.chat,id:row.id,answers});
+      }else result=await call('answerQuestion',{chat:row.chat,id:row.id,revision:row.revision,answers});
+      if(result?.status==='stale'){
+        forget(key);notice('题目已更新，请查看新选项后再提交。');return;
+      }
       settled.add(key);forget(key);
-      const message={answered:'已提交回答',unanswered:'已跳过',dismissed:'已关闭',expired:'问题已失效',already_resolved:'此项已处理或已失效',
-        queued:'已记录决定，后续办理已排队',recorded:'已记录决定，本项已结案'};
-      notice(message[result?.status] || '已记录决定');
+      notice(resultText[result?.status] || '已记录决定');
       if(chat===row.chat)items=items.filter(r=>keyFor(r)!==key);
       if(current===row.id)current=items[0]?.id;
-    }catch(error){errors.set(key,{message:error.message || '提交失败，请重试',answers:lastAttempt || answers});}
+    }catch(error){errors.set(key,error.message || '提交失败，请重试');}
     finally{submitting.delete(key);draw();schedule();}
   }
   function renderForm(row,draft,key) {
@@ -166,10 +173,9 @@ export function questionDock(root,{call,notice,schedule,botName}) {
     send.className='primary';
     if(next){next.className='primary';controls.append(next);}else controls.append(send);
     body.append(status,controls);
-    const failed=errors.get(key);
-    if(failed){
-      const error=el('p',failed.message);error.setAttribute('role','alert');
-      body.append(error,button('重试刚才的回答',()=>submit(row,failed.answers)));
+    if(!busy && draft.attempt){
+      const error=el('p',errors.get(key) || '上一次提交的回执尚未确认。');error.setAttribute('role','alert');
+      body.append(error,button('重试刚才的回答',()=>submit(row,draft.attempt)));
     }
     function updateControls(){
       const answers=row.questions.map((question,i)=>selection(question,draft.answers[i]));
@@ -198,13 +204,17 @@ export function questionDock(root,{call,notice,schedule,botName}) {
       if(e.key==='Enter' && (e.ctrlKey || e.metaKey)){e.preventDefault();e.stopPropagation();(next || send).click();}
     };
   }
-  function update(id,questions,suggestions){
-    const rows=[...questions,...suggestions.filter(s=>s.form).map(dutyQuestion)];
+  function update(id,questions,suggestions,results=[]){
+    const rows=[...questions,...suggestions.filter(s=>s.form).map(dutyQuestion)]
+      .sort((a,b)=>(a.createdAt ?? 0)-(b.createdAt ?? 0));
     const open=new Set(rows.map(keyFor));
     if(chat===id)for(const row of items){
       const key=keyFor(row);
       if(!open.has(key) && !submitting.has(key)){
-        if(current===row.id && !settled.has(key))notice('此项已处理或已失效');
+        if(current===row.id && !settled.has(key)){
+          const result=results.find(result=>result.id===row.id);
+          notice(resultText[result?.status] || resultText.already_resolved);
+        }
         forget(key);
       }
     }
