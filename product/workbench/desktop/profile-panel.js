@@ -154,7 +154,7 @@ export function profilePanel({forms,refresh,clearComposer,openSettings,previewFi
         summary.innerHTML='<span data-portrait-preview></span><strong></strong>';
         function summaryLook(){
           const look={avatarShape:form.elements.avatarShape.value,avatarColor:form.elements.avatarColor.value};
-          summary.querySelector('[data-portrait-preview]').replaceChildren(portrait(b.id,look,46));
+          summary.querySelector('[data-portrait-preview]').replaceChildren(portrait(b.id,look,46,'logo',true));
           summary.querySelector('strong').textContent=shapes[look.avatarShape]+' · '+colors[look.avatarColor];
         }
         summaryLook();form.prepend(summary);

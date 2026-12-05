@@ -92,6 +92,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     if (!closed) emit(payload);
   };
   const changed = () => event({ type: 'changed' });
+  const botLifecycle=(bot,action)=>event({type:'bot_lifecycle',id:randomUUID(),bot,action});
   const queue = messageQueue(s);
   const memories = botMemories(s,changed,auth.redact,clock);
   function resetEngine(adapter,key) {
@@ -107,7 +108,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     s.run('DELETE FROM side_messages WHERE chat=?',id);
     assignments.beforeClear(id);
     contextUsage.delete(id);
-  });
+  },botLifecycle);
   const parts = messageParts(s);
   const host=engines.list().find(e=>e.id==='kodax')?.hostSettings;
   const packages=skillPackages(host?join(root,'kodax-host'):root,readablePathGuard(root,privatePaths));
@@ -298,6 +299,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     const profile = prepareProfile(v,previous);
     if (!v.id) {
       const id = s.createBot(profile);
+      botLifecycle(id,'created');
       changed();
       return id;
     }
@@ -414,6 +416,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         s.run('INSERT INTO reply_links VALUES(?,?,?)', seq, 'progress', JSON.stringify(progress));
     }
     let userSeq, currentWork, assignedImages, turnFailed = false;
+    const outcomes=[];
+    function outcome(bot,seq,result){outcomes.push({type:'work_outcome',chat:id,bot,seq:Number(seq),turnId,result});}
     try {
       lastCompleted.delete(id);
       if (!scheduled)
@@ -535,11 +539,13 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           failed.add(member.id);
           const issue = member.name+' 未完成 · '+auth.redact(error.message).slice(0,600);
           reply = debate?.closing ? issue+'\n收束未完成，请以已公开发言为准，尚未确认共同结论。' : issue;
-          s.atomic(()=>{
+          const seq=s.atomic(()=>{
             const msg = s.append(id,'system',reply);
             work.finish(currentWork,'未完成',msg.lastInsertRowid);
             saveActivity(msg.lastInsertRowid,error);
+            return msg.lastInsertRowid;
           });
+          outcome(member.id,seq,'error');
           currentWork = null;
           changed();
           if (debate?.closing) break;
@@ -550,12 +556,13 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           throw Error(ctx.dutyReview.reason || '未能确认上次执行的实际结果，职责仍需核对。');
         if(assignment?.autonomous && !assignment.question && (await goals.actual(ctx.longGoal))?.status!=='complete')
           throw Error('专员自主目标尚未完成，请核对预算或阻塞原因');
-        if (!scheduled || reply!==null)
-          s.atomic(() => {
+        if (!scheduled || reply!==null) {
+          const needsInput=!!assignment?.question;
+          const committedSeq=s.atomic(() => {
             const seq = s.append(id, member.id, reply).lastInsertRowid;
             if(ctx.hostTurn) branches.record(id,userSeq,seq,ctx.hostTurn);
             if(debate) statements.push({seq,author:member.id,name:member.name,body:reply});
-            if(assignment?.question) {
+            if(needsInput) {
               const question=auth.redact(assignment.question);
               if (entry?.progress.plan) entry.progress.plan.end='待补件';
               delete assignment.question;
@@ -569,8 +576,10 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
             for (const [kind, refs] of Object.entries(links))
               for (const ref of refs)
                 s.run('INSERT INTO reply_links VALUES(?,?,?)', seq, kind, ref);
+            return seq;
           });
-        else s.atomic(()=>{
+          outcome(member.id,committedSeq,needsInput?'asking':'finished');
+        } else s.atomic(()=>{
           work.finish(currentWork,'静默结束',null,ctx.quietReason);
           assignments.queueSummary(currentWork);
         });
@@ -590,22 +599,25 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     } catch (e) {
       turnFailed = true;
       queue.pause(id,controller.signal.aborted ? '本轮已停止' : '上一轮未完成');
-      if (!scheduled) s.atomic(() => {
-        for (const step of live.get(id)?.steps || []) {
-          if (['准备', '待确认', '执行中'].includes(step.status)) step.status = '已中断，请核对';
-        }
-        const message = s.append(
-          id,
-          'system',
-          controller.signal.aborted
-            ? '已取消'
-            : ((routeInfo?.speaker ? routeInfo.speaker+' ' : '')+'未完成 · ' + auth.redact(e.message)).slice(0, 700)
-        );
-        saveActivity(message.lastInsertRowid,e);
-        if (currentWork) work.finish(currentWork,controller.signal.aborted?'已取消':'未完成',message.lastInsertRowid);
-        if (currentWork && assignment) assignments.report(assignment,controller.signal.aborted?'已取消':'未完成','请在接单同事的私聊核对');
-      });
-      else if (currentWork) work.finish(currentWork,controller.signal.aborted?'已取消':'未完成',null,auth.redact(e.message));
+      if (!scheduled) {
+        const seq=s.atomic(() => {
+          for (const step of live.get(id)?.steps || []) {
+            if (['准备', '待确认', '执行中'].includes(step.status)) step.status = '已中断，请核对';
+          }
+          const message = s.append(
+            id,
+            'system',
+            controller.signal.aborted
+              ? '已取消'
+              : ((routeInfo?.speaker ? routeInfo.speaker+' ' : '')+'未完成 · ' + auth.redact(e.message)).slice(0, 700)
+          );
+          saveActivity(message.lastInsertRowid,e);
+          if (currentWork) work.finish(currentWork,controller.signal.aborted?'已取消':'未完成',message.lastInsertRowid);
+          if (currentWork && assignment) assignments.report(assignment,controller.signal.aborted?'已取消':'未完成','请在接单同事的私聊核对');
+          return message.lastInsertRowid;
+        });
+        if(!controller.signal.aborted) outcome(live.get(id)?.bot || actor,seq,'error');
+      } else if (currentWork) work.finish(currentWork,controller.signal.aborted?'已取消':'未完成',null,auth.redact(e.message));
       throw e;
     } finally {
       if (!controller.signal.aborted && !turnFailed) lastCompleted.set(id,turnId);
@@ -617,6 +629,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         if(assignment?.goalId)goals.reported(assignment.goalId);
         goals.finished(id);
       }
+      if(!closed && !controller.signal.aborted) for(const result of outcomes) event(result);
       if (!closed) drain(id);
       if (!closed) for(const participant of participants) if(participant!==id) drain(participant);
       changed();
@@ -719,6 +732,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         .map(({ settle, chain, ...p }) => p),
       waitingChats: [...new Set([...pending.values()].map((p) => p.chat))],
       live: [...live.values()].filter((l) => l.chat === id),
+      waitingInput:s.all("SELECT DISTINCT bot FROM bot_work WHERE chat=? AND state='待补件'",id).map(row=>row.bot),
       duties: s.all('SELECT * FROM duties WHERE chat=?', id).map(reviewSummary),
       suggestions: s.all("SELECT * FROM suggestions WHERE chat=? AND state='待决定'", id),
       files: s.all('SELECT path FROM files WHERE chat=? ORDER BY rowid DESC', id),

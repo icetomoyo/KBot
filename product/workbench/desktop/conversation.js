@@ -23,12 +23,17 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     if (!el) return;
     syncFace(el.firstChild, helper, 26, {state: helperState, animated: true, slot: 'live-helper'});
     el.children[1].textContent = label;
+    if(phase==='thinking' && el.dataset.phase!==phase){el.dataset.thinkingSince=Date.now();delete el.dataset.curious;}
     el.dataset.phase = phase;
     if (started) el.dataset.started = started;
     updateElapsed();
   }
   function updateElapsed() {
     const el = $('activity');
+    if(el?.dataset.phase==='thinking' && !document.hidden && !el.dataset.curious && Date.now()-Number(el.dataset.thinkingSince)>8500){
+      const face=$('delta')?.querySelector('small [data-avatar-state="thinking"]');
+      if(face){face.setExpression('curious');el.dataset.curious='1';}
+    }
     if (el) el.lastChild.textContent = el.dataset.started && el.dataset.phase !== 'waiting'
       ? '本轮已用 ' + formatElapsed(Date.now() - Number(el.dataset.started)) : '';
   }
@@ -41,7 +46,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     const heading = live.stopping ? '正在停止本轮' : !waiting && ['tool','delegating'].includes(live.phase)
       ? parallelHeading(live.steps) || label : label;
     showActivity(heading, waiting ? 'waiting' : live.phase, live.started, live.steps, helper,
-      waiting ? 'asking' : avatarState(live.helperPhase, live.helperLabel || ''));
+      waiting ? 'asking' : avatarState(live.helperPhase, live.helperLabel, live.steps, helper));
     const block = $('delta');
     if (block) {
       showPlan(block.querySelector('#activity'),live.progress,planChoices,{live:true});
@@ -487,6 +492,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     if (e.type === 'plan_update') {
       if (!live || $('delta')?.dataset.actor!==e.bot || live.progress?.id!==e.progress.id) { schedule(); return; }
       live.progress=e.progress;
+      syncActivityAvatars();
       showLiveActivity(live);
       return;
     }
@@ -538,7 +544,8 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         reader.search(); reader.restore(position);
       }, 80);
       const face = el.querySelector('[data-bot]');
-      if (face && face.dataset.avatarState !== 'streaming') {
+      if(face && !state.pending.length && body.streamSource.length>240 && /\n\s*\n/.test(body.streamSource.slice(-e.text.length-1)) && Date.now()-Number(el.dataset.lastNod||0)>10000){face.play('nod');el.dataset.lastNod=Date.now();}
+      if (face && !state.pending.length && face.dataset.avatarState !== 'streaming') {
         face.update({ state: 'streaming' });
       }
     }
@@ -551,7 +558,10 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
   function streamContents(el, id, text, phase) {
     el.dataset.actor = id;
     const name = document.createElement('small');
-    if (id) name.append(avatar(id, 40, 'live-author', avatarState(phase, state.live.find((l) => l.bot === id)?.label)));
+    if (id) {
+      const live = state.live.find(l => l.bot === id);
+      name.append(avatar(id, 40, 'live-author', live ? undefined : avatarState(phase)));
+    }
     name.append(byId(id)?.name || '群聊');
     const body = document.createElement('div');
     body.className = 'stream-text message-body';

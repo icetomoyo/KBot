@@ -655,3 +655,25 @@ test('群按职责选择两位发言人，讨论不执行工具', async () => {
   assert.match(app.snapshot(chat).messages.at(-1).body, /@/);
   app.close();
 });
+test('真实 Host 单轮回复的表情元数据回环',async t=>{
+  const root=await profile(), events=[];
+  const reply='材料原文写着“生气”。';
+  let requests=0;
+  const server=createServer(async(req,res)=>{
+    for await(const chunk of req){} // Consume the complete local request.
+    requests++;
+    const delta={role:'assistant',content:reply,expression:'angry'};
+    const frame=(delta,finish_reason)=>'data: '+JSON.stringify({choices:[{index:0,delta,finish_reason}]})+'\n\n';
+    res.writeHead(200,{'Content-Type':'text/event-stream'}).end(frame(delta,null)+frame({},'stop')+'data: [DONE]\n\n');
+  }).listen(0,'127.0.0.1');
+  await once(server,'listening');
+  const app=workbench({root,engines:await loadEngines(root),emit:e=>events.push(e)});
+  t.after(async()=>{await app.close();server.closeAllConnections();await new Promise(done=>server.close(done));});
+  await app.ready;
+  const connection=await app.saveConnection({name:'local',model:'fixture',protocol:'openai',baseUrl:'http://127.0.0.1:'+server.address().port,apiKey:'fixture'});
+  app.saveBot({id:'kbot',name:'KBot',connection});
+  assert.equal(await app.run({chat:'kbot',text:'按原文转述'}),reply);
+  assert.equal(requests,1);
+  assert.equal(app.snapshot().messages.at(-1).body,reply);
+  assert.equal(events.some(e=>Object.hasOwn(e,'expression') || e.type==='avatar_expression'),false);
+});

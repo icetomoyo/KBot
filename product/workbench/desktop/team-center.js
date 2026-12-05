@@ -1,5 +1,6 @@
 import { grantChoices } from './grant-choices.mjs';
 import { formatElapsed } from './elapsed.mjs';
+import {planFraction} from './avatar-activity.js';
 import { $, action, call, notice, state, modeLabels, botFace, avatarState } from './view-elements.js';
 import {showPlan} from './work-plan.js';
 import {dutyTrigger,nextDutyRun} from './duty-schedule.mjs';
@@ -75,7 +76,7 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile,editDut
     title.title=row.goal || title.textContent;
     const face=row.bot || row.participants[0];
     if(face) heading.append(botFace(face,32,{
-      state:avatarState(row.phase,row.label), animated:true, slot:'team-task/'+row.turnId
+      state:avatarState(row.phase,row.label,row.steps,face,row.plan), progress:planFraction(row.plan), animated:true, slot:'team-task/'+row.turnId
     }));
     const names=[...new Set([row.botName,row.chatTitle].filter(Boolean))];
     const helpers=row.participants.filter(id=>id!==row.bot).map(id=>state.bots.find(b=>b.id===id)?.name).filter(Boolean);

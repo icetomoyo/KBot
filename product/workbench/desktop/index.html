@@ -109,7 +109,14 @@
         <button id="expand" class="icon-btn" title="展开侧栏" aria-label="展开侧栏" hidden>
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
         </button>
-        <div id="head"></div>
+        <div id="head"><button id="avatarInteract" type="button" popovertarget="avatarTheatre" aria-haspopup="dialog" hidden></button></div>
+        <section id="avatarTheatre" popover role="dialog" aria-labelledby="theatreTitle">
+          <header><strong id="theatreTitle">头像小剧场</strong><button type="button" popovertarget="avatarTheatre" popovertargetaction="hide" aria-label="关闭头像小剧场">×</button></header>
+          <div class="theatre-stage"></div>
+          <p aria-live="polite" aria-atomic="true"><strong data-act></strong><small data-position></small></p>
+          <small>私聊输入「/表演 生气」可点播</small>
+          <footer><button type="button" data-next>下一招</button><button type="button" data-play>连播</button></footer>
+        </section>
         <button id="contextGauge" class="soft" popovertarget="contextMenu" aria-label="对话上下文">上下文</button>
         <div id="contextMenu" popover aria-label="对话上下文">
           <strong>对话上下文</strong>

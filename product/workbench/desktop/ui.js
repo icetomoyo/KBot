@@ -1,4 +1,7 @@
 import {renderDutyBanner} from './duty-recovery.js';
+import {workReactions} from './work-reactions.js';
+import {avatarPresence} from './avatar-presence.js';
+import {avatarTheatre,requestedAct} from './avatar-theatre.js';
 import {goalPanel} from './goal-panel.js';
 import {privateConversation} from './private-conversation.js';
 import {chatFiles} from './chat-files.mjs';
@@ -6,7 +9,7 @@ import { softwareSettings } from './software-settings.js';
 import { composer } from './composer.js';
 import { renderQueue } from './message-queue.js';
 import { findTeam, resultLabel } from './team-search.mjs';
-import { $, esc, call, state, selected, setSnapshot, selectChat, recentChats, drafts, narrow, notice, action, byId, current, avatar, currentAvatarState, syncActivityAvatars, chart, botFace, option, field, select, botEngine, botConnection, controls, getTheme, setTheme, skillsOf } from "./view-elements.js";
+import { $, esc, call, state, selected, setSnapshot, selectChat, recentChats, drafts, narrow, motion, notice, action, byId, current, avatar, currentAvatarState, syncActivityAvatars, chart, botFace, option, field, select, botEngine, botConnection, controls, getTheme, setTheme, skillsOf } from "./view-elements.js";
 
 import {teamForms} from './team-forms.js';
 import {profilePanel} from './profile-panel.js';
@@ -16,6 +19,49 @@ import {teamCenter} from './team-center.js';
 let serial=0,timer,collapsed=false;
 const sending = new Set();
 let locate;
+function idleChatFace() {
+  if (selected !== $('speaker').dataset.chat || $('workspace').hidden || state?.busyChats.includes(selected)) return;
+  return $('avatarInteract').querySelector('kbot-avatar[data-avatar-state="idle"]');
+}
+const reactions=workReactions();
+reactions.switchTo(selected);
+let renderedChat;
+const lifecycle=new Map();
+function showLifecycle(){
+  for(const [id,e] of lifecycle){
+    lifecycle.delete(id);
+    const bot=byId(e.bot);
+    if(!bot || document.hidden)continue;
+    const [pose,label]={created:['spawning','已加入团队'],archived:['powering-down','已归档'],restored:['waking','已恢复']}[e.action];
+    notice(bot.name+' · '+label);
+    $('notice').prepend(botFace(bot.id,28,{state:pose,animated:true}));
+    const row=document.getElementById('chat-'+bot.id)?.querySelector('kbot-avatar[data-avatar-state="idle"]');
+    row?.setExpression(pose);
+  }
+}
+function showWorkReaction(bot,pose,seq){
+  if(document.hidden || $('workspace').hidden || motion.matches)return;
+  if(pose==='notifying'){
+    const requester=[...$('decisions').querySelectorAll('kbot-avatar')].find(el=>el.dataset.bot===bot);
+    requester?.setExpression(pose);return;
+  }
+  const row=seq && $('thread').querySelector('[data-seq="'+seq+'"] small kbot-avatar');
+  if(row?.dataset.bot===bot)row.setExpression(pose);
+  const face=[...$('head').querySelectorAll('kbot-avatar')].find(el=>el.dataset.bot===bot);
+  if(face && (['alerting','notifying'].includes(pose) || ['idle','asking'].includes(face.dataset.avatarState))) {
+    if(face===idleChatFace())presence.react(pose);else face.setExpression(pose);
+  }
+}
+const presence=avatarPresence();
+function bindPresence(){
+  const covered=document.hidden || document.querySelector('dialog[open], :popover-open') || motion.matches;
+  presence.bind(covered ? null : idleChatFace());
+}
+document.addEventListener('visibilitychange',bindPresence);
+document.addEventListener('toggle',bindPresence,true);
+new MutationObserver(bindPresence).observe(document.body,{subtree:true,attributes:true,attributeFilter:['open','hidden']});
+const theatre = avatarTheatre($('avatarInteract'), $('avatarTheatre'), idleChatFace, state=>{bindPresence();presence.react(state);});
+motion.addEventListener('change',bindPresence);
 const forms=teamForms({refresh,switchChat,recommendCapabilities,hideComposer:()=>editor.hide(),
   openMessage:(chat,seq)=>{locate=seq?{chat,seq,until:0}:null;switchChat(chat);},
   previewFile:(chat,path)=>showDelivery(chat,path,()=>$('directory').open)});
@@ -25,24 +71,29 @@ const privateChat=privateConversation({refresh});
 let currentFiles=[];
 const drawer=profilePanel({forms,refresh,listFiles:()=>currentFiles,previewFile:(chat,path)=>showDelivery(chat,path),clearComposer:()=>editor.set(),openSettings:(page)=>settings.open(page),recommendCapabilities});
 const {panel,drawPanel,drawerFocus}=drawer;
-const center=teamCenter({switchChat,hideInspector:()=>panel(''),refresh,editDuty:row=>forms.dutyEditor(row.bot,row),
+const center=teamCenter({switchChat,hideInspector:()=>{theatre.close();panel('');},refresh,editDuty:row=>forms.dutyEditor(row.bot,row),
   previewFile:(chat,path)=>showDelivery(chat,path,()=>center.visible())});
 async function refresh() {
   const token = ++serial;
   const v = await call('snapshot', {chat:selected,actor:$('speaker').dataset.chat===selected ? $('speaker').value : undefined});
   if (token !== serial) return;
+  const previous=renderedChat===selected ? state : null;
   setSnapshot(v);
   if (!current() && selected !== 'kbot') {
     switchChat('kbot');
     return;
   }
   render();
+  renderedChat=selected;
+  reactions.render(v,previous,showWorkReaction);
+  showLifecycle();
 }
 const schedule = () => {
   clearTimeout(timer);
   timer = setTimeout(() => refresh().catch((e) => notice(e.message)), 35);
 };
 function switchChat(id) {
+  if (id !== selected) {presence.bind(null);theatre.close();renderedChat=null;reactions.switchTo(id);}
   if(locate && locate.chat!==id) locate=null;
   center.close();
   if (settings.isOpen()) settings.close();
@@ -59,7 +110,7 @@ function render() {
   const face = primary.querySelector('kbot-avatar');
   const status = currentAvatarState('kbot');
   if (!face) primary.prepend(avatar('kbot', 136, 'primary', status));
-  else if (face.dataset.avatarState !== status) face.update({state:status});
+  else syncActivityAvatars(primary);
   const mainBot = byId('kbot');
   primary.querySelector('strong').textContent = mainBot.name;
   primary.querySelector('small').textContent = mainBot.currentActivity
@@ -73,7 +124,7 @@ function render() {
   $('archivedChatHint').hidden=!c.archived;
   $('composer').hidden=$('profile').hidden=$('contextGauge').hidden=document.querySelector('.keyhint').hidden=!!c.archived;
   const sidebarFocus = document.activeElement?.closest('.chat-row button')?.id;
-  for (const id of ['pinnedChats', 'recentList', 'head']) $(id).replaceChildren();
+  for (const id of ['pinnedChats', 'recentList']) $(id).replaceChildren();
   for (const g of state.chats) {
     if (g.id === 'kbot') continue;
     const row = document.createElement('div');
@@ -114,7 +165,11 @@ function render() {
   if (sidebarFocus) $(sidebarFocus)?.focus({preventScroll:true});
   center.badges(state.overviewBadge);
   if (center.visible()) { center.schedule({files:true}); return; }
-  $('head').append(chart(c, 42, 'heading'));
+  const trigger = $('avatarInteract');
+  theatre.setBot(c.kind === 'direct' && !c.archived ? byId(c.members[0]) : null);
+  while ($('head').lastElementChild !== trigger) $('head').lastElementChild.remove();
+  trigger.replaceChildren();
+  (trigger.hidden ? $('head') : trigger).append(chart(c, 42, 'heading'));
   const heading = document.createElement('div');
   heading.innerHTML =
     '<div class="title">' +
@@ -135,6 +190,9 @@ function render() {
     }
   const same = $('speaker').dataset.chat === selected,
     speaker = $('speaker').value;
+  if (!same && $('speaker').dataset.chat && c.kind === 'direct' && !c.archived) {
+    trigger.querySelector('kbot-avatar[data-avatar-state="idle"]')?.setExpression('greeting');
+  }
   $('speaker').dataset.chat = selected;
   $('speaker').hidden = c.kind !== 'group';
   $('speaker').innerHTML =
@@ -172,8 +230,11 @@ function render() {
   if (drawer.mode && !settings.isOpen() && !$('botForm')) drawPanel();
   else if ($('botForm')) syncActivityAvatars($('panel'));
   settings.refreshExtensions();
+  bindPresence();
 }
 window.kbot.on((e) => {
+  if(e.type==='bot_lifecycle'){lifecycle.set(e.id,e);return;}
+  if(e.type==='work_outcome'){reactions.record(e);return;}
   if(e.type?.startsWith('side_')) {privateChat.event(e);return;}
   if (e.type === 'open_team') {
     action(center.open)();
@@ -196,6 +257,7 @@ window.kbot.on((e) => {
     return;
   }
   liveEvent(e);
+  bindPresence();
 });
 const send = action(async () => {
   if ($('workspace').hidden || current()?.archived) return;
@@ -204,6 +266,8 @@ const send = action(async () => {
     return;
   const chat = selected;
   if (sending.has(chat) || $('speaker').dataset.chat !== chat) return;
+  const act=current().kind==='direct' && parts.every(p=>typeof p==='string') && requestedAct(parts.join(''));
+  if(act){theatre.perform(act);editor.set();drafts.delete(chat);return;}
   sending.add(chat);
   $('send').disabled = true;
   if (!$('delta')) {
@@ -324,6 +388,9 @@ function composerOwner() {
 }
 const editor = composer({
   input: $('input'),
+  onTyping: composing => {bindPresence();presence.input(composing);},
+  onDrag: inside => {bindPresence();presence.drag(inside);},
+  onAttachment: () => {bindPresence();presence.received();},
   menu: $('attachMenu'),
   call,
   chat: () => selected,

@@ -630,6 +630,25 @@ aside > header {
   letter-spacing: -0.01em;
   word-break: break-word;
 }
+#avatarInteract { flex:none; display:grid; place-items:center; padding:0; border-radius:10px; background:transparent; border:0; anchor-name:--avatar-interact; }
+#avatarInteract[hidden] { display:none; }
+#avatarInteract:hover { background:var(--accent-soft); }
+#avatarInteract:focus-visible { outline-offset:-2px; }
+#avatarTheatre:popover-open {
+  position:fixed; position-anchor:--avatar-interact; inset:auto;
+  top:anchor(bottom); left:clamp(8px,anchor(left),calc(100vw - 240px)); margin:6px 0;
+  width:min(232px,calc(100vw - 16px)); padding:12px; border:1px solid var(--border);
+  border-radius:12px; color:var(--text); background:var(--bg-elevated); box-shadow:var(--shadow-md);
+}
+#avatarTheatre :is(header,p,footer) { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0; }
+#avatarTheatre header { min-height:0; padding:0; }
+#theatreTitle { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+#avatarTheatre header button { padding:4px 8px; }
+#avatarTheatre .theatre-stage { display:grid; place-items:center; margin:8px 0; border-radius:8px; background:var(--bg-subtle); }
+#avatarTheatre small { color:var(--text-muted); font-variant-numeric:tabular-nums; }
+#avatarTheatre footer { margin-top:12px; }
+#avatarTheatre footer button { flex:1; }
+#avatarTheatre [data-next] { background:var(--accent-soft); color:var(--accent); }
 .context {
   font-size: 11px;
   font-weight: 500;
@@ -2596,6 +2615,8 @@ body:has(#software:not([hidden]),#teamCenter:not([hidden])) #sidePanel {display:
 .mode-options input { width:auto; margin-right:4px; accent-color:var(--accent); }
 .mode-options small,.studio-stage small { display:block; }
 .config-tools,.cap-command,.studio-tools { margin-bottom:12px; justify-content:space-between; }
+.studio-tools .studio-states { display:flex; align-items:center; gap:8px; margin:0; white-space:nowrap; font-size:12px; }
+.studio-states select { width:auto; margin:0; }
 .cap-command input { flex:1; }
 .segments { display:flex; gap:4px; flex-wrap:wrap; }
 .segments button { padding:4px 8px; border:1px solid var(--border); border-radius:8px; background:var(--bg-canvas); }

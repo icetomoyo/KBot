@@ -177,9 +177,11 @@ function register(){
       const shown=stateOf(state);
       if(!this.#live())return this;
       clearTimeout(this.#timer);this.#expression=shown;this.#show(shown);
-      this.#timer=setTimeout(()=>{this.#expression=null;this.#show(this.#config.state);},parameters?.duration??1200);
+      const duration=parameters?.duration??1200;
+      if(Number.isFinite(duration))this.#timer=setTimeout(()=>this.clearExpression(),duration);
       return this;
     }
+    clearExpression(){clearTimeout(this.#timer);this.#expression=null;this.#show(this.#config.state);}
     restart(){if(this.isConnected&&this.#config)this.#attach();}
     dispose(){
       if(this.#destroyed)return;

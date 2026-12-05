@@ -842,8 +842,37 @@ async function verifyOffline(ev) {
         ),
       '对话未完成'
     );
+  await click('avatarInteract');
+  assert.ok(await ev(`(()=>{
+    const panel=document.querySelector('#avatarTheatre:popover-open'), stage=panel.querySelector('.botui-avatar');
+    const states=new Set([stage.dataset.state]);
+    for(let i=1;i<55;i++){panel.querySelector('[data-next]').click();states.add(stage.dataset.state);}
+    return states.size===55 && panel.querySelector('[data-position]').textContent==='55 / 55' &&
+      document.querySelector('#avatarInteract kbot-avatar').dataset.avatarState==='idle';
+  })()`),'头像小剧场应演完全部 55 种状态，聊天头像保持真实状态');
+  await btn('#avatarTheatre button','连播');
+  await until(()=>ev('document.querySelector("#avatarTheatre [data-position]").textContent==="2 / 55"'),'连播未切换动效');
+  await btn('#avatarTheatre button','暂停');
+  await ev.escape();
+  await until(()=>ev('!document.querySelector("#avatarTheatre:popover-open,#avatarTheatre kbot-avatar")'),'关闭后应释放演员');
+  await click('avatarInteract');
+  assert.equal(await ev('document.querySelector("#avatarTheatre [data-position]").textContent'),'2 / 55');
+  await ev.escape();
+  await ev('document.querySelector("#input").focus()');
+  await ev.reduced('no-preference');
+  const historySize=await ev('document.querySelectorAll("#thread .message").length');
+  await ev.typeText('/表演 angry');
+  await click('send');
+  await until(()=>ev('!!document.querySelector("#avatarTheatre:popover-open .botui-avatar[data-state=angry]")'),'本地指令未播放指定动作');
+  assert.equal(await ev('document.querySelectorAll("#thread .message").length'),historySize);
+  await ev.escape();
   await ev('document.querySelector("#input").focus()');
   await ev.typeText('请读取会议笔记，整理成一份行动项。');
+  assert.equal(await ev('document.querySelector("#avatarInteract .botui-avatar").dataset.state'),'listening');
+  await ev(`{const dt=new DataTransfer();dt.items.add(new File(['x'],'test.txt'));document.querySelector('#input').dispatchEvent(new DragEvent('dragover',{bubbles:true,dataTransfer:dt}));}`);
+  assert.equal(await ev('document.querySelector("#avatarInteract .botui-avatar").dataset.state'),'uploading');
+  await ev(`document.querySelector('#input').dispatchEvent(new DragEvent('dragleave',{bubbles:true}))`);
+  assert.equal(await ev('document.querySelector("#avatarInteract .botui-avatar").dataset.state'),'idle');
   await ev.dropFiles([notes]);
   await until(() => ev('!!document.querySelector("#input .ref-file") && !document.querySelector("#send").disabled'), '会议笔记未就绪');
   await click('send');
@@ -861,6 +890,10 @@ async function verifyOffline(ev) {
   );
   await ev.reduced('no-preference');
   await assertPortraitMoves('#decisions kbot-avatar[data-avatar-state=asking]');
+  await click('avatarInteract');
+  await btn('#avatarTheatre button','下一招');
+  assert.ok(await ev('!!document.querySelector("#avatarInteract .botui-avatar[data-state=asking]")'),'表演时应保留真实的待确认状态');
+  await ev.escape();
   assert.ok(await ev(`(() => {
     const paths = ['#primaryBot', '#head', '#recentList .chat.current', '#delta > small', '#decisions'];
     const portraits = () => paths.map(path => document.querySelector(path+' kbot-avatar svg'));
@@ -1007,8 +1040,17 @@ async function verifyOffline(ev) {
     assert.equal(await ev('document.querySelectorAll(".shape-grid kbot-avatar svg").length'),n);
   }
   assert.ok(await ev('[...document.querySelectorAll(".shape-grid .botui-avatar")].every(el=>el.botAvatar.static)'));
+  assert.deepEqual(await ev('[...document.querySelectorAll(".studio-states optgroup")].map(g=>[g.label,g.children.length])'),
+    [['工作流程',17],['情绪反应',18],['信号',13],['产品场景',4],['展示',3]]);
+  assert.ok(await ev(`(()=>{const select=document.querySelector('.studio-states select'), stage=document.querySelector('.stage-face .botui-avatar');
+    return [...select.options].every(option=>{select.value=option.value;select.dispatchEvent(new Event('change'));
+      return stage===document.querySelector('.stage-face .botui-avatar') && stage.dataset.state===option.value;
+    });})()`),'全部状态应在同一个 3D 头像上预览');
+  assert.match(await ev('document.querySelector("[data-state-note]").textContent'),/形象工作室/);
   assert.ok(await ev(`[...document.querySelectorAll(".shape-grid button")].every(b=>{b.click();return document.querySelector(".stage-face kbot-avatar").dataset.avatarShape===b.dataset.shape})`));
   await ev('document.querySelector("[data-pose=thinking]").click();document.querySelector("[data-color=violet]").click();document.querySelector(".shape-grid button[data-shape=star]").click()');
+  assert.equal(await ev('document.querySelector(".studio-states select").value'),'thinking');
+  assert.match(await ev('document.querySelector("[data-state-note]").textContent'),/工作台会自动展示/);
   assert.ok(await ev('[...document.querySelectorAll(".shape-grid kbot-avatar")].every(el=>el.dataset.avatarColor==="violet")'));
   await ev.capture('profile-avatar-studio');
   await btn('#panel button','返回资料与外观');
