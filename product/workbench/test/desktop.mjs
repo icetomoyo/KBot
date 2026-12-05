@@ -27,7 +27,7 @@ const ids = {},
   requests = [];
 const handoffs=handoffFixture(root);
 const debate=debateFixture();
-const packagedExe = process.argv.slice(2).find(a=>!['--handoffs','--debate','--live-team','--room-owner','--room-mentions','--group-waves','--layout','--clipboard','--saved-grants','--archive','--sidebar','--chat-state'].includes(a));
+const packagedExe = process.argv.slice(2).find(a=>!['--handoffs','--debate','--live-team','--room-owner','--room-mentions','--group-waves','--layout','--clipboard','--saved-grants','--archive','--sidebar','--chat-state','--retry-turn'].includes(a));
 const executable = packagedExe || await sourceRuntime();
 const appArgs = packagedExe ? [] : [fileURLToPath(new URL('..', import.meta.url))];
 const desktopEnv = { ...process.env, KBOT_WORKBENCH_HOME: root, KBOT_TEST_NO_NOTIFICATIONS: '1' };
@@ -2466,6 +2466,10 @@ try {
   else if (process.argv.includes('--clipboard')) await verifyClipboard(ev);
   else if (savedGrants) await savedGrants.verify(ev,until,grantFixture);
   else if (archive) await archive.verify(ev,until,archiveFixture);
+  else if (process.argv.includes('--retry-turn')) {
+    const {verify}=await import('./desktop-retry-turn.mjs');
+    await verify(ev,until,baseUrl,()=>finishRichReply.resolve());
+  }
   else if (process.argv.includes('--chat-state')) {
     const {verify}=await import('./desktop-chat-state.mjs');
     await verify(ev,until,{baseUrl,notes,restart:async()=>{

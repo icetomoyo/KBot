@@ -17,6 +17,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
   const historicalName=id=>byId(id)?.name ?? state.deletedBotNames[id];
   $('thread').style.setProperty('--author-size', authorSize + 'px');
   let delivery, previewRevision=0;
+  const pendingRetries=new Set();
   const expandedLogs = new Set();
   const liveChoices = new Map(), closedErrors = new Set();
   const planChoices = new Map();
@@ -168,6 +169,20 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       time.title = stamp.toLocaleString();
       time.textContent = stamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       el.querySelector('small').append(time);
+      if (m.seq===state.retryableTurn?.seq) {
+        const retry=document.createElement('button');
+        retry.type='button';
+        retry.textContent='重试';
+        retry.disabled=pendingRetries.has(m.seq);
+        retry.onclick=action(async()=>{
+          if(pendingRetries.has(m.seq))return;
+          pendingRetries.add(m.seq);
+          retry.disabled=true;
+          try {await call('retryTurn',{chat:c.id,seq:m.seq});}
+          finally {pendingRetries.delete(m.seq);schedule();}
+        });
+        el.querySelector('small').append(retry);
+      }
       if (id !== 'system') {
         const copy = document.createElement('button');
         copy.type = 'button';

@@ -90,9 +90,8 @@ export function privateHistory({s,host,active,queue,parts,run,drain,prepareInput
     }))};
   }
   function resend(chat,seq,text) {
-    const layout=parts.list(chat).find(p=>p.seq===seq)?.layout;
-    if(!layout) return {chat,text:text ?? s.one('SELECT body FROM messages WHERE seq=?',seq).body};
-    const original=layout.map((p,pos)=>p?.kind==='image'?{...p,data:parts.image({chat,seq,pos})}:p);
+    const original=parts.original(chat,seq);
+    if(!original) return {chat,text:text ?? s.one('SELECT body FROM messages WHERE seq=?',seq).body};
     return {chat,parts:text===undefined ? original : [text,...original.filter(p=>typeof p!=='string')]};
   }
   async function change({chat,seq,choice,text,session:expected}) {

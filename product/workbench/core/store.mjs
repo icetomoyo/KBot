@@ -29,10 +29,16 @@ export function openStore(root) {
     CREATE TABLE IF NOT EXISTS abandoned_branch_rows(seq INTEGER PRIMARY KEY REFERENCES messages(seq) ON DELETE CASCADE);
     CREATE TABLE IF NOT EXISTS branch_edits(chat TEXT PRIMARY KEY,session TEXT NOT NULL,head TEXT NOT NULL,cutoff INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS branch_receipts(seq INTEGER PRIMARY KEY REFERENCES messages(seq) ON DELETE CASCADE,session TEXT NOT NULL,anchor INTEGER);
+    CREATE TABLE IF NOT EXISTS retry_notices(
+      seq INTEGER PRIMARY KEY REFERENCES messages(seq) ON DELETE CASCADE,
+      input INTEGER NOT NULL REFERENCES messages(seq) ON DELETE CASCADE,
+      actor TEXT, replaced INTEGER NOT NULL DEFAULT 0);
+    CREATE INDEX IF NOT EXISTS retry_notices_input ON retry_notices(input);
     BEGIN IMMEDIATE;
-    ${oldMessagesView && !oldMessagesView.sql.includes('branch_receipts')?'DROP VIEW IF EXISTS visible_messages;':''}
+    ${oldMessagesView && !oldMessagesView.sql.includes('retry_notices')?'DROP VIEW IF EXISTS visible_messages;':''}
     CREATE VIEW IF NOT EXISTS visible_messages AS SELECT m.* FROM messages m WHERE NOT EXISTS
       (SELECT 1 FROM branch_turns t WHERE t.visible=0 AND (t.seq=m.seq OR t.reply=m.seq)) AND m.seq NOT IN (SELECT seq FROM abandoned_branch_rows)
+      AND NOT EXISTS(SELECT 1 FROM retry_notices n WHERE n.seq=m.seq AND n.replaced=1)
       AND NOT EXISTS(SELECT 1 FROM branch_receipts r WHERE r.seq=m.seq AND
         (r.session IS NOT (SELECT kodax_session_id FROM kodax_sessions WHERE chat=m.chat)
         OR EXISTS(SELECT 1 FROM branch_turns t WHERE t.seq=r.anchor AND t.visible=0)));

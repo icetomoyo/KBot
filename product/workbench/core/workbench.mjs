@@ -36,6 +36,7 @@ import { skillPackages } from './skill-packages.mjs';
 import {hostIntegrations} from './host-integrations.mjs';
 import { integrationSettings } from './integration-settings.mjs';
 import { messageParts } from './message-parts.mjs';
+import { latestFailedInput, recordFailure, recoverInterruptedTurns } from './retry-turns.mjs';
 import { messageQueue } from './message-queue.mjs';
 import { queueSteering } from './queue-steering.mjs';
 import { randomUUID } from 'node:crypto';
@@ -83,19 +84,10 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     'CREATE TABLE IF NOT EXISTS reply_links(seq INTEGER REFERENCES messages(seq) ON DELETE CASCADE,kind TEXT,ref TEXT,PRIMARY KEY(seq,kind,ref))'
   );
   s.run("UPDATE delegations SET status='中断' WHERE status='进行中'");
-  s.db.exec('CREATE TABLE IF NOT EXISTS inflight(chat TEXT PRIMARY KEY,bot TEXT,action TEXT)');
+  s.db.exec('CREATE TABLE IF NOT EXISTS inflight(chat TEXT PRIMARY KEY,bot TEXT,action TEXT,input INTEGER,requestedActor TEXT)');
   s.db.exec(
     'CREATE TABLE IF NOT EXISTS tool_notes(seq INTEGER PRIMARY KEY,chat TEXT,bot TEXT,owner TEXT,note TEXT); CREATE INDEX IF NOT EXISTS tool_notes_scope ON tool_notes(chat,bot,owner,seq)'
   );
-  s.atomic(() => {
-    for (const item of s.all('SELECT * FROM inflight'))
-      s.append(
-        item.chat,
-        'system',
-        '上次工作中断。' + (item.action ? '请核对最后的动作：' + item.action : '可在这里继续交代。')
-      );
-    s.run('DELETE FROM inflight');
-  });
   const event = (payload) => {
     if (!closed) emit(payload);
   };
@@ -160,6 +152,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   }
   const hasSkillRef=v=>v.parts?.some(p=>p.kind==='skill');
   const work = botWork(s,clock,auth.redact,dataGuard);
+  recoverInterruptedTurns(s);
   const workspaceFiles = conversationFiles(s,root,dataGuard,auth.redact);
   const search = desktopSearch(s,dataGuard,auth.redact);
   const extractDocument = documentExtractor({guard:dataGuard,cacheDir:join(root,'doc-cache')});
@@ -421,7 +414,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       }) || bot(members[0])
     );
   }
-  async function run({ chat: id, actor, text, scheduled, prepared, queuedId, assignment, synthesis, groupReply, fromSuggestion,fromComposer,goalWake,first,receipts }) {
+  async function run({ chat: id, actor, text, scheduled, prepared, queuedId, assignment, synthesis, groupReply, fromSuggestion,fromComposer,goalWake,first,receipts,retrySeq }) {
     const c = chat(id);
     if (!c) throw Error('找不到对话');
     const members = JSON.parse(c.members),
@@ -432,6 +425,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     const audience=groupInput && groupAudience(members.map(bot),address,prepared?.mentions,
       prepared?.layout.some(p=>p.kind==='all'),actor);
     const b = initialResponder(c, members, actor, audience);
+    const requestedActor=c.kind==='group' ? actor : null;
     actor = b?.id;
     if (!b || !c || !JSON.parse(c.members).includes(actor)) throw Error('请选择此对话的一位成员');
     if (active.has(id)) throw Error('本对话有工作正在进行');
@@ -461,6 +455,10 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     }
     const openWork = new Set();
     let userSeq, assignedImages, turnFailed = false;
+    const userRequest=!(scheduled || assignment || synthesis || groupReply || fromSuggestion || goalWake);
+    function failureNotice(body) {
+      return recordFailure(s,id,body,userRequest && userSeq,requestedActor);
+    }
     const outcomes=[];
     function outcome(bot,seq,result,chat=id){outcomes.push({type:'work_outcome',chat,bot,seq:Number(seq),turnId,result});}
     try {
@@ -470,11 +468,15 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           if (queuedId && !queue.remove(id,queuedId).changes) throw Error('排队消息已移除');
           if(goalWake)for(const receipt of receipts || [])s.run('UPDATE bot_work SET reported=1 WHERE id=? AND goal_id=?',receipt,goalWake);
           if (assignment) assignedImages=assignments.claim(assignment);
-          if (groupReply) userSeq=groupReply.seq;
+          if (retrySeq) {
+            userSeq=retrySeq;
+            s.run('UPDATE retry_notices SET replaced=1 WHERE input=?',retrySeq);
+          } else if (groupReply) userSeq=groupReply.seq;
           else if (!synthesis) userSeq = s.append(id, assignment?.issuer || (fromSuggestion || goalWake && !first?'system':'user'), text).lastInsertRowid;
-          if (prepared) parts.save(userSeq, prepared);
+          if (prepared && !retrySeq) parts.save(userSeq, prepared);
           if(fromComposer)chatStatus.sent(id);
-          s.run('INSERT INTO inflight VALUES(?,?,?)', id, actor, '');
+          s.run('INSERT INTO inflight(chat,bot,action,input,requestedActor) VALUES(?,?,?,?,?)',
+            id,actor,'',userRequest ? userSeq : null,requestedActor ?? null);
         });
       if(assignment) openWork.add(assignment.id);
       changed();
@@ -569,7 +571,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         if (missing) {
           failed.add(member.id);
           s.atomic(()=>{
-            const msg=s.append(id,'system',member.name+' 等待 '+bot(missing[1]).name+' 的前置结果，本轮未派发。');
+            const msg=failureNotice(member.name+' 等待 '+bot(missing[1]).name+' 的前置结果，本轮未派发。');
             const workId=work.start({id:speakerWork,chat:id,bot:member.id,origin:'group',goal:text});
             work.finish(workId,'等待前置结果',msg.lastInsertRowid);
           });
@@ -630,7 +632,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           const issue = member.name+' 未完成 · '+auth.redact(error.message).slice(0,600);
           reply = groupSummary ? issue+'。收口未完成，请以已公开的意见为准。' : debate?.closing ? issue+'\n收束未完成，请以已公开发言为准，尚未确认共同结论。' : issue;
           const seq=s.atomic(()=>{
-            const msg = s.append(id,'system',reply);
+            const msg = failureNotice(reply);
             work.finish(currentWork,'未完成',msg.lastInsertRowid);
             saveActivity(msg.lastInsertRowid,error,entry,speakerRoute);
             return msg.lastInsertRowid;
@@ -690,7 +692,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         if (wave[0].round>1 && responders.length-failed.size<2) {
           for (const slot of liveTurn.queuePlan ?? []) if (slot.status==='pending') slot.status='skipped';
           reply='可继续发言的同事不足两位，讨论已结束，尚未确认共同结论。';
-          s.append(id,'system',reply);
+          failureNotice(reply);
           closingRecorded=true;
           changed();
           break;
@@ -704,7 +706,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       }
       if(debateRounds>1 && !closingRecorded) {
         reply='收束未完成，请以已公开发言为准，尚未确认共同结论。';
-        s.append(id,'system',reply);
+        failureNotice(reply);
         changed();
       }
       if (responders.length && failed.size===responders.length) {
@@ -721,9 +723,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           for (const step of live.get(id)?.steps || []) {
             if (['准备', '待确认', '执行中'].includes(step.status)) step.status = '已中断，请核对';
           }
-          const message = s.append(
-            id,
-            'system',
+          const message = failureNotice(
             controller.signal.aborted
               ? '已取消'
               : ((routeInfo?.speaker ? routeInfo.speaker+' ' : '')+'未完成 · ' + auth.redact(e.message)).slice(0, 700)
@@ -816,6 +816,20 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       );
       changed();
   }
+  function retryableTurn(id) {
+    if(active.has(id) || queue.list(id).length)return null;
+    return latestFailedInput(s,id);
+  }
+  async function retryTurn({chat,seq}) {
+    const target=retryableTurn(chat);
+    if(!target || target.seq!==seq)throw Error('当前没有可重试的轮次，请等待本轮和排队任务结束');
+    const input={chat,actor:target.actor,parts:parts.original(chat,seq),text:s.one('SELECT body FROM messages WHERE seq=?',seq).body};
+    const catalog=hasSkillRef(input) ? await skillsFor(skillOwner(input)) : undefined;
+    if(retryableTurn(chat)?.seq!==seq)throw Error('会话已更新，请重新选择');
+    const prepared=prepareInput(input,catalog);
+    void run({...prepared,text:input.text,retrySeq:seq}).catch(()=>{});
+    return true;
+  }
   function snapshot(id = 'kbot',knownDraftEpoch) {
     const archivedChat=s.one('SELECT c.* FROM chats c JOIN archived_bots a ON a.id=c.id WHERE c.id=?',id);
     return {
@@ -833,6 +847,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       chats: chatStatus.rows(),
       drafts: chatStatus.draft(id,knownDraftEpoch),
       messages: s.all('SELECT * FROM visible_messages WHERE chat=? ORDER BY seq', id),
+      retryableTurn:retryableTurn(id),
       navigation:branches.navigation(id),
       messageParts: parts.list(id),
       delegations: s.all(
@@ -1139,7 +1154,7 @@ async function mcpTools({server,refresh}){
     },
     ...modelSettings.api,
     saveBot, setDefaultNewBotMode,
-    submit,
+    submit,retryTurn,
     run: ({chat,actor,text,prepared})=>run({chat,actor,text,prepared,fromComposer:true}),
     tick: scheduler.tick,
     createGroup(v) {

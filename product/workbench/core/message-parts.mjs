@@ -79,6 +79,11 @@ export function messageParts(store) {
   }
   return {
     prepare,
+    original(chat,seq) {
+      const row=store.one('SELECT layout FROM message_parts p JOIN messages m USING(seq) WHERE m.chat=? AND seq=?',chat,seq);
+      return row && JSON.parse(row.layout).map((part,pos)=>part?.kind==='image'
+        ? {...part,data:this.image({chat,seq,pos})} : part);
+    },
     admit(seq, bot) {
       store.run('INSERT OR IGNORE INTO image_recipients VALUES(?,?)', seq, bot);
     },

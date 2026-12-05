@@ -30,7 +30,7 @@ const allowed = new Set([
   'removeKey',
   'saveBot','listMemories','saveMemory','deleteMemory',
   'createGroup',
-  'submit',
+  'submit','retryTurn',
   'decide',
   'stop',
   'removeQueued','resumeQueue','steerQueued',
