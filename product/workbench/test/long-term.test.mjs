@@ -19,7 +19,7 @@ async function setup(t, prepare, respond = ()=>'[静默]') {
   const opts={root,engines:engineRegistry([adapter('kodax'),adapter('cli')]),clock:()=>now};
   let app=workbench(opts);
   t.after(async()=>{app.close();await rm(root,{recursive:true,force:true});});
-  return {root,log,get app(){return app},reopen(){app.close();app=workbench(opts)},at(day,h,m){now=+new Date(2026,11,day,h,m)}};
+  return {root,log,get app(){return app},reopen(){app.close();app=workbench(opts)},at(day,h,m,sec=0){now=+new Date(2026,11,day,h,m,sec)}};
 }
 test('旧档案重开后保留日历、定时相位、观察指纹与中断核对记录',async t=>{
   const due=+new Date(2026,11,4,9,0,15);
@@ -78,6 +78,69 @@ test('用户审批期间调度只推进时间和指纹，原编辑仍能生效�
   assert.equal(updated.goal,'修订后的核查要求');
   assert.deepEqual(updated.triggers,advanced);
 });
+test('跳过策略按最近的真实时刻判定，普通轮询容许迟到，唤醒须精确命中',async t=>{
+  const s=await setup(t);
+  await s.app.createDuty({bot:'kbot',chat:'kbot',goal:'定点简报',missed:'skip',kind:'schedule',frequency:'daily',times:['10:00','12:00']});
+  s.at(4,12,0,1);await s.app.tick();assert.equal(s.log.length,1);
+  s.at(5,12,0,1);await s.app.tick({wake:true});assert.equal(s.log.length,1);
+  s.at(25,12,0);await s.app.tick({wake:true});assert.equal(s.log.length,2);
+  s.at(26,12,1);await s.app.tick();assert.equal(s.log.length,2);
+});
+
+test('混合监听恢复后按策略处理暂停期间积压的提醒与日历',async t=>{
+  const s=await setup(t), at=+new Date(2026,11,4,10);
+  const path=join(s.root,'观察');
+  const id=await s.app.createDuty({bot:'kbot',chat:'kbot',goal:'到点清查',triggers:[
+    {kind:'watch',path},{kind:'once',at},{kind:'schedule',frequency:'daily',times:['10:00']}
+  ]});
+  s.app.toggleDuty({id,enabled:false});
+  s.at(4,11,0);await writeFile(path,'暂停期间变化');
+  await s.app.toggleDuty({id,enabled:true});
+  assert.equal(s.app.snapshot().duties[0].due,at);
+  await s.app.tick();await s.app.tick();
+  assert.equal(s.log.length,1);
+  const [d]=s.app.snapshot().duties;
+  assert.equal(d.triggers[1].firedAt,+new Date(2026,11,4,11));
+  assert.equal(d.due,+new Date(2026,11,5,10));
+});
+
+test('编辑旧定时锚点按新周期推进，仅同一规则可复用过去的首次时间',async t=>{
+  const s=await setup(t), firstAt=+new Date(2026,11,4,9,1,30);
+  const base={bot:'kbot',chat:'kbot',goal:'相位',kind:'timer',seconds:90,firstAt};
+  const id=await s.app.createDuty(base);
+  s.at(4,9,5);await s.app.tick();
+  const [rule]=s.app.snapshot().duties[0].triggers;
+  await s.app.updateDuty({id,triggers:[{...rule,seconds:120}]});
+  assert.equal(s.app.snapshot().duties[0].due,+new Date(2026,11,4,9,5,30));
+  const window={start:'10:00',end:'11:00'};
+  await s.app.updateDuty({id,triggers:[{...rule,window}]});
+  assert.equal(s.app.snapshot().duties[0].due,+new Date(2026,11,4,10));
+  await assert.rejects(s.app.updateDuty({id,triggers:[{...rule,window,firstAt:firstAt-1}]}),/晚于现在/);
+  await assert.rejects(s.app.createDuty({...base,window}),/晚于现在/);
+});
+
+test('旧档案保留已审批的试跑，只接受迁移时和执行时仍匹配的配置',async t=>{
+  const s=await setup(t,root=>{
+    const db=new DatabaseSync(join(root,'workbench.sqlite'));
+    db.exec(`CREATE TABLE duties(id TEXT PRIMARY KEY,chat TEXT,bot TEXT,goal TEXT,kind TEXT,period INTEGER,path TEXT,due INTEGER,marker TEXT,missed TEXT,enabled INTEGER,state TEXT,lastAdvice TEXT);
+      CREATE TABLE queued_inputs(id INTEGER PRIMARY KEY,chat TEXT,payload TEXT,preview TEXT,paused TEXT NOT NULL DEFAULT '');`);
+    for(const id of ['unchanged','stale','edited']){
+      db.prepare("INSERT INTO duties VALUES(?,'kbot','kbot',?,'timer',60000,'',?,'','merge',0,'已暂停','')").run(id,id,+new Date(2026,11,4,10));
+      const expected=JSON.stringify([id,'kbot','kbot',id==='stale'?'旧目标':id,'timer',60000,null,'','merge',0]);
+      db.prepare("INSERT INTO queued_inputs(chat,payload,preview) VALUES('kbot',?,?)").run(JSON.stringify({dutyRun:id,expected}),id);
+    }
+    db.close();
+  });
+  const original=s.app.snapshot().duties.find(d=>d.id==='edited').triggers;
+  await s.app.updateDuty({id:'edited',triggers:[...original,{kind:'schedule',frequency:'daily',times:['10:00']}]});
+  s.reopen();
+  s.app.resumeQueue('kbot');
+  for(let i=0;i<100 && s.app.snapshot().queue.length;i++) await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(s.app.snapshot().queue.length,0);
+  assert.equal(s.log.length,1);
+  assert.match(s.log[0].messages.at(-1).content,/unchanged/);
+});
+
 test('local calendar rolls over midnight and weekends, merging or skipping missed runs once',async t=>{
   const s=await setup(t), specs=[['daily',5],['weekdays',7],['weekly',8]];
   for(const [frequency,first] of specs){
@@ -135,6 +198,17 @@ test('活跃时段按起点对齐，含两端和跨夜星期，窗口外唤醒�
   await assert.rejects(s.app.updateDuty({id,window:{start:'06:00',end:'06:00'}}));
   await assert.rejects(s.app.updateDuty({id,window:{start:'06:00',end:'12:00',weekdays:[7]}}));
 });
+test('普通轮询稍晚仍执行时段末槽，窗外唤醒和较晚轮询跳过',async t=>{
+  const s=await setup(t);
+  await s.app.createDuty({bot:'kbot',chat:'kbot',goal:'整点交接',kind:'timer',seconds:7200,window:{start:'10:00',end:'18:00'}});
+  for(const hour of [10,12,14,16,18]) {s.at(4,hour,0,1);await s.app.tick();}
+  assert.equal(s.log.length,5);
+  s.at(5,18,0,1);await s.app.tick({wake:true});
+  s.at(6,18,0,4);await s.app.tick();
+  assert.equal(s.log.length,5);
+  assert.equal(s.app.snapshot().duties[0].due,+new Date(2026,11,7,10));
+});
+
 test('单次提醒到期或跳过后结案，试跑保留终态，重设后可再次运行',async t=>{
   const s=await setup(t), local=hour=>+new Date(2026,11,4,hour);
   const id=await s.app.createDuty({bot:'kbot',chat:'kbot',goal:'提醒',kind:'once',at:local(10)});

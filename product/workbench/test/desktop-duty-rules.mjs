@@ -139,6 +139,12 @@ export async function verify(ev, until, {restart,baseUrl,notes}) {
   await save();
   assert.deepEqual((await getDuty()).triggers,consumed.triggers);
   await button(team+' [data-action=edit]','编辑职责');
+  await set(2,'interval','2');
+  const next=firstAt+2*86400000;
+  assert.equal(await ev('Date.parse(document.querySelector("#dutySummary time").dateTime)'),next);
+  await save();
+  assert.equal((await getDuty()).due,next);
+  await button(team+' [data-action=edit]','编辑职责');
   await click(rule(2)+' [data-remove-rule]');
   const reminder=new Date(Date.now()+1500);
   await set(1,'at',new Date(+reminder-reminder.getTimezoneOffset()*60000).toISOString().slice(0,-1));

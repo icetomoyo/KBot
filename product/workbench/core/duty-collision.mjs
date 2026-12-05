@@ -1,32 +1,63 @@
 import { relative } from 'node:path';
+import { nextDue } from './duty-time.mjs';
 
 const allDays=[0,1,2,3,4,5,6];
 const workdays=[1,2,3,4,5];
 const dayMs=86400000;
 const calendarDays=t=>t.frequency==='weekly'?t.weekdays:t.frequency==='weekdays'?workdays:allDays;
 const goalTitle=goal=>goal.trim().split(/\r?\n/,1)[0].normalize('NFKC').toLowerCase().trim().replace(/\s+/gu,' ');
+const millis=time=>(Number(time.slice(0,2))*60+Number(time.slice(3)))*60000;
+const period=t=>Math.round(t.seconds*1000);
 
-function weeklyWindows({start,end,weekdays=allDays}) {
-  const millis=time=>(Number(time.slice(0,2))*60+Number(time.slice(3)))*60000;
-  const from=millis(start), to=millis(end)+(end<start?dayMs:0);
-  // Include the preceding Saturday so Sunday 00:00 can match an overnight window.
+function gcd(a,b) {
+  while(b) [a,b]=[b,a%b];
+  return a;
+}
+
+// Represent recurring local slots as finite progressions on a Sunday-based week.
+function weeklySlots(rule) {
+  if(rule.kind==='schedule') return calendarDays(rule).flatMap(day=>rule.times.map(time=>{
+    const at=day*dayMs+millis(time);
+    return {start:at,end:at,step:1};
+  }));
+  const {start,end,weekdays=allDays}=rule.window;
+  const from=millis(start),to=millis(end)+(end<start?dayMs:0);
   return [-1,...allDays].filter(day=>weekdays.includes((day+7)%7))
-    .map(day=>({start:day*dayMs+from,end:day*dayMs+to}));
+    .map(day=>({start:day*dayMs+from,end:day*dayMs+to,step:period(rule)}));
+}
+
+function shareSlot(a,b) {
+  const start=Math.max(a.start,b.start),end=Math.min(a.end,b.end);
+  if(start>end || (a.start-b.start)%gcd(a.step,b.step)!==0) return false;
+  // Check only the sparser progression inside the common part of the windows.
+  const [scan,other]=a.step>b.step?[a,b]:[b,a];
+  const first=scan.start+Math.ceil((start-scan.start)/scan.step)*scan.step;
+  for(let at=first;at<=end;at+=scan.step) if((at-other.start)%other.step===0) return true;
+  return false;
 }
 
 function overlappingRules(a,b) {
-  if(a.kind!==b.kind) return false;
-  if(a.kind==='watch') return relative(a.path,b.path)==='';
-  if(a.kind==='once') return a.at===b.at;
-  if(a.kind==='schedule') return a.times.some(time=>b.times.includes(time)) &&
-    calendarDays(a).some(day=>calendarDays(b).includes(day));
-  if(a.seconds!==b.seconds || !!a.window!==!!b.window) return false;
-  const period=Math.round(a.seconds*1000);
-  if(!a.window) return a.firstAt===b.firstAt ||
-    (a.firstAt!=null && b.firstAt!=null && (a.firstAt-b.firstAt)%period===0);
-  const other=weeklyWindows(b.window);
-  return weeklyWindows(a.window).some(x=>other.some(y=>
-    Math.max(x.start,y.start)<=Math.min(x.end,y.end) && (x.start-y.start)%period===0));
+  if(a.kind==='watch' || b.kind==='watch')
+    return a.kind===b.kind && relative(a.path,b.path)==='';
+  if(a.kind==='once' || b.kind==='once') {
+    const [once,other]=a.kind==='once'?[a,b]:[b,a];
+    return once.firedAt==null && other.due!=null && once.at>=other.due && nextDue(other,once.at-1)===once.at;
+  }
+  const isFixed=t=>t.kind==='timer' && !t.window;
+  if(isFixed(a) && isFixed(b)) return (a.due-b.due)%gcd(period(a),period(b))===0;
+  if(isFixed(a) || isFixed(b)) {
+    const [fixed,local]=isFixed(a)?[a,b]:[b,a];
+    const date=new Date(fixed.due);
+    const phase=date.getDay()*dayMs+((date.getHours()*60+date.getMinutes())*60+date.getSeconds())*1000+date.getMilliseconds();
+    // A rolling interval visits exactly these residues on the local weekly grid.
+    const step=gcd(period(fixed),7*dayMs);
+    return weeklySlots(local).some(slot=>{
+      const first=slot.start+((phase-slot.start)%step+step)%step;
+      return shareSlot(slot,{start:first,end:slot.end,step});
+    });
+  }
+  const other=weeklySlots(b);
+  return weeklySlots(a).some(x=>other.some(y=>shareSlot(x,y)));
 }
 
 export function conflictsWithDuty(rows,goal,triggers) {

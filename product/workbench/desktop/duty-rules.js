@@ -1,5 +1,6 @@
 import {$, action, call, esc, field, option, select} from './view-elements.js';
 import {dutyInterval, dutyTrigger, localStamp, previewDutyRuns} from './duty-schedule.mjs';
+import {validateTimerAnchor} from '../core/duty-time.mjs';
 
 const kinds={timer:'定时执行',schedule:'日历定时',once:'一次性提醒',watch:'文件或目录变化时'};
 const button=(label,attr)=>'<button type="button" '+attr+'>'+esc(label)+'</button>';
@@ -99,6 +100,7 @@ function timerFields(row,rule) {
     const seconds=Number(row.querySelector('[name=interval]').value)*Number(row.querySelector('[name=unit]').value);
     if(!Number.isFinite(seconds) || seconds<5 || seconds>31536000) throw Error('间隔应在 5 秒至一年之间');
     const firstAt=readFirst();
+    validateTimerAnchor({kind:'timer',firstAt},rule,Date.now());
     const definition={seconds,...(firstAt!=null && {firstAt})};
     if(toggle.checked) {
       const start=row.querySelector('[name=start]').value,end=row.querySelector('[name=end]').value;

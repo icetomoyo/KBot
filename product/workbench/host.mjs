@@ -1,6 +1,7 @@
 import { homedir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { workbench } from './core/workbench.mjs';
+import { dutyPollMs } from './core/duty-time.mjs';
 import { loadEngines } from './engines/registry.mjs';
 // The packaged Host reuses Electron's Node runtime. Child tools run in the user's normal environment.
 if (process.versions.electron) delete process.env.ELECTRON_RUN_AS_NODE;
@@ -64,7 +65,7 @@ process.on('message', async (m) => {
     send({ id: m.id, error: app.redact(e.message).slice(0, 600)+(e.kodaxCode==='internal' && e.incidentId && !e.message.includes(e.incidentId)?'（事件编号 '+e.incidentId+'）':'') });
   }
 });
-const timer = setInterval(() => app.tick().catch(() => {}), 3000);
+const timer = setInterval(() => app.tick().catch(() => {}), dutyPollMs);
 void app.tick({ wake: true }).catch(() => {});
 process.on('disconnect', async () => {
   clearInterval(timer);

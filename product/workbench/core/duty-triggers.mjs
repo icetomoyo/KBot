@@ -3,6 +3,13 @@ import { lstat, opendir } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 export { nextCalendar, nextDue } from './duty-time.mjs';
 
+export function dutyVersion({id,bot,chat,goal,triggers,missed,enabled}) {
+  const rules=typeof triggers==='string'?JSON.parse(triggers):triggers;
+  // Polling updates progress without changing the approved settings.
+  const definitions=rules.map(({due,marker,firedAt,...definition})=>definition);
+  return JSON.stringify([id,bot,chat,goal,definitions,missed,enabled]);
+}
+
 export function legacyTrigger(row) {
   const id=randomUUID();
   if(row.kind==='watch') return {id,kind:'watch',path:row.path,marker:row.marker};

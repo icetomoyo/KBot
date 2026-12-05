@@ -1,3 +1,5 @@
+import { dutyVersion } from './duty-triggers.mjs';
+
 // The existing conversation queue serializes manual duty runs and replies to
 // colleagues. Both store references so a removed duty/message cannot be replayed.
 export function teamOperations({s,bot,active,queue,assignments,stop,drain,changed}) {
@@ -6,12 +8,6 @@ export function teamOperations({s,bot,active,queue,assignments,stop,drain,change
     queue.add(chat,payload,label,queue.head(chat)?.paused || '');
     setImmediate(()=>drain(chat));
     return {chat,status:'已排队'};
-  }
-  function dutyVersion({id,bot,chat,goal,triggers,missed,enabled}) {
-    const rules=typeof triggers==='string'?JSON.parse(triggers):triggers;
-    // A tick advances due dates and fingerprints without changing the approved settings.
-    const definitions=rules.map(({due,marker,firedAt,...definition})=>definition);
-    return JSON.stringify([id,bot,chat,goal,definitions,missed,enabled]);
   }
   function runDuty(id,expected) {
     const duty=s.one('SELECT * FROM duties WHERE id=?',id);

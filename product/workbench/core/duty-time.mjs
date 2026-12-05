@@ -11,11 +11,17 @@ function windowBounds(window, day, offset) {
   return { start: +start, end: +localSlot(day, offset + Number(overnight), window.end) };
 }
 
-export function withinWindow(window, now) {
+export const dutyPollMs=3000;
+
+export function withinWindow(trigger, now, wake) {
   const day = new Date(now);
   for (const offset of [-1, 0]) {
-    const bounds = windowBounds(window, day, offset);
-    if (bounds && bounds.start <= now && now <= bounds.end) return true;
+    const bounds = windowBounds(trigger.window, day, offset);
+    if (!bounds || bounds.start > now) continue;
+    if (now <= bounds.end) return true;
+    // Only an actual endpoint slot can be collected by the following host poll.
+    if (!wake && now-bounds.end<=dutyPollMs && trigger.due<=bounds.end &&
+        (bounds.end-bounds.start)%Math.round(trigger.seconds*1000)===0) return true;
   }
   return false;
 }
@@ -45,13 +51,25 @@ export function nextCalendar({frequency,times,weekdays}, after) {
   throw Error('找不到下一次日历时间');
 }
 
+export function validateTimerAnchor(trigger,previous,now) {
+  if(trigger.kind==='timer' && trigger.firstAt!=null && trigger.firstAt<=now &&
+     trigger.firstAt!==previous?.firstAt) throw Error('首次执行时间应晚于现在');
+}
+
 export function nextDue(trigger,now) {
   if(trigger.kind==='schedule') return nextCalendar(trigger,now);
   if(trigger.kind==='once') return trigger.firedAt==null && trigger.at>now ? trigger.at : null;
   const period=Math.round(trigger.seconds*1000);
   if(trigger.window) return nextWindowSlot(trigger,now,period);
-  if(trigger.due!=null) return trigger.due+Math.max(0,Math.floor((now-trigger.due)/period)+1)*period;
-  const first=trigger.firstAt ?? now+period;
-  if(first<=now) throw Error('首次执行时间应晚于现在');
-  return first;
+  const anchor=trigger.due ?? trigger.firstAt ?? now+period;
+  return anchor+Math.max(0,Math.floor((now-anchor)/period)+1)*period;
+}
+
+export function dueInGrace(trigger, now, wake) {
+  const grace=wake ? 1 : trigger.kind==='timer' ? Math.round(trigger.seconds*1000) : 60000;
+  const after=now-grace;
+  if(trigger.due>after) return true;
+  if(trigger.kind==='once') return false;
+  // Jump directly to the grace interval, even after a long sleep.
+  return nextDue(trigger,after)<=now;
 }

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { conflictsWithDuty } from './duty-collision.mjs';
 import { allConsumed, dutyDue, fingerprint, primaryProjection, triggerDefinition } from './duty-triggers.mjs';
-import { nextDue, withinWindow } from './duty-time.mjs';
+import { dueInGrace, nextDue, validateTimerAnchor, withinWindow } from './duty-time.mjs';
 
 const triggerFields={
   timer:['seconds','firstAt','window'],
@@ -71,6 +71,7 @@ export function duties(
       if(prior && sameRule(definition,prior)) result.push(prior);
       else if(definition.kind==='watch') result.push({id,...definition,marker:await fingerprint(definition.path,guard)});
       else {
+        validateTimerAnchor(definition,prior,now);
         const due=nextDue(definition,now);
         if(due==null) throw Error('单次提醒时间应晚于现在');
         result.push({id,...definition,due});
@@ -141,14 +142,12 @@ export function duties(
         // A legacy lone watch skips changes accumulated during sleep. In a union
         // a changed watch can independently trigger even if all timed slots skip.
         let run=changed && !(wake && d.missed==='skip' && triggers.length===1);
-        if(d.state==='待补查' && triggers.some(t=>t.kind==='watch' || (t.due!=null && (!t.window || withinWindow(t.window,now))))) run=true;
+        if(d.state==='待补查' && triggers.some(t=>t.kind==='watch' || (t.due!=null && (!t.window || withinWindow(t,now,wake))))) run=true;
         let claimingOnce=false;
         for(const t of triggers) {
           if(t.due==null || t.due>now) continue;
-          const late=now-t.due;
-          const grace=t.kind==='timer'?Math.round(t.seconds*1000):60000;
-          if((!t.window || withinWindow(t.window,now)) &&
-            (d.missed==='merge' || (!(wake && late>0) && late<grace))) {
+          if((!t.window || withinWindow(t,now,wake)) &&
+            (d.missed==='merge' || dueInGrace(t,now,wake))) {
             run=true;
             if(t.kind==='once') claimingOnce=true;
           }
@@ -209,7 +208,7 @@ export function duties(
     }
     return changed;
   }
-  async function refreshed(duty) {
+  async function recoveryTriggers(duty) {
     const triggers=JSON.parse(duty.triggers);
     await refreshMarkers(duty,triggers);
     const now=clock();
@@ -222,7 +221,8 @@ export function duties(
     return [dutyDue(triggers),primaryProjection(triggers).marker,JSON.stringify(triggers)];
   }
   async function resumeWatch(duty){
-    const triggers=await refreshed(duty);
+    const triggers=JSON.parse(duty.triggers);
+    await refreshMarkers(duty,triggers);
     if(closing())throw Error('工作台正在关闭');
     validateOwner(duty);
     if(JSON.stringify(store.one('SELECT * FROM duties WHERE id=?',duty.id))!==JSON.stringify(duty))throw Error('职责已变化，请重新核对');
@@ -234,7 +234,7 @@ export function duties(
     const duty=store.one('SELECT * FROM duties WHERE id=?',id);
     if(duty?.state!=='待核对')throw Error('此职责已处理或无需核对');
     validateOwner(duty);
-    const triggers=await refreshed(duty);
+    const triggers=await recoveryTriggers(duty);
     const verify=mode==='verify_resume';
     const completed=!verify && allConsumed(triggers);
     store.atomic(()=>{
@@ -260,7 +260,7 @@ export function duties(
       if(recovering){
         const latest=store.one("SELECT * FROM duties WHERE id=? AND state='执行中'",id);
         if(!latest)return;
-        triggers=await refreshed(latest);
+        triggers=await recoveryTriggers(latest);
         if(closing() || JSON.stringify(latest)!==JSON.stringify(store.one('SELECT * FROM duties WHERE id=?',id)))return;
         store.run("UPDATE duties SET due=?,marker=?,triggers=? WHERE id=? AND state='执行中'",...triggerFieldsForStore(triggers),id);
       }

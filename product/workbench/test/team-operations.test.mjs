@@ -107,6 +107,37 @@ test('周期时段共用槽位时提示原地修改，跨夜时段以开始日�
   assert.equal(app.snapshot().duties.length,2);
 });
 
+test('审批后新建职责按单次、日历与不同周期的实际槽位拦截',async t=>{
+  let args;
+  const {app}=await setup(t,turn=>call(turn,'manage_duty',args));
+  const create=(goal,rule)=>{
+    args={action:'create',goal,triggers:[rule]};
+    return app.run({chat:'kbot',text:'安排 '+goal});
+  };
+  const day=new Date();
+  day.setDate(day.getDate()+1);
+  day.setHours(10,0,0,0);
+  const at=+day,collision={code:'E_DUTY_ACTION'};
+  const daily=await create('每日简报',{kind:'schedule',frequency:'daily',times:['10:00']});
+  await assert.rejects(create('明早核对',{kind:'once',at}),collision);
+  await create('错开一秒',{kind:'once',at:at+1000});
+  app.toggleDuty({id:daily,enabled:false});
+  const window=(start,end,seconds)=>({kind:'timer',seconds,window:{start,end}});
+  const interval=await create('早班间隔',window('10:00','11:00',1200));
+  await assert.rejects(create('早班一次',{kind:'once',at:at+2400000}),collision);
+  await assert.rejects(create('十点四十交班',window('10:10','11:10',1800)),collision);
+  const offset=await create('同窗无共同槽位',window('10:10','10:35',1800));
+  await assert.rejects(create('日历交班',{kind:'schedule',frequency:'daily',times:['10:20']}),collision);
+  app.toggleDuty({id:interval,enabled:false});
+  app.toggleDuty({id:offset,enabled:false});
+  const fixed=await create('固定相位',{kind:'timer',seconds:1200,firstAt:at});
+  await assert.rejects(create('共同相位',{kind:'timer',seconds:1800,firstAt:at+600000}),collision);
+  await assert.rejects(create('固定相位提醒',{kind:'once',at:at+1200000}),collision);
+  await assert.rejects(create('固定间隔日历交班',{kind:'schedule',frequency:'daily',times:['10:20']}),collision);
+  await create('相位错开',{kind:'timer',seconds:1800,firstAt:at+1000*7});
+  assert.ok(fixed);
+});
+
 test('私聊查群、转发交付、群内点名回应，回看附件并限制非成员和递归通知',async t=>{
   let reviewer, outsider, group, other, file, phase='write', shared='';
   const {app,root}=await setup(t,async turn=>{
