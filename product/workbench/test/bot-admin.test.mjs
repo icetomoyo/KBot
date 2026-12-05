@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { workbench } from '../core/workbench.mjs';
 import { isDirectUserTurn } from '../core/tool-policy.mjs';
 import {DatabaseSync} from 'node:sqlite';
@@ -114,6 +114,59 @@ test('直接私聊管理团队：同级批量授权、默认偏好跨重开、�
   });
   assert.equal(app.snapshot().bots.find(b=>b.id==='kbot').mode,'full-access');
   await run(async(_a,_r,turn)=>assert.ok(!turn.tools.some(tool=>tool.name==='manage_bot')),manual);
+});
+
+test('能力名册只给主 Bot 可读的技能入口，常规共享路径只报告一次',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'kbot-roster-skills-'));
+  const shared=join(root,'shared');
+  async function file(name,source,dir) {
+    const entryPath=join(dir,'SKILL.md');
+    await mkdir(dir,{recursive:true});
+    await writeFile(entryPath,'skill body '+name);
+    return {name,source,description:name,path:dir,entryPath};
+  }
+  const common=await Promise.all(['huashu-design','frontend-slides','vismith'].map(name=>file(name,'shared',join(shared,name))));
+  const nested=await file('alias','shared',join(shared,'collection','folder'));
+  const builtin=await file('builtin-review','builtin',join(root,'builtin','review'));
+  const disabled=await file('disabled','shared',join(shared,'disabled'));
+  const peerOnly=await file('local','project',join(root,'peer-project','local'));
+  const shadow=await file('vismith','project',join(root,'peer-project','vismith'));
+  const privateFile=await file('protected','legacy',join(root,'engine-state','protected'));
+  let plain, result, bodies;
+  const engine={
+    discoverSkillCatalog:async({workspace})=>({
+      sharedDir:shared,roots:[],skills:workspace===join(root,'bots','kbot','workspace')
+        ? [...common,nested,builtin,disabled,privateFile] : [peerOnly,shadow],
+    }),
+    async runTurn(turn) {
+      const roster=turn.tools.find(tool=>tool.name==='team_roster');
+      plain=JSON.parse(await roster.execute({}));
+      result=JSON.parse(await roster.execute({includeCapabilities:true})).capabilities;
+      const entries=result.skills.filter(s=>s.entry!==null);
+      bodies=await Promise.all(entries.map(s=>readFile(turn.assertPath(resolve(result.skillFiles.sharedRoot,
+        s.entry ?? join(s.name,'SKILL.md'))),'utf8')));
+      return 'ok';
+    },
+  };
+  const app=workbench({root,engine});
+  t.after(async()=>{await app.close();await rm(root,{recursive:true,force:true,maxRetries:4});});
+  const connection=app.saveConnection({name:'模拟',model:'local',protocol:'openai',baseUrl:'http://127.0.0.1:1',apiKey:'fixture'});
+  app.saveBot({id:'kbot',name:'KBot',connection,mode:'full-access'});
+  app.saveBot({name:'同事'});
+  await app.setBotCapabilities({botId:'kbot',kind:'skill',enabledNames:[...common,nested,builtin,privateFile].map(s=>s.name)});
+  await app.run({chat:'kbot',text:'查阅技能名册'});
+  assert.equal(plain.capabilities,undefined);
+  assert.equal(result.skillFiles.sharedRoot,shared);
+  const byName=new Map(result.skills.map(s=>[s.name,s]));
+  for(const s of common) {
+    assert.equal(byName.get(s.name).source,'shared');
+    assert.ok(!Object.hasOwn(byName.get(s.name),'entry'));
+  }
+  assert.equal(byName.get('alias').entry,join('collection','folder','SKILL.md'));
+  assert.equal(byName.get('builtin-review').entry,builtin.entryPath);
+  for(const s of [disabled,peerOnly,privateFile]) assert.equal(byName.get(s.name).entry,null);
+  assert.deepEqual(bodies.sort(),[...common,nested,builtin].map(s=>'skill body '+s.name).sort());
+  assert.ok(!JSON.stringify(result).includes('skill body'));
 });
 
 test('自动唤醒、受托、派单、职责、群聊及汇总回合不具备直接用户来源',()=>{

@@ -184,7 +184,7 @@ export function turnRunner({ root, s, auth, active, live, goals, parts, integrat
     built.push(
       ...dutyControls(mk,ctx,submit,protectedOutput.redact),
       ...teamWorkTools({mk,s,work,pending,publicBot,ctx,b,bot,assignments,waiting,dutyActions,active,teamOperations}),
-      ...botAdmin.tools(mk,b,ctx),
+      ...botAdmin.tools(mk,b,ctx,assertPath),
       ...groupTools({mk,s,b,ctx,management,bot,work,changed,teamOperations}),
       mk(
         'delegate_to_bot',

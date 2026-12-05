@@ -1,3 +1,4 @@
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { MODE_RANK, isDirectUserTurn } from './tool-policy.mjs';
 
 const fields = {
@@ -11,9 +12,24 @@ const adminError = message => Object.assign(Error(message), {code:'E_BOT_ACTION'
 const names = {name:'姓名',role:'职责',connection:'连接',model:'模型',mode:'权限',effort:'思考强度',avatarShape:'头像形状',avatarColor:'头像颜色'};
 const own = (o,k) => Object.hasOwn(o,k);
 
+// An omitted entry uses the shared convention. null explicitly has no readable entry.
+function skillFileEntry({name,source,entryPath,disabled},sharedDir,assertPath) {
+  if (disabled || !entryPath || !isAbsolute(entryPath)) return null;
+  try {
+    if (assertPath(entryPath)!==entryPath) return null;
+  } catch { return null; }
+  if (source!=='shared' || !sharedDir) return entryPath;
+  const path=relative(sharedDir,entryPath);
+  if (!isAbsolute(path) && !path.startsWith('..'+sep) && path!=='..') {
+    if (!/[\\/]/.test(name) && path===join(name,'SKILL.md')) return undefined;
+    return path;
+  }
+  return entryPath;
+}
+
 export function botAdministration({s,bot,work,modelSettings,pending,management,defaultNewBotMode,setDefaultNewBotMode,
   botCreation,prepareProfile,writeProfiles,saveBot,capabilities,integrations,skillsFor,mcpTools}) {
-  function tools(mk,b,ctx) {
+  function tools(mk,b,ctx,assertPath) {
     const canManage = () => b.id === 'kbot' && isDirectUserTurn(ctx,b) && !!bot(b.id);
     async function roster(a) {
       const rows = s.all('SELECT b.*,a.id IS NOT NULL AS archived FROM bots b LEFT JOIN archived_bots a ON a.id=b.id WHERE a.id IS NULL OR ?',
@@ -25,9 +41,17 @@ export function botAdministration({s,bot,work,modelSettings,pending,management,d
       if(a.includeCapabilities) {
         if(!canManage()) throw adminError('团队能力目录仅限主 Bot 私聊');
         const allSkills=new Map();
+        let sharedRoot;
         for(const profile of profiles) {
           const list=await skillsFor(profile.id);
-          for(const {name,source,description} of list.skills) allSkills.set(name,{name,source,description});
+          const caller=profile.id===b.id;
+          if(caller) sharedRoot=list.sharedDir;
+          for(const skill of list.skills) {
+            const {name,source,description}=skill;
+            if(!caller && allSkills.has(name)) continue;
+            const entry=caller ? skillFileEntry(skill,sharedRoot,assertPath) : null;
+            allSkills.set(name,{name,source,description,entry});
+          }
           profile.enabledSkills=capabilities.names('skill',profile.id);
           profile.enabledMcp=capabilities.names('mcp',profile.id);
         }
@@ -37,6 +61,8 @@ export function botAdministration({s,bot,work,modelSettings,pending,management,d
           mcp.push({name,transport:server.type || 'stdio',target:server.url || server.command,tools:result.items.flatMap(item=>item.tools || [])});
         }
         catalog={skills:[...allSkills.values()],mcp};
+        if(allSkills.size) catalog.skillFiles={sharedRoot,
+          guide:'按需读取主 Bot 的技能说明：shared 省略 entry 时用 sharedRoot/<name>/SKILL.md；相对 entry 基于 sharedRoot；entry 为 null 表示主 Bot 无可读入口。'};
       }
       return JSON.stringify({bots:work.roster(profiles,pending,true,ctx),...(catalog && {capabilities:catalog}),
         ...(a.includeConnections ? {connections:modelSettings.availableModels()} : {}),
