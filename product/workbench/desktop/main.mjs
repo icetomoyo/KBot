@@ -41,17 +41,20 @@ async function start() {
     seq = 0,
     quitting = false;
   const requests = new Map();
-  const sourceTrayAlerts = sourceApp && process.platform === 'win32';
-  let balloonPending = false;
+  const sourceWindowAlerts = sourceApp && process.platform === 'win32';
+  let frameFlashing = false;
   const inbox = approvalInbox({
     muted: process.env.KBOT_TEST_NO_NOTIFICATIONS === '1',
     notify(request) {
       if (quitting || win?.isFocused()) return;
       const title = 'KBot · 等待确认';
-      if (sourceTrayAlerts) {
-        // An unpackaged toast can relaunch the Electron executable without the app path.
-        tray.displayBalloon({ title, content: '有待确认的操作，点击查看。', respectQuietTime: true });
-        balloonPending = true;
+      if (sourceWindowAlerts) {
+        // On Windows 10/11 both Notification and Tray.displayBalloon post Action Center toasts
+        // that can relaunch the unpackaged source executable without its app path.
+        if (win && !win.isDestroyed() && win.isVisible()) {
+          win.flashFrame(true);
+          frameFlashing = true;
+        }
         return;
       }
       if (!Notification.isSupported()) return;
@@ -84,9 +87,9 @@ async function start() {
     if (!tray || quitting) return;
     const count = inbox.pending.size;
     tray.setToolTip(count ? 'KBot · ' + count + ' 项待确认' : 'KBot · 数字同事');
-    if (!count && balloonPending) {
-      tray.removeBalloon();
-      balloonPending = false;
+    if (!count && frameFlashing) {
+      if (win && !win.isDestroyed()) win.flashFrame(false);
+      frameFlashing = false;
     }
     if (process.platform !== 'win32') tray.setContextMenu(buildTrayMenu());
   }
@@ -249,6 +252,12 @@ async function start() {
       });
       win.show();
     }
+    win.on('focus', () => {
+      if (frameFlashing) {
+        win.flashFrame(false);
+        frameFlashing = false;
+      }
+    });
     win.on('close', (e) => {
       if (!quitting) {
         e.preventDefault();
@@ -287,13 +296,6 @@ async function start() {
     });
   }
   tray.on('click', show);
-  if (sourceTrayAlerts) tray.on('balloon-click', async () => {
-    if (quitting || !inbox.pending.size) return;
-    if (inbox.pending.size === 1) return openChat(inbox.pending.values().next().value.chat);
-    if (!win) await createWindow();
-    show();
-    win.webContents.send('event', { type: 'open_team' });
-  });
   powerMonitor.on('resume', () => host?.connected && host.send({ op: 'wake' }));
   app.on('before-quit', () => {
     quitting = true;
