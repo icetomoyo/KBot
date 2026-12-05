@@ -1,8 +1,9 @@
 // Desktop-only: this directory spans private conversations and is never a model tool.
-export function teamOverview({s,pending,active,live,clock,redact}) {
+export function teamOverview({s,pending,active,live,clock,redact,reviewSummary}) {
   function badge() {
     const {suggestionCount}=s.one("SELECT COUNT(*) AS suggestionCount FROM suggestions WHERE state='待决定'");
-    return {pendingCount:pending.size,runningCount:active.size,suggestionCount};
+    const reviews=s.one("SELECT COUNT(*) AS n FROM duties WHERE state='待核对'").n;
+    return {pendingCount:pending.size+reviews,runningCount:active.size,suggestionCount};
   }
   function read({includeCompleted=false}={}) {
     const bots=new Map(s.all('SELECT id,name FROM bots').map(b=>[b.id,redact(b.name)]));
@@ -48,9 +49,9 @@ export function teamOverview({s,pending,active,live,clock,redact}) {
       suggestions:s.all(`SELECT a.duty,a.topic,a.chat,a.bot,a.body,d.goal AS dutyGoal FROM suggestions a
         JOIN duties d ON d.id=a.duty WHERE a.state='待决定' ORDER BY a.rowid`).map(row=>present(row,['body','dutyGoal'])),
       running,queued:queued.map(row=>present(row,['preview','paused'])),
-      duties:s.all(`SELECT id,chat,bot,goal,kind,state,enabled,due,period,calendar,path,missed,
+      duties:s.all(`SELECT id,chat,bot,goal,kind,state,enabled,due,period,calendar,path,missed,reviewNote,
         CASE WHEN state='待核对' THEN '异常' WHEN enabled THEN '启用' ELSE '暂停' END AS category
-        FROM duties ORDER BY (state='待核对') DESC,enabled DESC,due,id`).map(row=>present(row,['goal','path'])),
+        FROM duties ORDER BY (state='待核对') DESC,enabled DESC,due,id`).map(row=>reviewSummary(present(row,['goal','path']))),
       recentWork:s.all(`SELECT id,chat,bot,origin,state,started,ended,
         MAX(0,ended-started) AS durationMs,topic,summary FROM bot_work
         WHERE origin IN ('assignment','duty') AND state NOT IN ('排队中','进行中','待补件')

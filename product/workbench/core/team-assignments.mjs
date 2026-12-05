@@ -147,6 +147,7 @@ export function teamAssignments({s,goals,work,queue,bot,publicBot,parts,drain,ch
       s.run("INSERT OR IGNORE INTO reply_links VALUES(?,'files',?)",msg.lastInsertRowid,path);
     }
     queueSummary(job.parent);
+    return msg.lastInsertRowid;
   }
   function summaryVisible(parent,room,owner) {
     return bot(owner) && s.one("SELECT 1 FROM bot_work w JOIN chats c ON c.id=w.chat,json_each(c.members) m WHERE w.id=? AND w.chat=? AND m.value=? AND (w.state='已回复' OR (w.origin='duty' AND w.state='静默结束'))",parent,room,owner);

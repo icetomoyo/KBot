@@ -261,6 +261,11 @@ const server = createServer(async (req, res) => {
       out = tool('delegate_to_bot', { botId: target.id, goal: '交换样图核验', imageRefs: [reference] });
     } else out = { content: latest.content };
   }
+  else if(typeof groupRequest==='string' && groupRequest.includes('上次中断现场：')){
+    if(latest.role!=='tool')out=tool('read',{path:notes});
+    else if(history.at(-2)?.tool_calls?.[0]?.function.name==='read')out=tool('duty_verify_state',{outcome:'complete',reason:'已核实记录'});
+    else out={content:'已核对上次交付，本次无需重复写入。'};
+  }
   else if (
     history.some(
       (m) =>
@@ -839,8 +844,37 @@ async function verifyOffline(ev) {
         ),
       '对话未完成'
     );
+  await click('avatarInteract');
+  assert.ok(await ev(`(()=>{
+    const panel=document.querySelector('#avatarTheatre:popover-open'), stage=panel.querySelector('.botui-avatar');
+    const states=new Set([stage.dataset.state]);
+    for(let i=1;i<55;i++){panel.querySelector('[data-next]').click();states.add(stage.dataset.state);}
+    return states.size===55 && panel.querySelector('[data-position]').textContent==='55 / 55' &&
+      document.querySelector('#avatarInteract kbot-avatar').dataset.avatarState==='idle';
+  })()`),'头像小剧场应演完全部 55 种状态，聊天头像保持真实状态');
+  await btn('#avatarTheatre button','连播');
+  await until(()=>ev('document.querySelector("#avatarTheatre [data-position]").textContent==="2 / 55"'),'连播未切换动效');
+  await btn('#avatarTheatre button','暂停');
+  await ev.escape();
+  await until(()=>ev('!document.querySelector("#avatarTheatre:popover-open,#avatarTheatre kbot-avatar")'),'关闭后应释放演员');
+  await click('avatarInteract');
+  assert.equal(await ev('document.querySelector("#avatarTheatre [data-position]").textContent'),'2 / 55');
+  await ev.escape();
+  await ev('document.querySelector("#input").focus()');
+  await ev.reduced('no-preference');
+  const historySize=await ev('document.querySelectorAll("#thread .message").length');
+  await ev.typeText('/表演 angry');
+  await click('send');
+  await until(()=>ev('!!document.querySelector("#avatarTheatre:popover-open .botui-avatar[data-state=angry]")'),'本地指令未播放指定动作');
+  assert.equal(await ev('document.querySelectorAll("#thread .message").length'),historySize);
+  await ev.escape();
   await ev('document.querySelector("#input").focus()');
   await ev.typeText('请读取会议笔记，整理成一份行动项。');
+  assert.equal(await ev('document.querySelector("#avatarInteract .botui-avatar").dataset.state'),'listening');
+  await ev(`{const dt=new DataTransfer();dt.items.add(new File(['x'],'test.txt'));document.querySelector('#input').dispatchEvent(new DragEvent('dragover',{bubbles:true,dataTransfer:dt}));}`);
+  assert.equal(await ev('document.querySelector("#avatarInteract .botui-avatar").dataset.state'),'uploading');
+  await ev(`document.querySelector('#input').dispatchEvent(new DragEvent('dragleave',{bubbles:true}))`);
+  assert.equal(await ev('document.querySelector("#avatarInteract .botui-avatar").dataset.state'),'idle');
   await ev.dropFiles([notes]);
   await until(() => ev('!!document.querySelector("#input .ref-file") && !document.querySelector("#send").disabled'), '会议笔记未就绪');
   await click('send');
@@ -866,6 +900,10 @@ async function verifyOffline(ev) {
   );
   await ev.reduced('no-preference');
   await assertPortraitMoves('#decisions kbot-avatar[data-avatar-state=asking]');
+  await click('avatarInteract');
+  await btn('#avatarTheatre button','下一招');
+  assert.ok(await ev('!!document.querySelector("#avatarInteract .botui-avatar[data-state=asking]")'),'表演时应保留真实的待确认状态');
+  await ev.escape();
   assert.ok(await ev(`(() => {
     const paths = ['#primaryBot', '#head', '#recentList .chat.current', '#delta > small', '#decisions'];
     const portraits = () => paths.map(path => document.querySelector(path+' kbot-avatar svg'));
@@ -1013,8 +1051,17 @@ async function verifyOffline(ev) {
     assert.equal(await ev('document.querySelectorAll(".shape-grid kbot-avatar svg").length'),n);
   }
   assert.ok(await ev('[...document.querySelectorAll(".shape-grid .botui-avatar")].every(el=>el.botAvatar.static)'));
+  assert.deepEqual(await ev('[...document.querySelectorAll(".studio-states optgroup")].map(g=>[g.label,g.children.length])'),
+    [['工作流程',17],['情绪反应',18],['信号',13],['产品场景',4],['展示',3]]);
+  assert.ok(await ev(`(()=>{const select=document.querySelector('.studio-states select'), stage=document.querySelector('.stage-face .botui-avatar');
+    return [...select.options].every(option=>{select.value=option.value;select.dispatchEvent(new Event('change'));
+      return stage===document.querySelector('.stage-face .botui-avatar') && stage.dataset.state===option.value;
+    });})()`),'全部状态应在同一个 3D 头像上预览');
+  assert.match(await ev('document.querySelector("[data-state-note]").textContent'),/形象工作室/);
   assert.ok(await ev(`[...document.querySelectorAll(".shape-grid button")].every(b=>{b.click();return document.querySelector(".stage-face kbot-avatar").dataset.avatarShape===b.dataset.shape})`));
   await ev('document.querySelector("[data-pose=thinking]").click();document.querySelector("[data-color=violet]").click();document.querySelector(".shape-grid button[data-shape=star]").click()');
+  assert.equal(await ev('document.querySelector(".studio-states select").value'),'thinking');
+  assert.match(await ev('document.querySelector("[data-state-note]").textContent'),/工作台会自动展示/);
   assert.ok(await ev('[...document.querySelectorAll(".shape-grid kbot-avatar")].every(el=>el.dataset.avatarColor==="violet")'));
   await ev.capture('profile-avatar-studio');
   await btn('#panel button','返回资料与外观');
@@ -1302,6 +1349,10 @@ async function verifyOffline(ev) {
   const legacyDb = new DatabaseSync(join(root, 'workbench.sqlite'));
   let reportSeq;
   try {
+    const interrupted=legacyDb.prepare("INSERT INTO duties(id,chat,bot,goal,kind,period,path,due,marker,missed,enabled,state,lastAdvice) VALUES(?,?,?,?,'timer',3600000,'',0,'','merge',1,'执行中','')");
+    interrupted.run('verify-desktop',ids.publisher,ids.publisher,'核对上次发布');
+    const group=legacyDb.prepare("SELECT id FROM chats WHERE title='协作群'").get().id;
+    interrupted.run('skip-desktop',group,ids.publisher,'跳过上次群报');
     const insert = legacyDb.prepare("INSERT INTO messages(chat,author,body,stamp) VALUES('kbot',?,?,?)");
     insert.run('user','请补查资料',Date.now());
     for (let i=1;i<=5;i++) insert.run('kbot','此前发言 **'+i+'**',Date.now());
@@ -1341,6 +1392,28 @@ async function verifyOffline(ev) {
     '重开未恢复'
   );
   assert.equal(requests.length, count);
+  await until(()=>ev('document.querySelector("#dutyReviewBanner").innerText.includes("核对上次发布")'),'重启后缺少私聊恢复横幅');
+  assert.ok(await ev('Number(document.querySelector("#teamPendingCount").textContent)>=2'));
+  for(const theme of ['paper','obsidian','porcelain']){
+    assert.ok(await ev(`(()=>{const select=document.getElementById('themeSelect');select.value='${theme}';select.dispatchEvent(new Event('change'));
+      const banner=document.getElementById('dutyReviewBanner'),style=getComputedStyle(banner);
+      return document.documentElement.dataset.theme===select.value && style.color!==style.backgroundColor &&
+        [...banner.querySelectorAll('button')].every(b=>b.offsetHeight>0 && !b.disabled);})()`),theme+' 主题下职责恢复操作不可见');
+  }
+  await click('profile');await btn('#panel nav button','长期职责');
+  assert.ok(await ev('!!document.querySelector("#panel [data-action=verify_resume]") && !!document.querySelector("#panel [data-action=skip_resume]")'));
+  await click('configClose');await click('openTeamCenter');
+  await until(()=>ev('!!document.querySelector("#team-section-duties [data-id=verify-desktop] [data-action=verify_resume]")'),'团队总控缺少恢复动作');
+  await click('returnFromTeam');await btn('#recentList .chat','协作群');
+  await until(()=>ev('document.querySelector("#dutyReviewBanner").innerText.includes("跳过上次群报")'),'重启后缺少群聊恢复横幅');
+  await btn('#dutyReviewBanner button','跳过本次并恢复排程');
+  await until(()=>ev('document.querySelector("#dutyReviewBanner").hidden'),'跳过后群聊提醒未清除');
+  assert.equal(requests.length,count);
+  await btn('#recentList .chat','发布专员');
+  await until(()=>ev('document.querySelector("#dutyReviewBanner").innerText.includes("核对上次发布")'),'恢复横幅未切回私聊');
+  await btn('#dutyReviewBanner button','核对并续跑');
+  await until(()=>ev('document.querySelector("#thread").innerText.includes("本次无需重复写入") && document.querySelector("#dutyReviewBanner").hidden'),'核对结果未送回原会话');
+  await ev('Promise.all(["verify-desktop","skip-desktop"].map(id=>window.kbot.call("deleteDuty",id)))');
   await click('profile');
   await btn('#panel button', '长期职责');
   await btn('#panel button', '新增职责');

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { win32, join, isAbsolute, relative, resolve, sep } from 'node:path';
 import { mkdir, mkdtemp, open, unlink, rmdir } from 'node:fs/promises';
 import { closeSync, createWriteStream, fstatSync, openSync, readSync, statSync } from 'node:fs';
@@ -58,9 +59,13 @@ export function botWork(store, clock, redact, guard) {
     origin TEXT NOT NULL, parent TEXT, requester TEXT, duty TEXT, state TEXT NOT NULL,
     started INTEGER NOT NULL, ended INTEGER, replySeq INTEGER REFERENCES messages(seq) ON DELETE SET NULL,
     topic TEXT NOT NULL DEFAULT '',summary TEXT NOT NULL DEFAULT '',outputs TEXT NOT NULL DEFAULT '[]');
+    CREATE TABLE IF NOT EXISTS duty_run_journal(
+      work TEXT PRIMARY KEY REFERENCES bot_work(id) ON DELETE CASCADE,
+      stamp INTEGER NOT NULL, steps TEXT NOT NULL DEFAULT '[]', previous TEXT);
     CREATE INDEX IF NOT EXISTS bot_work_actor ON bot_work(bot,started);
     CREATE INDEX IF NOT EXISTS bot_work_completed_day ON bot_work(ended)
       WHERE origin<>'delegation' AND state IN ('已回复','静默结束');
+    CREATE INDEX IF NOT EXISTS bot_work_duty_runs ON bot_work(duty,started DESC) WHERE origin='duty';
     CREATE INDEX IF NOT EXISTS bot_work_duty_outputs ON bot_work(duty,ended DESC)
       WHERE outputs<>'[]' AND duty IS NOT NULL;
     CREATE INDEX IF NOT EXISTS bot_work_reply ON bot_work(replySeq) WHERE replySeq IS NOT NULL;
@@ -173,6 +178,46 @@ export function botWork(store, clock, redact, guard) {
   }
   function describeFiles(paths) {
     return paths.slice(0,10).filter(available).map(path=>({name:win32.basename(path),outline:fileOutline(path,guard,redact)}));
+  }
+  // Persist only the displayed operation and its status. Command arguments, tool output and file contents stay out.
+  function reviewText(value,limit){
+    return redact(value)
+      .replace(/\b(Bearer|Basic)\s+[^\s,;]+/gi,'$1 [已隐藏]')
+      .replace(/((?:api[_-]?key|access[_-]?token|password|client[_-]?secret)\s*["']?\s*[:=]\s*["']?)[^\s"',;&}]+/gi,'$1[已隐藏]')
+      .slice(0,limit);
+  }
+  function checkpointDuty(workId,steps) {
+    const safe=steps.slice(-13).map(step=>({
+      label:reviewText(step.label,80),status:reviewText(step.status,30),
+      ...(step.target && {target:reviewText(step.target,140)})
+    }));
+    store.run(`INSERT INTO duty_run_journal(work,stamp,steps) VALUES(?,?,?)
+      ON CONFLICT(work) DO UPDATE SET stamp=excluded.stamp,steps=excluded.steps WHERE steps<>excluded.steps`,
+      workId,clock(),JSON.stringify(safe));
+  }
+  function interruption(d) {
+    if(d.reviewNote)return {reason:reviewText(d.reviewNote,240),at:null,outputs:[],steps:[]};
+    const row=store.one(`SELECT w.state,w.started,w.ended,w.summary,w.outputs,j.stamp,j.previous,
+      COALESCE(j.steps,(SELECT l.ref FROM reply_links l JOIN messages m ON m.seq=l.seq
+        WHERE l.seq=w.replySeq AND m.chat=w.chat AND m.author IN (w.bot,'system') AND l.kind='activity'
+        AND CASE WHEN json_valid(l.ref) THEN json_type(l.ref)='array' ELSE 0 END LIMIT 1)) AS steps
+      FROM bot_work w LEFT JOIN duty_run_journal j ON j.work=w.id
+      WHERE w.duty=? AND w.chat=? AND w.bot=? AND w.origin='duty' ORDER BY w.started DESC,w.rowid DESC LIMIT 1`,d.id,d.chat,d.bot);
+    const fallback='上次执行中断，实际结果待核对。';
+    if(!row)return {reason:fallback,at:null,outputs:[],steps:[]};
+    const prior=JSON.parse(row.previous || '{}');
+    const files=[...new Set([...JSON.parse(row.outputs),...(prior.outputs || [])])];
+    const steps=[...(prior.steps || []),...JSON.parse(row.steps || '[]')].filter(step=>typeof step?.label==='string');
+    return {reason:reviewText(row.summary || (row.state==='已回复'?'上次已登记回复，请核实实际交付。':fallback),240),
+      at:row.ended ?? row.stamp ?? row.started,outputs:files.slice(0,12).map(p=>reviewText(p,512)),
+      historyIncomplete:prior.historyIncomplete===true || steps.length>12 || !steps.length || prior.steps?.length===0,
+      steps:steps.slice(-12).map(step=>({label:reviewText(step.label,80),target:reviewText(step.target,140),
+        status:['执行中','准备','待确认'].includes(step.status)?'中断，结果未知':redact(step.status).slice(0,30)}))};
+  }
+  function startDuty(d,previous){
+    const id=start({id:randomUUID(),chat:d.chat,bot:d.bot,origin:'duty',duty:d.id,goal:d.goal});
+    if(previous)store.run('INSERT INTO duty_run_journal(work,stamp,previous) VALUES(?,?,?)',id,clock(),JSON.stringify(previous));
+    return id;
   }
   function dutyIndex({id,chat,bot}) {
     const rows=store.all(`SELECT ended,topic,summary,outputs FROM bot_work WHERE duty=? AND bot=? AND chat=?
@@ -322,7 +367,7 @@ export function botWork(store, clock, redact, guard) {
       return result;
     });
   }
-  return {start,finish,file,assertAudience,postFiles,audience,dutyIndex,
+  return {start,startDuty,interruption,checkpointDuty,finish,file,assertAudience,postFiles,audience,dutyIndex,
     inspect:(ctx,viewer,target)=>inspect(audience(ctx),viewer,target),
     selfIndex:(ctx,id,redact)=>selfIndex(audience(ctx),id,redact),
     roster:(bots,pending,details,ctx={})=>roster(bots,pending,details,audience(ctx)),

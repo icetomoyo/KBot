@@ -314,7 +314,7 @@ export function turnRunner({ root, s, auth, active, live, goals, parts, integrat
           delegate_to_bot: '请教同事',
           skill: '加载技能',
           mcp_search:'查询 MCP 工具',mcp_describe:'查看 MCP 工具',
-          duty_mark_quiet:'标记静默结束',duty_submit_suggestion:'登记职责建议',list_memories:'查看记忆',save_memory:'保存记忆',delete_memory:'删除记忆',
+          duty_verify_state:'登记核对结论',duty_mark_quiet:'标记静默结束',duty_submit_suggestion:'登记职责建议',list_memories:'查看记忆',save_memory:'保存记忆',delete_memory:'删除记忆',
           get_bot_work: '查看同事工作记录',
           read_my_work:'回顾本人工作',assign_task:'派发后台工作',list_team_deliverables:'查找团队交付',
           request_assignment_input:'请用户补件',resume_assignment:'原派单补件续办',
@@ -378,7 +378,23 @@ export function turnRunner({ root, s, auth, active, live, goals, parts, integrat
             mode: profile.mode, defaultConnection: !profile.connection, defaultModel: !profile.model,
           };
         }
-        const decision = (groupPlan?.noChange || !ctx.denied.has(actionId)) && await permit(t, args, ctx, b, label, detail, step, toolContext, groupPlan?.confirm,hostAdmission);
+        let confirm=groupPlan?.confirm;
+        if(ctx.dutyReview){
+          const effect=engine.classifyToolAction?.(t,args,toolContext) ?? t.effect;
+          const mutation=effect!=='read' && !['todo_create','todo_update','duty_verify_state'].includes(t.name);
+          if(mutation && ctx.dutyReview.outcome!=='partial'){
+            step.status='已拦截';
+            activity(ctx,b,'等待只读核对','connecting');
+            throw Object.assign(Error('核对回合须先只读核实并登记 partial，才可补办缺少的操作。'),{code:'E_DUTY_REVIEW'});
+          }
+          const prior=ctx.dutyReview.prior;
+          if(mutation && (prior.historyIncomplete || !prior.steps.length || prior.steps.some(last=>last.label===step.label &&
+            (last.target.includes('[已隐藏]') || last.target===(step.target || '').slice(0,140)) && ['中断，结果未知','已完成','失败'].includes(last.status)))){
+            confirm=true;
+            detail.policyReason='上次执行可能已产生同一操作的副作用，请核对后决定是否再次执行。';
+          }
+        }
+        const decision = (groupPlan?.noChange || !ctx.denied.has(actionId)) && await permit(t, args, ctx, b, label, detail, step, toolContext,confirm,hostAdmission);
         if (!decision) {
           step.status = '未获允许';
           activity(ctx, b, '正在等待模型响应', 'connecting');
@@ -412,6 +428,8 @@ export function turnRunner({ root, s, auth, active, live, goals, parts, integrat
           // Only the adapter exposes bounded diagnostics to a model.
         }
         function completed(result, restoredPath, source, outcome) {
+          if(ctx.dutyReview && decision==='read' && ['read_file','read_document','list_files','search_files','web_fetch','read_group_recent','run_command','mcp_call'].includes(t.name))
+            ctx.dutyReview.read=true;
           step.status = '已完成';
           if (outcome) step.change = protectedOutput.redact(outcome);
           if (!(ctx.nested && ctx.group)) {

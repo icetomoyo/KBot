@@ -2,6 +2,7 @@ import {avatarStudio,portrait,randomLook} from './avatar-studio.js';
 import {capabilityPage} from './capability-page.js';
 import {shapes,colors} from './bot-avatar/appearance.js';
 import { filePanel } from './file-views.js';
+import {recoveryActions,reviewDescription} from './duty-recovery.js';
 import { dutyTrigger, nextDutyRun } from './duty-schedule.mjs';
 import { $, esc, call, state, selected, narrow, motion, drafts, action, notice, byId, current, avatar, chart, controls, field, area, select, option, botConnection, skillsOf } from "./view-elements.js";
 export function profilePanel({forms,refresh,clearComposer,openSettings,previewFile,recommendCapabilities}) {
@@ -82,7 +83,7 @@ export function profilePanel({forms,refresh,clearComposer,openSettings,previewFi
     const mcp=b?state.enabledMcp[b.id]||[]:[], enabled=b?state.enabledSkills[b.id]||[]:[];
     const count=b?state.memoryStats?.[b.id]?.count||0:0;
     const identityFields=b?[b.id,b.name,b.role,b.engine,b.connection,b.model,b.mode,b.effort,b.avatarShape,b.avatarColor]:[c.title,c.members];
-    const currentSignature=JSON.stringify([panelMode,identityFields,duties,mcp,enabled,skills,state.integrations.servers,state.memoryStats?.[b?.id]]);
+    const currentSignature=JSON.stringify([panelMode,identityFields,duties,panelMode==='jobs' && duties.filter(d=>d.state==='待核对' && state.busyChats.includes(d.chat)).map(d=>d.id),mcp,enabled,skills,state.integrations.servers,state.memoryStats?.[b?.id]]);
     if(signature===currentSignature)return;
     signature=currentSignature;
     const look=b && {...b,...profileDrafts.get(b.id)};
@@ -153,7 +154,7 @@ export function profilePanel({forms,refresh,clearComposer,openSettings,previewFi
         summary.innerHTML='<span data-portrait-preview></span><strong></strong>';
         function summaryLook(){
           const look={avatarShape:form.elements.avatarShape.value,avatarColor:form.elements.avatarColor.value};
-          summary.querySelector('[data-portrait-preview]').replaceChildren(portrait(b.id,look,46));
+          summary.querySelector('[data-portrait-preview]').replaceChildren(portrait(b.id,look,46,'logo',true));
           summary.querySelector('strong').textContent=shapes[look.avatarShape]+' · '+colors[look.avatarColor];
         }
         summaryLook();form.prepend(summary);
@@ -248,11 +249,18 @@ export function profilePanel({forms,refresh,clearComposer,openSettings,previewFi
         const header=document.createElement('header');card.append(header);
         const title=document.createElement('h3');title.textContent=d.goal;header.append(title);
         const badge=document.createElement('small');badge.textContent=d.state;header.append(badge);
-        const toggle=controls(header).button(d.enabled?'暂停':'恢复',async()=>{await call('toggleDuty',{id:d.id,enabled:!d.enabled});notice('职责状态已更新');await refresh();});
-        toggle.setAttribute('role','switch');toggle.setAttribute('aria-checked',String(!!d.enabled));
+        if(d.state==='待核对'){
+          badge.className='duty-review-badge';
+          controls(card).line(reviewDescription(d));
+          recoveryActions(card,d,state.busyChats.includes(d.chat),refresh);
+        }else{
+          const toggle=controls(header).button(d.enabled?'暂停':'恢复',async()=>{await call('toggleDuty',{id:d.id,enabled:!d.enabled});notice('职责状态已更新');await refresh();});
+          toggle.setAttribute('role','switch');toggle.setAttribute('aria-checked',String(!!d.enabled));
+        }
         const row=controls(card);
         row.line([dutyTrigger(d),nextDutyRun(d),'回报至 '+(state.chats.find(c=>c.id===d.chat)?.title||byId(d.bot)?.name)].filter(Boolean).join(' · '));
-        row.button('编辑职责',()=>dutyEditor(d.bot,d));row.button('立即试跑一次',async()=>{await call('runDuty',d.id);notice('本次试跑已完成');});
+        row.button('编辑职责',()=>dutyEditor(d.bot,d));
+        if(d.state!=='待核对')row.button('立即试跑一次',async()=>{await call('runDuty',d.id);notice('本次试跑已完成');});
         row.button('删除职责',()=>confirmAction('删除职责',d.goal,()=>call('deleteDuty',d.id)));
       }
     }

@@ -94,6 +94,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     if (!closed) emit(payload);
   };
   const changed = () => event({ type: 'changed' });
+  const botLifecycle=(bot,action)=>event({type:'bot_lifecycle',id:randomUUID(),bot,action});
   const queue = messageQueue(s);
   const steering = queueSteering(s,queue,changed);
   const memories = botMemories(s,changed,auth.redact,clock);
@@ -110,7 +111,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     s.run('DELETE FROM side_messages WHERE chat=?',id);
     assignments.beforeClear(id);
     contextUsage.delete(id);
-  });
+  },botLifecycle);
   const parts = messageParts(s);
   const host=engines.list().find(e=>e.id==='kodax')?.hostSettings;
   const readSteer=host && (async(sessionId,inputId)=>(await host.query('input.get',{sessionId,inputId})).input);
@@ -305,6 +306,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     const profile = prepareProfile(v,previous);
     if (!v.id) {
       const id = s.createBot(profile);
+      botLifecycle(id,'created');
       changed();
       return id;
     }
@@ -328,6 +330,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   function activity(ctx, b, label, phase = 'tool', helper = null) {
     const entry = live.get(ctx.chat);
     if (ctx.signal.aborted || entry?.bot !== ctx.chain[0]) return;
+    if(ctx.duty && ctx.workId && entry.steps.length)work.checkpointDuty(ctx.workId,entry.steps);
     let helperPhase = phase, helperLabel = label;
     if (ctx.nested && (!helper || ctx.group)) helper = b.id;
     if (ctx.nested && phase !== 'waiting' && helper === b.id) {
@@ -350,7 +353,12 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       helper, helperPhase: entry.helperPhase, helperLabel: entry.helperLabel, started: entry.started, steps: entry.steps.slice(),
       turnId:entry.turnId, progress:entry.progress });
   }
-  const overview=teamOverview({s,pending,active,live,clock,redact:auth.redact});
+  function reviewSummary(d){
+    if(d.state!=='待核对')return d;
+    const {reason,at,outputs,steps}=work.interruption(d);
+    return {...d,interruption:{reason,at,fileCount:outputs.length,stepCount:steps.length}};
+  }
+  const overview=teamOverview({s,pending,active,live,clock,redact:auth.redact,reviewSummary});
   const branches=privateHistory({s,host,active,queue,parts,run,drain,prepareInput,changed,bot});
   const sides=sideChats({s,root,host,bot,engineFor,connection,privatePaths,work,auth,event,active,usage});
   const permit = toolPolicy({bot,chat,engineFor,auth,pending,event,changed,activity,clock});
@@ -402,7 +410,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     const turnId = randomUUID();
     const goal = auth.redact(scheduled?.goal || assignment?.goal || address || '').trim().split(/\r?\n/,1)[0].slice(0,200);
     const finished=Promise.withResolvers();
-    active.set(id, { controller, finished:finished.promise, turnId, goal, duty: scheduled?.id, assignment:assignment?.id, participants: new Set([actor]) });
+    active.set(id, { controller, finished:finished.promise, turnId, goal, duty: scheduled?.id, recoveringDuty:!!scheduled?.recovery, assignment:assignment?.id, participants: new Set([actor]) });
     const routing = route && !prepared?.mentions.length && !mentionedMembers(address, members.map(bot)).length;
     live.set(id, { chat: id, turnId, bot: routing ? null : actor, label: scheduled ? '正在启动长期职责' : routing ? '正在选择接单同事' : '正在等待模型响应',
       phase: 'connecting', started: clock(), steps: [], text: '', progress:{notes:[],thinking:false} });
@@ -422,6 +430,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         s.run('INSERT INTO reply_links VALUES(?,?,?)', seq, 'progress', JSON.stringify(progress));
     }
     let userSeq, currentWork, assignedImages, turnFailed = false;
+    const outcomes=[];
+    function outcome(bot,seq,result,chat=id){outcomes.push({type:'work_outcome',chat,bot,seq:Number(seq),turnId,result});}
     try {
       lastCompleted.delete(id);
       if (!scheduled)
@@ -436,7 +446,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         });
       if(assignment) currentWork=assignment.id;
       changed();
-      const messages = scheduled ? [{role:'user',content:auth.redact(dutyPrompt(scheduled,work,s))}] : transcript(id, actor);
+      const messages = scheduled ? [{role:'user',content:auth.redact(dutyPrompt(scheduled,work,s,scheduled.recovery))}] : transcript(id, actor);
       let responders = [b], discussion = false, noTools = !!synthesis, dependencies = [], debateRounds = 1;
       let reviewPrompt;
       if(groupReply) {
@@ -514,7 +524,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           closing:round===debateRounds && responders.slice(position+1).every(person=>failed.has(person.id))};
         if(debate?.closing) closingRecorded=true;
         if (routeInfo) routeInfo = {...routeInfo, speaker:member.name,...(debate && {round,rounds:debateRounds})};
-        currentWork = assignment?.id || work.start({id:speakerWork,chat:id,bot:member.id,
+        currentWork = scheduled?.workId || assignment?.id || work.start({id:speakerWork,chat:id,bot:member.id,
           origin:scheduled?'duty':c.kind,duty:scheduled?.id,goal:text});
         const ctx = {
           chat: id,userSeq,
@@ -533,7 +543,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           denied: new Set(),
           signal: controller.signal,
           deferReplyStream: Boolean(scheduled),
-          duty: scheduled?.id,
+          duty: scheduled?.id,dutyReview:scheduled?.recovery && {prior:scheduled.recovery},
           discussion, noTools, debate,
         };
         try {
@@ -552,40 +562,49 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           failed.add(member.id);
           const issue = member.name+' 未完成 · '+auth.redact(error.message).slice(0,600);
           reply = debate?.closing ? issue+'\n收束未完成，请以已公开发言为准，尚未确认共同结论。' : issue;
-          s.atomic(()=>{
+          const seq=s.atomic(()=>{
             const msg = s.append(id,'system',reply);
             work.finish(currentWork,'未完成',msg.lastInsertRowid);
             saveActivity(msg.lastInsertRowid,error);
+            return msg.lastInsertRowid;
           });
+          outcome(member.id,seq,'error');
           currentWork = null;
           changed();
           if (debate?.closing) break;
           continue;
         }
         controller.signal.throwIfAborted();
+        if(ctx.dutyReview && (!reply || !['complete','partial'].includes(ctx.dutyReview.outcome)))
+          throw Error(ctx.dutyReview.reason || '未能确认上次执行的实际结果，职责仍需核对。');
         if(assignment?.autonomous && !assignment.question && (await goals.actual(ctx.longGoal))?.status!=='complete')
           throw Error('专员自主目标尚未完成，请核对预算或阻塞原因');
-        if (!scheduled || reply!==null)
-          s.atomic(() => {
+        if (!scheduled || reply!==null) {
+          const needsInput=!!assignment?.question;
+          let reportSeq;
+          const committedSeq=s.atomic(() => {
             const seq = s.append(id, member.id, reply).lastInsertRowid;
             if(ctx.hostTurn) branches.record(id,userSeq,seq,ctx.hostTurn);
             if(debate) statements.push({seq,author:member.id,name:member.name,body:reply});
-            if(assignment?.question) {
+            if(needsInput) {
               const question=auth.redact(assignment.question);
               if (entry?.progress.plan) entry.progress.plan.end='待补件';
               delete assignment.question;
               assignments.pause(assignment,question,seq);
             } else {
               work.finish(currentWork,'已回复',seq,reply);
-              if(assignment) assignments.report(assignment,'已回复',reply,links.files);
+              if(assignment) reportSeq=assignments.report(assignment,'已回复',reply,links.files);
             }
             assignments.queueSummary(currentWork);
             saveActivity(seq);
             for (const [kind, refs] of Object.entries(links))
               for (const ref of refs)
                 s.run('INSERT INTO reply_links VALUES(?,?,?)', seq, kind, ref);
+            return seq;
           });
-        else s.atomic(()=>{
+          outcome(member.id,committedSeq,needsInput?'asking':'finished');
+          if(reportSeq) outcome(assignment.returnBot,reportSeq,'receiving',assignment.origin);
+        } else s.atomic(()=>{
           work.finish(currentWork,'静默结束',null,ctx.quietReason);
           assignments.queueSummary(currentWork);
         });
@@ -605,22 +624,29 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     } catch (e) {
       turnFailed = true;
       queue.pause(id,controller.signal.aborted ? '本轮已停止' : '上一轮未完成');
-      if (!scheduled) s.atomic(() => {
-        for (const step of live.get(id)?.steps || []) {
-          if (['准备', '待确认', '执行中'].includes(step.status)) step.status = '已中断，请核对';
+      if (!scheduled) {
+        let reportSeq;
+        const seq=s.atomic(() => {
+          for (const step of live.get(id)?.steps || []) {
+            if (['准备', '待确认', '执行中'].includes(step.status)) step.status = '已中断，请核对';
+          }
+          const message = s.append(
+            id,
+            'system',
+            controller.signal.aborted
+              ? '已取消'
+              : ((routeInfo?.speaker ? routeInfo.speaker+' ' : '')+'未完成 · ' + auth.redact(e.message)).slice(0, 700)
+          );
+          saveActivity(message.lastInsertRowid,e);
+          if (currentWork) work.finish(currentWork,controller.signal.aborted?'已取消':'未完成',message.lastInsertRowid);
+          if (currentWork && assignment) reportSeq=assignments.report(assignment,controller.signal.aborted?'已取消':'未完成','请在接单同事的私聊核对');
+          return message.lastInsertRowid;
+        });
+        if(!controller.signal.aborted) {
+          outcome(live.get(id)?.bot || actor,seq,'error');
+          if(reportSeq) outcome(assignment.returnBot,reportSeq,'receiving',assignment.origin);
         }
-        const message = s.append(
-          id,
-          'system',
-          controller.signal.aborted
-            ? '已取消'
-            : ((routeInfo?.speaker ? routeInfo.speaker+' ' : '')+'未完成 · ' + auth.redact(e.message)).slice(0, 700)
-        );
-        saveActivity(message.lastInsertRowid,e);
-        if (currentWork) work.finish(currentWork,controller.signal.aborted?'已取消':'未完成',message.lastInsertRowid);
-        if (currentWork && assignment) assignments.report(assignment,controller.signal.aborted?'已取消':'未完成','请在接单同事的私聊核对');
-      });
-      else if (currentWork) work.finish(currentWork,controller.signal.aborted?'已取消':'未完成',null,auth.redact(e.message));
+      } else if (currentWork) work.finish(currentWork,controller.signal.aborted?'已取消':'未完成',null,auth.redact(e.message));
       throw e;
     } finally {
       if (!controller.signal.aborted && !turnFailed) lastCompleted.set(id,turnId);
@@ -632,6 +658,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         if(assignment?.goalId)goals.reported(assignment.goalId);
         goals.finished(id);
       }
+      if(!closed && !controller.signal.aborted) for(const result of outcomes) event(result);
       if (!closed) drain(id);
       if (!closed) for(const participant of participants) if(participant!==id) drain(participant);
       changed();
@@ -639,15 +666,18 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   }
   const scheduler = duties(
     s,
-    async (d) => {
+    async (d,recovering) => {
+      const recovery=recovering?work.interruption(d):undefined;
+      const workId=work.startDuty(d,recovery);
       try {
         return await run({
           chat: d.chat,
           actor: d.bot,
           text: d.goal + (d.path ? '\n观察文件 ' + d.path : ''),
-          scheduled: d,
+          scheduled: {...d,workId,recovery},
         });
       } catch (error) {
+        if(!closed)work.finish(workId,'未完成',null,auth.redact(error.message));
         if (!closed && s.one('SELECT enabled FROM duties WHERE id=?', d.id)?.enabled)
           s.append(
             d.chat,
@@ -660,7 +690,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     changed,
     clock,
     (id) => active.has(id),
-    () => closed, readablePathGuard(root,privatePaths)
+    () => closed, dataGuard, validateDutyOwner
   );
   function deleteDuty(id) {
       const d = s.one('SELECT chat FROM duties WHERE id=?', id);
@@ -672,11 +702,20 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       });
       changed();
   }
+  function validateDutyOwner(d){
+    if(!bot(d.bot) || !JSON.parse(chat(d.chat)?.members || '[]').includes(d.bot))throw Error('负责人已离开此会话');
+  }
   function toggleDuty({ id, enabled }) {
       const d = s.one('SELECT * FROM duties WHERE id=?', id);
       if (!d) throw Error('找不到职责');
-      if (enabled && (!bot(d.bot) || !JSON.parse(chat(d.chat).members).includes(d.bot)))
-        throw Error('负责人已离开此会话');
+      const task=active.get(d.chat);
+      if(task?.duty===id && task.recoveringDuty){
+        if(!enabled)task.controller.abort();
+        return;
+      }
+      if(d.state==='待核对')return enabled?scheduler.recover({id,mode:'skip_resume'}):undefined;
+      if(enabled)validateDutyOwner(d);
+      if(enabled && !d.enabled && d.kind==='watch')return scheduler.resumeWatch(d);
       if (active.get(d.chat)?.duty === id) active.get(d.chat).controller.abort();
       s.run(
         'UPDATE duties SET enabled=?,state=? WHERE id=?',
@@ -722,7 +761,11 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         .map(({ settle, chain, ...p }) => p),
       waitingChats: [...new Set([...pending.values()].map((p) => p.chat))],
       live: [...live.values()].filter((l) => l.chat === id),
-      duties: s.all('SELECT * FROM duties WHERE chat=?', id),
+      waitingInput:s.all(`SELECT DISTINCT m.author AS bot FROM visible_messages m
+        JOIN reply_links l ON l.seq=m.seq AND l.kind='assignment_input'
+        JOIN bot_work w ON w.id=l.ref AND w.state='待补件'
+        WHERE m.chat=? UNION SELECT w.bot FROM bot_work w JOIN visible_messages m ON m.seq=w.replySeq WHERE w.chat=? AND w.state='待补件'`,id,id).map(row=>row.bot),
+      duties: s.all('SELECT * FROM duties WHERE chat=?', id).map(reviewSummary),
       suggestions: s.all("SELECT * FROM suggestions WHERE chat=? AND state='待决定'", id),
       files: s.all('SELECT path FROM files WHERE chat=? ORDER BY rowid DESC', id),
       integrations: integrations.visible(),
@@ -965,7 +1008,7 @@ async function mcpTools({server,refresh}){
       const globalSkills=[...new Map([...shared,...Object.values(projects).flat()].map(skill=>[skill.entryPath,skill])).values()];
       const memoryStats=s.all('SELECT bot,count(*) AS count,max(updatedAt) AS updated FROM bot_memories GROUP BY bot');
       return {...snapshot(chat),...maps,globalSkills,projectSkills:projects,
-        profileDuties:s.all('SELECT * FROM duties'),memoryStats:Object.fromEntries(memoryStats.map(row=>[row.bot,row])),
+        profileDuties:s.all('SELECT * FROM duties').map(reviewSummary),memoryStats:Object.fromEntries(memoryStats.map(row=>[row.bot,row])),
         longGoal:await goals.view(chat),skillBot,skills:catalog.skills,
         sharedSkillsDir:catalog.sharedDir,sharedSkillsExist:catalog.sharedExists};
     },
@@ -1034,6 +1077,7 @@ async function mcpTools({server,refresh}){
         throw Error('请先恢复此职责的同事和成员关系');
       return scheduler.runNow(id);
     },
+    recoverDuty:scheduler.recover,
     updateDuty: scheduler.update, deleteDuty, toggleDuty,
     suggestion,
     saveIntegrations,

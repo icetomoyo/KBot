@@ -15,7 +15,7 @@ async function until(check) {
   for(let i=0;i<250;i++){if(check()) return; await delay(10);}
   assert.fail('等待工作状态超时');
 }
-async function fixture(t,respond,clock) {
+async function fixture(t,respond,clock,emit) {
   const runTurn=turn=>{
     if(turn.lightweight && turn.bot.role.startsWith('为当前群')){
       const {fixed}=JSON.parse(turn.messages[0].content);
@@ -24,7 +24,7 @@ async function fixture(t,respond,clock) {
     return respond(turn);
   };
   const root=await mkdtemp(join(tmpdir(),'kbot-team-work-'));
-  const app=workbench({root,clock,engine:{nativeTools:fixtureTools,listProviders:()=>[],runTurn}});
+  const app=workbench({root,clock,emit,engine:{nativeTools:fixtureTools,listProviders:()=>[],runTurn}});
   t.after(()=>app.close());
   app.saveConnection({name:'fixture',model:'text',protocol:'openai',baseUrl:'http://localhost:19000',apiKey:'fixture-secret'});
   return {root,app};
@@ -632,4 +632,20 @@ test('职责在原 ID 编辑，同时间的新建不会隐式复制，授权变�
   app.decide({chat:owner,id:pending.id,allow:true});
   await assert.rejects(running,/确认期间已变化/);
   assert.equal(app.snapshot(colleague).duties[0].enabled,1);
+});
+test('头像只在工作结案后收到一次结果，读取快照不重播',async t=>{
+  const events=[];
+  let fail=false;
+  const {app}=await fixture(t,()=>{if(fail)throw Error('fixture');return '完成';},undefined,e=>events.push(e));
+  await app.run({chat:'kbot',text:'测试'});
+  fail=true;await assert.rejects(app.run({chat:'kbot',text:'再试'}));
+  app.snapshot();app.snapshot();
+  assert.deepEqual(events.filter(e=>e.type==='work_outcome').map(e=>[e.bot,e.result]),[['kbot','finished'],['kbot','error']]);
+});
+test('同事生命周期只在成功变更时播报，快照和重复恢复不播报',async t=>{
+  const events=[];
+  const {app}=await fixture(t,()=>'',undefined,e=>events.push(e));
+  const id=app.saveBot({name:'生命周期同事'});
+  await app.archiveBot(id);app.restoreBot(id);app.restoreBot(id);app.snapshot();
+  assert.deepEqual(events.filter(e=>e.type==='bot_lifecycle').map(e=>[e.bot,e.action]),[[id,'created'],[id,'archived'],[id,'restored']]);
 });

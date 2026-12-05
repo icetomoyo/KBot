@@ -1,4 +1,5 @@
 import { createBotAvatar, setBotAppearances, setDefaultAvatarScheme } from './bot-avatar/index.js';
+import { avatarState, planFraction } from './avatar-activity.js';
 const $ = (id) => document.getElementById(id);
 const esc = (x) =>
   String(x ?? '').replace(
@@ -49,16 +50,6 @@ const motion = matchMedia('(prefers-reduced-motion: reduce)');
 const recentKey = 'kbot.recentChats';
 let recentChats = [];
 try { const saved = JSON.parse(localStorage.getItem(recentKey)); if (Array.isArray(saved)) recentChats = saved.filter((id) => typeof id === 'string'); } catch {}
-function avatarState(phase, label = '') {
-  if (phase === 'waiting') return 'asking';
-  if (phase === 'streaming') return 'streaming';
-  if (phase === 'thinking' || phase === 'connecting') return 'thinking';
-  if (phase === 'delegating') return 'listening';
-  if (label.startsWith('读取')) return 'reading';
-  if (label.startsWith('搜索')) return 'searching';
-  if (label.startsWith('运行')) return 'running';
-  return 'working';
-}
 const modeLabels = {
   'ask-on-write': '写入时询问',
   'auto[llm]': '自动判断（LLM）',
@@ -87,14 +78,14 @@ function action(fn) {
 }
 const byId = (id) => state.bots.find((b) => b.id === id) ?? state.archived.find((b) => b.id === id);
 const current = () => state.chats.find((c) => c.id === selected) || (state.archivedChat?.id === selected ? state.archivedChat : undefined);
-function botFace(id, size, {state: status = 'idle', animated = false, slot} = {}) {
+function botFace(id, size, {state: status = 'idle', animated = false, slot, progress} = {}) {
   const a = createBotAvatar({
     identity: id,
     size,
     form: 'solid',
     static: !animated,
     ...(id === 'kbot' ? { eyes: 'round' } : {}),
-    state: status,
+    state: status, progress,
   }, slot);
   a.dataset.bot = id;
   return a;
@@ -103,20 +94,26 @@ function currentAvatarState(id) {
   const bot = byId(id);
   if (bot?.waitingForApproval || state.pending.some((p) => p.bot === id)) return 'asking';
   const live = state.live.find((l) => l.bot === id);
-  if (live) return avatarState(live.phase, live.label);
+  if (live) return avatarState(live.phase, live.label, live.steps, id, live.progress?.plan);
   const assisted = state.live.find((l) => l.helper === id);
-  if (assisted) return avatarState(assisted.helperPhase, assisted.helperLabel);
+  if (assisted) return avatarState(assisted.helperPhase, assisted.helperLabel, assisted.steps, id);
+  if (state.waitingInput?.includes(id)) return 'asking';
+  if (id===selected && state.longGoal?.status==='blocked') return 'blocked';
+  if (id===selected && state.longGoal?.status==='waiting_team') return 'orbit';
   return bot?.busy ? 'working' : 'idle';
 }
-function avatar(id, size, slot, status = currentAvatarState(id)) {
-  const a = botFace(id, size, {state: status, animated: true, slot});
+function activityAppearance(id, status=currentAvatarState(id)) {
+  return {state:status,progress:status==='progress' ? planFraction(state.live.find(l=>l.bot===id)?.progress?.plan) : null};
+}
+function avatar(id, size, slot, status) {
+  const a = botFace(id, size, {...activityAppearance(id,status), animated: true, slot});
   a.dataset.activityAvatar = '';
   return a;
 }
 function syncActivityAvatars(root = document) {
   for (const face of root.querySelectorAll('kbot-avatar[data-activity-avatar]')) {
-    const status = currentAvatarState(face.dataset.bot);
-    if (face.dataset.avatarState !== status) face.update({state: status});
+    const appearance=activityAppearance(face.dataset.bot);
+    if(appearance.state==='progress' || face.dataset.avatarState!==appearance.state)face.update(appearance);
   }
 }
 // Member centres and face sizes in the sidebar's 54 px portrait frame.

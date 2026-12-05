@@ -49,7 +49,7 @@ const allowed = new Set([
   'deleteGroup',
   'clearChat','setChatPinned','startNewTopic','compactChat',
   'deleteDuty',
-  'runDuty',
+  'runDuty','recoverDuty',
 ]);
 process.on('message', async (m) => {
   try {

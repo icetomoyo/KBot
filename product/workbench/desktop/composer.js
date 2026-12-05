@@ -34,7 +34,7 @@ async function imageRef(source, label) {
   }
 }
 
-export function composer({ input, menu, call, skills, servers, colleagues, memberRow, group, manageMembers, recentFiles, actor, manage, chat, notice, inspect, changed, keepDraft }) {
+export function composer({ input, menu, call, skills, servers, colleagues, memberRow, group, manageMembers, recentFiles, actor, manage, chat, notice, inspect, changed, keepDraft, onAttachment, onTyping, onDrag }) {
   const refs = new WeakMap();
   const paths = pathReference({call, loadPaths});
   const keyHint = document.querySelector('.keyhint');
@@ -131,6 +131,7 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
     r.collapse(true);
     focusRange(r);
     changed();
+    if (items.some(item => ['file','folder','image'].includes(item?.kind))) onAttachment?.();
   }
   function parts(node = input) {
     const out = [];
@@ -153,6 +154,7 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
     return out;
   }
   function set(items = []) {
+    input.closest('#composer')?.classList.remove('drag-target');
     paths.close();
     generation++;
     input.replaceChildren(...items.map((p) => (typeof p === 'string' ? textNode(p) : chip(p))));
@@ -369,14 +371,15 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
   container.addEventListener('dragover', (e) => {
     if (e.dataTransfer.types.includes('Files')) {
       e.preventDefault();
+      if (!container.classList.contains('drag-target')) onDrag?.(true);
       container.classList.add('drag-target');
     }
   });
   container.addEventListener('dragleave', (e) => {
-    if (!container.contains(e.relatedTarget)) container.classList.remove('drag-target');
+    if (!container.contains(e.relatedTarget)) {container.classList.remove('drag-target');onDrag?.(false);}
   });
   container.addEventListener('drop', (e) => {
-    container.classList.remove('drag-target');
+    container.classList.remove('drag-target');onDrag?.(false);
     e.preventDefault();
     const items = Array.from(e.dataTransfer.files);
     if (items.length) void insertAsync(() => files(items));
@@ -406,11 +409,13 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
     } else hide();
   }
   input.oninput = (e) => {
+    onTyping?.(e.isComposing);
     changed();
     if (e.isComposing) hide();
     else complete();
   };
-  input.addEventListener('compositionend', complete);
+  input.addEventListener('compositionstart', () => onTyping?.(true));
+  input.addEventListener('compositionend', () => {onTyping?.(false);complete();});
   input.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229 || menu.hidden || e.target.closest('button')) return;
     if (e.key === 'Escape') {
