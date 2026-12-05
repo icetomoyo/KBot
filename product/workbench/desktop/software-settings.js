@@ -1,6 +1,6 @@
 import {savedGrants} from './saved-grants.js';
 /** The software page manages shared connections. Bot assignments stay in the inspector. */
-import { modeLabels } from './view-elements.js';
+import { modeLabels, connectionReady } from './view-elements.js';
 import { drawUsage, drawBackup } from './usage-settings.js';
 export function softwareSettings({
   $,
@@ -83,14 +83,21 @@ export function softwareSettings({
       return;
     }
     if (section === 'judge') {
+      const currentJudge = data.judgeConnection || '';
+      const readyConnections = data.connections.filter(connectionReady);
+      const missingJudge = currentJudge && data.connections.find((c) => c.id === currentJudge && !connectionReady(c));
       body.innerHTML =
         '<section class="settingrow"><div><h3>自动权限裁判</h3><small>用于自动判断工具请求。</small></div>' +
         select(
           '评估模型连接',
           'judge',
-          option('', '跟随执行 Bot', data.judgeConnection || '') +
-            data.connections
-              .map((c) => option(c.id, c.name + ' · ' + c.model, data.judgeConnection))
+          option('', '跟随执行 Bot', currentJudge) +
+            (missingJudge
+              ? '<option value="' + esc(missingJudge.id) + '" selected disabled>' +
+                esc(missingJudge.name + ' · ' + missingJudge.model + '（无密钥，不可用）') + '</option>'
+              : '') +
+            readyConnections
+              .map((c) => option(c.id, c.name + ' · ' + c.model, currentJudge))
               .join('')
         ) +
         '</section><section class="settingrow"><div><h3>新建同事</h3><small>新同事默认使用此权限，可在同事资料中单独调整。</small></div>' +
@@ -107,19 +114,22 @@ export function softwareSettings({
     const c = data.connections.find((x) => x.id === connectionId) || {};
     const preset = data.providers.find((p) => p.id === providerId && p.engine === engineId);
     const ready = (x, p) =>
-      !!x?.maskedKey || (x?.credentialSource === 'env' && p?.environmentAvailable);
-    const configured = data.connections.filter((x) =>
+      typeof x?.ready === 'boolean'
+        ? x.ready
+        : !!x?.maskedKey || (x?.credentialSource === 'env' && p?.environmentAvailable);
+    const readyConnections = data.connections.filter((x) =>
       ready(
         x,
         data.providers.find((p) => p.id === x.builtin && p.engine === x.engine)
       )
-    ).length;
+    );
+    const configured = readyConnections.length;
     const custom = data.connections.filter((x) => !x.builtin);
     body.innerHTML =
       '<div class="provider-stats">' +
       [
         ['已配置', configured + ' 个连接'],
-        ['默认供应商', data.connections[0]?.name || '未设置'],
+        ['默认供应商', readyConnections[0]?.name || '未设置'],
         ['自定义供应商', custom.length + ' 个'],
         ['凭据存储', '本机 auth.json'],
       ]
@@ -142,7 +152,7 @@ export function softwareSettings({
       for (const { p, x } of rows) {
         const card = document.createElement('article');
         const valid = ready(x, p),
-          isDefault = x && x.id === data.connections.find(c => c.engine === x.engine)?.id;
+          isDefault = valid && x && x.id === readyConnections.find(c => c.engine === x.engine)?.id;
         const model = x?.model || p.defaultModel || p.models[0];
         card.className =
           'provider-card' + (valid ? ' configured' : '') + (isDefault ? ' default-provider' : '');

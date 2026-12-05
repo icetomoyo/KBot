@@ -774,6 +774,32 @@ async function verifyOffline(ev) {
   await save({});
   assert.equal((await snapshot()).bots.find((b) => b.id === 'kbot').model, preset.models[1]);
   assert.equal((await snapshot()).connections[0].credentialSource, 'none');
+  assert.equal((await snapshot()).connections[0].ready, false);
+  assert.equal(
+    await ev('[...document.querySelectorAll(".provider-stats div")].find(d=>d.textContent.includes("默认供应商"))?.querySelector("b")?.textContent'),
+    '未设置'
+  );
+  assert.equal(await ev('document.querySelector("#connectionList [data-provider=deepseek]").classList.contains("default-provider")'), false);
+  await click('judgeTab');
+  assert.equal(
+    await ev('[...document.querySelector("[name=judge]").options].some(o=>o.value===' + JSON.stringify(preset.id) + ')'),
+    false
+  );
+  await click('returnChat');
+  await click('modelChip');
+  assert.equal(
+    await ev('(()=>{const o=[...document.querySelector("#botForm").elements.connection.options].find(x=>x.value===' + JSON.stringify(preset.id) + ');return Boolean(o && o.selected && o.disabled && o.textContent.includes("无密钥"));})()'),
+    true
+  );
+  assert.match(await ev('document.querySelector("#botForm [data-engine-status]").textContent'), /未配置密钥/);
+  await click('configClose');
+  await click('add');
+  assert.equal(
+    await ev('[...document.querySelector("#form").elements.connection.options].some(o=>o.value===' + JSON.stringify(preset.id) + ')'),
+    false
+  );
+  await click('closeDialog');
+  await click('services');
   await openBuiltin();
   await click('removeConnection');
   await save({});
@@ -1544,17 +1570,13 @@ async function verifyOffline(ev) {
   await once(second, 'exit');
   await until(async () => {
     if (process.platform !== 'win32') return ev('document.visibilityState==="visible"');
+    const script = fileURLToPath(new URL('./taskbar-details.ps1', import.meta.url));
     const { stdout } = await promisify(execFile)(
       'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        '(Get-Process -Id ' + child.pid + ').MainWindowTitle',
-      ],
+      ['-NoProfile', '-File', script, String(child.pid)],
       { windowsHide: true }
     );
-    return stdout.includes('KBot');
+    return JSON.parse(stdout).title?.includes('KBot');
   }, '再次启动未恢复原进程的可见窗口');
   await close();
   await writeFile(notes, '缺负责人。');
@@ -2383,5 +2405,5 @@ try {
   await close();
   server.closeAllConnections();
   if (server.listening) server.close();
-  if(fixtureUser) await rm(fixtureUser,{recursive:true,force:true});
+  if(fixtureUser) await rm(fixtureUser,{recursive:true,force:true,maxRetries:5,retryDelay:200}).catch(()=>{});
 }

@@ -40,12 +40,22 @@ export function modelConnections({ s, auth, engines, root, changed, usageEvents 
     auth.protect(apiKey);
     return { ...c, apiKey };
   }
+  function usable(c) {
+    if (!c) return false;
+    const source = credentialSource(c.id);
+    if (source === 'file') return !!stored(c)?.trim();
+    if (source === 'env') return !!withCredential({ ...c, credentialSource: 'env' }).apiKey?.trim();
+    return false;
+  }
   function connection(b, optional = false) {
     const adapter = engineFor(b);
     if (!adapter.capabilities.providerManaged) return undefined;
+    const rows = b.connection
+      ? []
+      : s.all('SELECT * FROM connections WHERE engine=? ' + defaultOrder, adapter.id);
     const c = b.connection
       ? s.one('SELECT * FROM connections WHERE id=? AND engine=?', b.connection, adapter.id)
-      : s.one('SELECT * FROM connections WHERE engine=? ' + defaultOrder + ' LIMIT 1', adapter.id);
+      : rows.find(usable) || rows[0];
     if (!c && optional) return null;
     if (!c) throw Error('请先在「软件设置 → 模型连接」中添加连接，再在 Bot 资料中选择模型');
     const source=credentialSource(c.id);
@@ -195,6 +205,13 @@ export function modelConnections({ s, auth, engines, root, changed, usageEvents 
       c.id,
       ...validModels
     );
+    const defaultKey = c.engine === 'kodax' ? 'defaultConnection' : 'defaultConnection:' + c.engine;
+    const currentDefaultId = s.one('SELECT v FROM settings WHERE k=?', defaultKey)?.v;
+    const activeDefault = currentDefaultId
+      ? row(currentDefaultId)
+      : s.one('SELECT * FROM connections WHERE engine=? ORDER BY rowid LIMIT 1', c.engine);
+    if (usable(c) && (!activeDefault || !usable(activeDefault)))
+      s.run('INSERT OR REPLACE INTO settings VALUES(?,?)', defaultKey, c.id);
     changed();
     return c.id;
   }
@@ -205,15 +222,24 @@ export function modelConnections({ s, auth, engines, root, changed, usageEvents 
         ...choices(c),
         credentialSource: credentialSource(c.id),
         maskedKey: stored(c) ? '••••••••' : '',
+        ready: usable(c),
       })),
       providers: engines.list().flatMap(e => (e.listProviders?.() || []).map(p => ({ ...p, engine: e.id }))),
       engines: engines.list().map(({ id, name, capabilities }) => ({ id, name, capabilities, status: engines.status(id) })),
     };
   }
   function clearKey(id) {
-      if (!s.one('SELECT id FROM connections WHERE id=?', id)) throw Error('找不到供应商连接');
+      const old = row(id);
+      if (!old) throw Error('找不到供应商连接');
       auth.set(id, '');
       s.run('DELETE FROM settings WHERE k=?', 'credential:' + id);
+      const defaultKey = old.engine === 'kodax' ? 'defaultConnection' : 'defaultConnection:' + old.engine;
+      const currentDefault = s.one('SELECT v FROM settings WHERE k=?', defaultKey)?.v;
+      const fallback = s.all('SELECT * FROM connections WHERE engine=? AND id<>? ' + defaultOrder, old.engine, id).find(usable);
+      if (fallback && (!currentDefault || currentDefault === id))
+        s.run('INSERT OR REPLACE INTO settings VALUES(?,?)', defaultKey, fallback.id);
+      else if (currentDefault === id)
+        s.run('DELETE FROM settings WHERE k=?', defaultKey);
       changed();
     }
   function clearConnection(id) {
@@ -244,13 +270,18 @@ export function modelConnections({ s, auth, engines, root, changed, usageEvents 
       return c && engineFor(c).hostSettings?serialize(async()=>{await engineFor(c).hostSettings.forget(row(id),true);clearConnection(id);}):clearConnection(id);
     },
     setDefaultConnection(id) {
-      const c = s.one('SELECT engine FROM connections WHERE id=?', id);
+      const c = row(id);
       if (!c) throw Error('找不到连接');
+      if (!usable(c)) throw Error('此连接未配置可用密钥，无法设为默认');
       s.run('INSERT OR REPLACE INTO settings VALUES(?,?)', c.engine === 'kodax' ? 'defaultConnection' : 'defaultConnection:' + c.engine, id);
       changed();
     },
     setJudge(id) {
-      if (id && !s.one('SELECT id FROM connections WHERE id=?', id)) throw Error('找不到裁判连接');
+      if (id) {
+        const c = row(id);
+        if (!c) throw Error('找不到裁判连接');
+        if (!usable(c)) throw Error('此连接未配置可用密钥，无法作为权限裁判');
+      }
       s.run("INSERT OR REPLACE INTO settings VALUES('judge',?)", id || '');
       changed();
     },
@@ -294,5 +325,5 @@ export function modelConnections({ s, auth, engines, root, changed, usageEvents 
     }
     for(const engine of engines.list())await engine.hostSettings?.retireRunProviders();
   }
-  return { judge, choices, connection, publicBot, availableModels, snapshot, api, ready:engines.list().some(e=>e.hostSettings)?serialize(migrate):Promise.resolve() };
+  return { judge, choices, connection, usable, publicBot, availableModels, snapshot, api, ready:engines.list().some(e=>e.hostSettings)?serialize(migrate):Promise.resolve() };
 }

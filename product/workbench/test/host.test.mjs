@@ -677,3 +677,63 @@ test('真实 Host 单轮回复的表情元数据回环',async t=>{
   assert.equal(app.snapshot().messages.at(-1).body,reply);
   assert.equal(events.some(e=>Object.hasOwn(e,'expression') || e.type==='avatar_expression'),false);
 });
+test('移除密钥后不可新选为 Bot/默认/裁判，已绑定 Bot 可保留编辑且默认连接自动顺延', async () => {
+  const root = await profile();
+  const seenClassifier = [];
+  const engine = {
+    listProviders: () => [],
+    async runTurn(t) {
+      seenClassifier.push(t.classifierModel);
+      return '已用 ' + t.connection.name;
+    },
+  };
+  const app = workbench({ root, engine });
+  try {
+    const primary = app.saveConnection({
+      name: '主供应商', protocol: 'openai', baseUrl: 'http://127.0.0.1:1', model: 'm1', apiKey: 'key-1',
+    });
+    const backup = app.saveConnection({
+      name: '备供应商', protocol: 'openai', baseUrl: 'http://127.0.0.1:2', model: 'm2', apiKey: 'key-2',
+    });
+    app.saveBot({ id: 'kbot', name: 'KBot', connection: primary, mode: 'full-access' });
+    const peer = app.saveBot({ name: '跟默认', mode: 'full-access' });
+    app.setJudge(backup);
+    app.removeKey(primary);
+
+    const afterRemove = app.snapshot().connections;
+    assert.equal(afterRemove[0].id, backup);
+    assert.equal(afterRemove[0].ready, true);
+    assert.equal(afterRemove.find((c) => c.id === primary).ready, false);
+
+    // Default-following bot runs on the promoted backup connection.
+    assert.equal(await app.run({ chat: peer, text: '试跑' }), '已用 备供应商');
+
+    // Cannot assign the keyless connection to a new bot, another bot, default, or judge.
+    assert.throws(() => app.saveBot({ name: '新同事', connection: primary }), /未配置可用密钥/);
+    assert.throws(() => app.saveBot({ id: peer, name: '跟默认', connection: primary }), /未配置可用密钥/);
+    assert.throws(() => app.setDefaultConnection(primary), /未配置可用密钥/);
+    assert.throws(() => app.setJudge(primary), /未配置可用密钥/);
+
+    // Existing bot already bound to primary can still edit unrelated fields, and can switch away.
+    app.saveBot({ id: 'kbot', name: 'KBot-重命名', connection: primary, mode: 'full-access' });
+    assert.equal(app.snapshot().bots.find((b) => b.id === 'kbot').name, 'KBot-重命名');
+    app.saveBot({ id: 'kbot', name: 'KBot-重命名', connection: '', mode: 'full-access' });
+    assert.throws(() => app.saveBot({ id: 'kbot', name: 'KBot-重命名', connection: primary }), /未配置可用密钥/);
+
+    // Re-adding a key when no usable default remains restores default readiness.
+    app.removeKey(backup);
+    assert.equal(app.snapshot().connections.every((c) => !c.ready), true);
+    app.saveConnection({
+      id: primary, name: '主供应商', protocol: 'openai', baseUrl: 'http://127.0.0.1:1', model: 'm1', apiKey: 'key-1-new',
+    });
+    assert.equal(app.snapshot().connections[0].id, primary);
+    assert.equal(app.snapshot().connections[0].ready, true);
+
+    // Keyless judge connection does not emit a dead classifierModel.
+    seenClassifier.length = 0;
+    assert.equal(await app.run({ chat: peer, text: '再试跑' }), '已用 主供应商');
+    assert.deepEqual(seenClassifier, [null]);
+  } finally {
+    await app.close();
+  }
+});

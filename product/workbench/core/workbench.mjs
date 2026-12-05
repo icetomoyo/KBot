@@ -173,7 +173,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     }
     return search.validateDelivery({chat,path});
   }
-  const { judge, choices, connection, publicBot } = modelSettings;
+  const { judge, choices, connection, usable: usableConnection, publicBot } = modelSettings;
   const goals=teamGoals({s,root,host,active,bot,connection,queue,drain,changed,clock,notify:label=>event({type:'host_error',label})});
   const assignments=teamAssignments({s,goals,work,queue,bot,publicBot,parts,drain,changed,redact:auth.redact,guard:readablePathGuard(root,privatePaths)});
   const teamOperations=createTeamOperations({s,bot,active,queue,assignments,stop,drain,changed});
@@ -269,9 +269,12 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     const adapter = engineFor({ id: v.id, engine: v.engine || previous?.engine });
     const engineChanged = previous && (previous.engine || 'kodax') !== adapter.id;
     const effort = v.effort ?? (engineChanged ? 'default' : previous?.effort ?? 'default');
-    if (v.connection && (!adapter.capabilities.providerManaged ||
-        !s.one('SELECT id FROM connections WHERE id=? AND engine=?', v.connection, adapter.id)))
+    const targetConnection = v.connection && s.one('SELECT * FROM connections WHERE id=? AND engine=?', v.connection, adapter.id);
+    if (v.connection && (!adapter.capabilities.providerManaged || !targetConnection))
       throw Object.assign(Error('连接不可用或不属于所选引擎'), {code:'E_BOT_CONNECTION'});
+    const keepingExistingConnection = previous && previous.connection === v.connection && (previous.engine || 'kodax') === adapter.id;
+    if (v.connection && !keepingExistingConnection && !usableConnection(targetConnection))
+      throw Object.assign(Error('所选供应商未配置可用密钥，请先配置密钥或改选其他供应商'), {code:'E_BOT_CONNECTION'});
     const model =
       !engineChanged && v.model === undefined && previous?.connection === v.connection ? previous?.model : v.model;
     if (

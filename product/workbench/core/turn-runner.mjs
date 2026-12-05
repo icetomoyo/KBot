@@ -574,7 +574,7 @@ export function turnRunner({ root, s, auth, active, liveSpeaker, speakerEvent, g
       sessionKey: ctx.duty ? null : { chatId: ctx.chat, botId: b.id },
       finishWithoutReply: () => ctx.dutyQuiet === true && !ctx.links.files.size,
       delegated: !!ctx.nested || !!ctx.assignment || !!ctx.synthesis, group: !ctx.nested && chat(ctx.chat)?.kind === 'group',
-      classifierModel:judge?.hostProvider?judge.hostProvider+':'+judge.model:null,
+      classifierModel:judge?.apiKey?.trim() && judge?.hostProvider?judge.hostProvider+':'+judge.model:null,
       connection: currentConnection,
       messages: engine.acceptsTurnContext && context.length<=8000 ? messages : withTurnContext(messages,context),
       turnContext: engine.acceptsTurnContext && context.length<=8000 ? context : undefined,

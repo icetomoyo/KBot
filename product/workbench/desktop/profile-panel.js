@@ -83,7 +83,8 @@ export function profilePanel({forms,refresh,clearComposer,openSettings,previewFi
     const mcp=b?state.enabledMcp[b.id]||[]:[], enabled=b?state.enabledSkills[b.id]||[]:[];
     const count=b?state.memoryStats?.[b.id]?.count||0:0;
     const identityFields=b?[b.id,b.name,b.role,b.engine,b.connection,b.model,b.mode,b.effort,b.avatarShape,b.avatarColor]:[c.title,c.members,c.owner,c.charter];
-    const currentSignature=JSON.stringify([panelMode,identityFields,duties,panelMode==='jobs' && duties.filter(d=>d.state==='待核对' && state.busyChats.includes(d.chat)).map(d=>d.id),mcp,enabled,skills,state.integrations.servers,state.memoryStats?.[b?.id]]);
+    const connectionState=state.connections.map(x=>[x.id,x.name,x.model,x.ready,x.credentialSource,x.maskedKey]);
+    const currentSignature=JSON.stringify([panelMode,identityFields,connectionState,duties,panelMode==='jobs' && duties.filter(d=>d.state==='待核对' && state.busyChats.includes(d.chat)).map(d=>d.id),mcp,enabled,skills,state.integrations.servers,state.memoryStats?.[b?.id]]);
     if(signature===currentSignature)return;
     signature=currentSignature;
     const look=b && {...b,...profileDrafts.get(b.id)};

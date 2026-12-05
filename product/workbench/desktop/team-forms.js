@@ -3,7 +3,7 @@ import {dutyInterval} from './duty-schedule.mjs';
 import {shapes,colors} from './bot-avatar/appearance.js';
 import {createBotAvatar} from './bot-avatar/index.js';
 import { directory, findTeam, resultLabel } from './team-search.mjs';
-import { $, esc, call, state, selected, recentChats, current, byId, action, notice, botFace, chart, botConnection, botEngine, field, option, select, area, controls, modeLabels } from "./view-elements.js";
+import { $, esc, call, state, selected, recentChats, current, byId, action, notice, botFace, chart, botConnection, botEngine, connectionReady, field, option, select, area, controls, modeLabels } from "./view-elements.js";
 export function teamForms({refresh,switchChat,recommendCapabilities,hideComposer,openMessage,previewFile}) {
   let returnFromDialog;
   function closeModal() {
@@ -41,8 +41,12 @@ export function teamForms({refresh,switchChat,recommendCapabilities,hideComposer
     if (!$('modal').open) $('fields').replaceChildren();
   });
   function providerOptions(current, engine = 'kodax') {
+    const forEngine = state.connections.filter(c => c.engine === engine);
+    const ready = forEngine.filter(connectionReady);
+    const missing = current && forEngine.find(c => c.id === current && !connectionReady(c));
     return option('', '跟随工作台默认', current) +
-      state.connections.filter(c => c.engine === engine).map(c => option(c.id, c.name, current)).join('');
+      (missing ? '<option value="' + esc(missing.id) + '" selected disabled>' + esc(missing.name + '（无密钥，不可用）') + '</option>' : '') +
+      ready.map(c => option(c.id, c.name, current)).join('');
   }
   const effortLabels = { default: '跟随模型默认', off: '关闭', low: '低', medium: '中', high: '高' };
   function botModelFields(b) {
@@ -64,7 +68,13 @@ export function teamForms({refresh,switchChat,recommendCapabilities,hideComposer
       for (const el of [connection,model,effort]) el.closest('label').hidden = !managed;
       form.elements.cliModel.disabled = managed;
       form.elements.cliModel.closest('label').hidden = managed;
-      form.querySelector('[data-engine-status]').textContent = managed ? '' : adapter.status?.detail || '';
+      form.querySelector('[data-engine-status]').textContent = !managed
+        ? adapter.status?.detail || ''
+        : c && !connectionReady(c)
+          ? (connection.value
+            ? '此供应商未配置密钥，发送消息前请先补充密钥或改选其他供应商。'
+            : '当前工作台还没有可用密钥的模型供应商，请先在模型设置中配置。')
+          : '';
       const manage = form.querySelector('#manageModels');
       if (manage) manage.hidden = !managed;
       model.innerHTML = option('', '跟随默认' + (c ? ' · ' + c.model : ''), value) +

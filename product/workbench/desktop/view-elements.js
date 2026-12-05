@@ -177,9 +177,15 @@ const area = (title, name, value = '') =>
 function botEngine(b) {
   return state.engines.find(e => e.id === (b?.engine || 'kodax'));
 }
+function connectionReady(c) {
+  if (!c) return false;
+  if (typeof c.ready === 'boolean') return c.ready;
+  return !!(c.maskedKey || (c.credentialSource === 'env' &&
+    state.providers.find(p => p.id === c.builtin && p.engine === c.engine)?.environmentAvailable));
+}
 function botConnection(b) {
   const choices = state.connections.filter(c => c.engine === (b?.engine || 'kodax'));
-  return choices.find(c => c.id === b?.connection) || choices[0];
+  return choices.find(c => c.id === b?.connection) || choices.find(connectionReady) || choices[0];
 }
 function controls(p) {
   return {
@@ -198,4 +204,4 @@ function controls(p) {
   };
 }
 
-export { $, esc, call, state, selected, setSnapshot, selectChat, recentChats, drafts, narrow, motion, modeLabels, avatarState, currentAvatarState, syncActivityAvatars, notice, action, byId, current, botFace, avatar, chart, option, field, select, area, botEngine, botConnection, controls, getTheme, setTheme };
+export { $, esc, call, state, selected, setSnapshot, selectChat, recentChats, drafts, narrow, motion, modeLabels, avatarState, currentAvatarState, syncActivityAvatars, notice, action, byId, current, botFace, avatar, chart, option, field, select, area, botEngine, botConnection, connectionReady, controls, getTheme, setTheme };

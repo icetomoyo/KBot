@@ -22,6 +22,29 @@ public static class TaskbarDetails {
     [DllImport("shell32.dll", PreserveSig=false)]
     static extern void SHGetPropertyStoreForWindow(IntPtr window, ref Guid iid, out IPropertyStore store);
     [DllImport("ole32.dll")] static extern int PropVariantClear(ref Variant value);
+    delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder s, int n);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, System.Text.StringBuilder s, int n);
+    public static string Title(IntPtr hwnd) {
+        var text = new System.Text.StringBuilder(256);
+        GetWindowText(hwnd, text, text.Capacity);
+        return text.ToString();
+    }
+    public static IntPtr FindMainWindow(int targetPid, IntPtr fallback) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((hwnd, _) => {
+            uint pid; GetWindowThreadProcessId(hwnd, out pid);
+            if ((int)pid != targetPid || !IsWindowVisible(hwnd)) return true;
+            var cls = new System.Text.StringBuilder(64);
+            GetClassName(hwnd, cls, cls.Capacity);
+            if (cls.ToString().StartsWith("Chrome_WidgetWin_")) { found = hwnd; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return found != IntPtr.Zero ? found : fallback;
+    }
     public static string Read(IntPtr window, uint id) {
         var iid = typeof(IPropertyStore).GUID;
         IPropertyStore store;
@@ -37,12 +60,13 @@ public static class TaskbarDetails {
 }
 '@
 $process = Get-Process -Id $ProcessId
-$window = $process.MainWindowHandle
+$window = [TaskbarDetails]::FindMainWindow($ProcessId, $process.MainWindowHandle)
 if ($window -eq 0) { throw 'No visible application window' }
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 @{
     executableName = [IO.Path]::GetFileName($process.Path)
     productName = $process.MainModule.FileVersionInfo.ProductName
+    title = [TaskbarDetails]::Title($window)
     appId = [TaskbarDetails]::Read($window,5)
     command = [TaskbarDetails]::Read($window,2)
     icon = [TaskbarDetails]::Read($window,3)

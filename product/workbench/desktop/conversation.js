@@ -10,7 +10,7 @@ import { insertTopicDividers } from './chat-context.js';
 import { transcriptReader } from './transcript-reader.js';
 import { enhanceReport } from './report-preview.js';
 import { createRichRenderer } from './markdown.mjs';
-import { $, esc, call, state, selected, action, notice, byId, botFace, avatar, chart, modeLabels, botEngine, botConnection, avatarState, syncActivityAvatars } from "./view-elements.js";
+import { $, esc, call, state, selected, action, notice, byId, botFace, avatar, chart, modeLabels, botEngine, botConnection, connectionReady, avatarState, syncActivityAvatars } from "./view-elements.js";
 export function conversationView({editor, panel, openSettings, schedule, checkImageInput}) {
   const authorSize = 56;
   $('thread').style.setProperty('--author-size', authorSize + 'px');
@@ -183,8 +183,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     const usable = b => {
       if (botEngine(b)?.capabilities.providerManaged === false) return botEngine(b).status.available;
       const c = botConnection(b);
-      return c && (c.maskedKey || (c.credentialSource === 'env' &&
-        state.providers.find(p => p.id === c.builtin && p.engine === c.engine)?.environmentAvailable));
+      return connectionReady(c);
     };
     const ready = c.kind === 'group' && !$('speaker').value
       ? c.members.some(id => usable(byId(id))) : usable(receiver);
