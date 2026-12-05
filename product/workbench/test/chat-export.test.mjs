@@ -76,6 +76,9 @@ test('导出分享隐藏含空格的本机路径与凭据，保留周围文字�
   app.saveConnection({name:'测试',model:'stub',protocol:'openai',baseUrl:'http://localhost',apiKey:'fixture-api-key'});
   const paths=[
     ['签核 C:\\Teams\\Legal [项目红杉]\\NDA.pdf，留存。','签核 [本机路径]，留存。'],
+    ...['；','，','。','：','、','（内部）','〔内部〕'].map(mark=>
+      ['签核 C:\\Teams\\Alpha'+mark+'Beta\\Case\\NDA.pdf'+mark+'请确认。','签核 [本机路径]'+mark+'请确认。']),
+    ['对照 C:\\Docs\\one.md，另见 /tmp/two.md；请确认。','对照 [本机路径]，另见 [本机路径]；请确认。'],
     ['交付 C:\\Teams\\Legal; 内部\\披露;草案 [终版].pdf，留存。','交付 [本机路径]，留存。'],
     ['附件 C:\\Teams\\legal.pdf;restricted.txt，留存。','附件 [本机路径]，留存。'],
     ['附件 C:\\Teams\\draft.v2 [项目红杉].md，留存。','附件 [本机路径]，留存。'],

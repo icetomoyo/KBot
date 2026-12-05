@@ -4,10 +4,10 @@ import MarkdownIt from 'markdown-it';
 const quotedPath=/(["'\x60])(?:[a-z]:[\\/]|\\\\|\/(?!\/)|file:\/\/|\[本机路径\][\\/])[^\r\n]*?\1/gi;
 const webLinks=/(https?:\/\/[^\s<>"'\x60），。；]+)/gi;
 const pathStart=/(?:file:\/\/\/?(?:[a-z]:[\\/])?|[a-z]:[\\/]|\\\\|\[本机路径\][\\/]|(?<![a-z0-9_./])\/(?=[^/\s]))/gi;
-const pathComponent=/[^\\/\r\n<>:"'\x60），。；：、〔〕]*/y;
+const pathComponent=/[^\\/\r\n<>:"'\x60]*/y;
 const suffix=/\.[a-z0-9]{1,12}(?=[),;\]]*(?:\s|$))(?![ \t]+(?:\(|\[))/i;
 const bareFilename=/^\S*(?:[ \t]+(?:\[[^\]]*\]|\([^)]*\)))*/;
-const nextClause=/\s+(?:and\s+then|before\s+you|after\s+you|then|please)\b/i;
+const nextClause=/[，。；：、！？（）〔〕]|\s+(?:and\s+then|before\s+you|after\s+you|then|please)\b/i;
 
 function maskLocalPaths(text) {
   let result='',copyFrom=0,root;
@@ -18,7 +18,7 @@ function maskLocalPaths(text) {
       pathComponent.lastIndex=end;
       const component=pathComponent.exec(text)[0];
       const separator=text[end+component.length];
-      // A following slash confirms a directory, including its spaces, brackets and semicolons.
+      // A following slash confirms a directory. Its spaces and punctuation belong to its name.
       if(!/\s$/.test(component) && (separator==='/' || separator==='\\')){
         end+=component.length+1;
         continue;
