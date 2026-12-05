@@ -1,5 +1,5 @@
 import { realpath } from 'node:fs/promises';
-import { checkCapabilities } from './host.mjs';
+import { checkCapabilities, enabledSkillName } from './host.mjs';
 import { replyText } from './reply-text.mjs';
 
 function redactContent(content, redact) {
@@ -23,15 +23,36 @@ function contentText(content) {
   return JSON.stringify(content ?? '');
 }
 
-function matchAdmission(turn, call) {
-  const targetInput = JSON.stringify(call.input ?? {});
-  let fallback;
-  for (const admission of turn.receipts.values()) {
-    if (admission.executed || admission.pendingAsk || admission.name !== call.tool) continue;
-    if (JSON.stringify(admission.input ?? {}) === targetInput) return admission;
-    fallback ??= admission;
+function canonicalize(value) {
+  if (Array.isArray(value)) return value.map(item => (item === undefined ? null : canonicalize(item)));
+  if (value && typeof value === 'object') {
+    const sorted = {};
+    for (const key of Object.keys(value).sort()) {
+      if (value[key] !== undefined) sorted[key] = canonicalize(value[key]);
+    }
+    return sorted;
   }
-  return fallback;
+  return value;
+}
+
+function canonicalJson(value) {
+  return JSON.stringify(canonicalize(value ?? {}));
+}
+
+function matchAdmission(turn, call) {
+  if (call.toolCallId) {
+    const direct = turn.receipts.get(call.toolCallId);
+    return direct && !direct.executed && direct.name === call.tool ? direct : undefined;
+  }
+  const targetInput = canonicalJson(call.input);
+  let pendingExact;
+  for (const admission of turn.receipts.values()) {
+    if (admission.executed || admission.name !== call.tool) continue;
+    if (canonicalJson(admission.input) !== targetInput) continue;
+    if (!admission.pendingAsk) return admission;
+    pendingExact ??= admission;
+  }
+  return pendingExact;
 }
 
 export function hostTools() {
@@ -51,7 +72,7 @@ export function hostTools() {
       const input = call.input;
       if (call.name === 'skill') {
         const name = input.skill ?? input.name;
-        const entry = turn.skills?.find(s => typeof s === 'object' && s && s.name === name && !s.disabled && !s.disableModelInvocation);
+        const entry = turn.skills?.find(s => typeof s === 'object' && s && enabledSkillName(s) === name);
         if (entry?.entryPath && turn.assertHostPath) turn.assertHostPath(entry.entryPath, false);
         if (entry?.path && turn.readSkill) {
           const { skill } = await turn.readSkill(name);
@@ -90,14 +111,16 @@ export function hostTools() {
 
     extension.hook('tool:after', async ctx => {
       const turn = turns.get(ctx.sessionId);
-      if (!turn) return;
+      if (!turn?.entries) {
+        return { content: '[Error] 本轮上下文已结束，已阻断未脱敏工具输出。', isError: true };
+      }
       const admission = ctx.toolCallId ? turn.receipts.get(ctx.toolCallId) : undefined;
       if (ctx.toolCallId) turn.receipts.delete(ctx.toolCallId);
       const tool = admission?.tool ?? turn.entries?.get(ctx.name);
       if (admission?.ask) admission.ask.step.approved = true;
 
       if (ctx.name === 'bash') {
-        const log = await turn.logs.describe({ input: ctx.input }, ctx.result);
+        const log = await turn.logs.describe(ctx.result);
         if (log.failed) admission?.receipt?.failed?.(Error('命令未完成'), log.detail);
         else admission?.receipt?.completed?.(log.content, undefined, undefined, log.detail);
         return { content: log.content, isError: log.failed };
@@ -150,6 +173,7 @@ export function hostTools() {
         return { content: '[Error] 本轮未获授权。', isError: true };
       }
       admission.executed = true;
+      admission.pendingAsk = false;
       const denied = checkCapabilities(turn, call.tool, call.input);
       if (denied) {
         admission.receipt.failed?.(Error(denied), denied);

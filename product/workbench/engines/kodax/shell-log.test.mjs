@@ -32,12 +32,11 @@ test('结构化元数据驱动状态与 readBashCaptureArtifact 回读，未封�
   const root = await mkdtemp(join(tmpdir(), 'kbot-shell-meta-'));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 4 }));
   const logs = shellOutput(root, text => text.replaceAll('secret-val', '[已隐藏]'));
-  const call = { input: { command: 'example' } };
 
   // 1. Unsealed artifact file -> readBashCaptureArtifact returns complete: false -> marked incomplete, raw path not authorized.
   const unsealed = join(root, 'raw-unsealed.txt');
   await writeFile(unsealed, 'partial secret-val without seal');
-  const incomplete = await logs.describe(call, {
+  const incomplete = await logs.describe({
     content: 'ignored raw body',
     isError: false,
     metadata: { exitCode: 0, interrupted: false, hasStderr: false, outputPath: unsealed },
@@ -49,7 +48,7 @@ test('结构化元数据驱动状态与 readBashCaptureArtifact 回读，未封�
 
   // 2. Missing artifact path -> marked incomplete without leaking path.
   const missing = join(root, 'does-not-exist.txt');
-  const missingResult = await logs.describe(call, {
+  const missingResult = await logs.describe({
     content: 'ignored raw body',
     isError: true,
     metadata: { exitCode: 2, interrupted: false, hasStderr: true, outputPath: missing },
@@ -59,7 +58,7 @@ test('结构化元数据驱动状态与 readBashCaptureArtifact 回读，未封�
   assert.doesNotMatch(missingResult.content, /does-not-exist|日志可分段读取/);
 
   // 3. Ordinary result uses structured metadata (not regex on stdout text).
-  const ordinary = await logs.describe(call, {
+  const ordinary = await logs.describe({
     content: 'Command: example\nExit: 7\nexample output secret-val',
     isError: false,
     metadata: { exitCode: 0, interrupted: false, hasStderr: false },
@@ -70,7 +69,7 @@ test('结构化元数据驱动状态与 readBashCaptureArtifact 回读，未封�
   assert.doesNotMatch(ordinary.content, /secret-val/);
 
   // 4. Interrupted metadata drives failure and null exitCode label.
-  const interrupted = await logs.describe(call, {
+  const interrupted = await logs.describe({
     content: 'Command: example\npartial output',
     isError: true,
     metadata: { exitCode: null, interrupted: true, hasStderr: true },

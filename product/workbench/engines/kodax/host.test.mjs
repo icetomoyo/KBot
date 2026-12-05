@@ -13,7 +13,8 @@ import { readablePathGuard, workspacePathGuard, workbenchPrivatePaths } from '..
 import { getAvailableProviderNames } from '@kodax-ai/kodax/llm';
 import { openWorkbenchHost } from './host.mjs';
 import { profileAdapter } from './host-settings.mjs';
-import { closeHost, runHostTurn } from './host-turn.mjs';
+import { hostTools } from './host-tools.mjs';
+import { closeHost, profile, runHostTurn } from './host-turn.mjs';
 import { runTurn } from './index.mjs';
 import { nativeTools } from './native-tools.mjs';
 import { shellOutput } from './shell-output.mjs';
@@ -1047,4 +1048,229 @@ test('视觉图片经 Host v2 blob.* 分块上传并送达模型，不在系统�
     [],
     '回合结束后系统临时目录不得残留 kbot-vision-*'
   );
+});
+
+test('同轮同名 host_tool 多调用按规范化入参精确匹配、拒绝未匹配入参误绑，且外部审批放行不被 pendingAsk 误拒', { timeout: 30000 }, async t => {
+  // 1. Canonical key-order matching, toolCallId preference, and no blind fallback across different inputs.
+  const hooks = new Map();
+  const contexts = new Map();
+  const tools = hostTools();
+  const answerToolCall = tools.activate({ hook(name, fn) { hooks.set(name, fn); } }, contexts);
+  const called = [];
+  const receipts = new Map([
+    ['tc-1', {
+      name: 'same_action',
+      tool: { name: 'same_action' },
+      input: { b: { y: 2, x: 1 }, a: [{ d: 4, c: 3 }] },
+      receipt: { perform: async () => { called.push('first'); return 'FIRST_OK'; } },
+      pendingAsk: false,
+      executed: false,
+    }],
+    ['tc-2', {
+      name: 'same_action',
+      tool: { name: 'same_action' },
+      input: { b: { y: 9, x: 1 }, a: [{ d: 4, c: 3 }] },
+      receipt: { perform: async () => { called.push('second'); return 'SECOND_OK'; } },
+      pendingAsk: false,
+      executed: false,
+    }],
+  ]);
+  const unitTurn = {
+    entries: new Map([['same_action', { name: 'same_action', description: 'test', effect: 'read', inputSchema: { type: 'object' } }]]),
+    receipts,
+    toolFailure: () => '失败',
+  };
+  let registeredLeaseId;
+  await tools.withTools(unitTurn, async method => {
+    if (method === 'lease.register') return { lease: { id: 'lease-unit' } };
+    return {};
+  }, async leaseId => {
+    registeredLeaseId = leaseId;
+    // Key-order-reordered nested input must match tc-1 exactly (not tc-2).
+    const res1 = await answerToolCall({
+      leaseId, tool: 'same_action', input: { a: [{ c: 3, d: 4 }], b: { x: 1, y: 2 } },
+    });
+    assert.deepEqual(res1, { content: 'FIRST_OK' });
+
+    // Unmatched input must NOT blindly fall back to tc-2's closure!
+    const unmatched = await answerToolCall({
+      leaseId, tool: 'same_action', input: { a: [{ c: 3, d: 999 }], b: { x: 1, y: 2 } },
+    });
+    assert.equal(unmatched.isError, true);
+    assert.match(unmatched.content, /未获授权/);
+    assert.deepEqual(called, ['first'], '未命中入参绝不能误执行另一个未执行调用的闭包');
+
+    // Explicit toolCallId (if provided by SDK) indexes receipts directly.
+    const direct = await answerToolCall({
+      leaseId, tool: 'same_action', toolCallId: 'tc-2', input: { completely: 'ignored-when-id-matches' },
+    });
+    assert.deepEqual(direct, { content: 'SECOND_OK' });
+    assert.deepEqual(called, ['first', 'second']);
+
+    // Identical canonical input: prefers !pendingAsk first, then accepts pendingAsk when dispatched after external approval.
+    const pendingStep = { approved: null };
+    receipts.set('tc-3-pending', {
+      name: 'same_action',
+      tool: { name: 'same_action' },
+      input: { k: 'same' },
+      ask: { label: 'ask', step: pendingStep },
+      receipt: { perform: async () => { called.push('pending-same'); return 'PENDING_SAME_OK'; } },
+      pendingAsk: true,
+      executed: false,
+    });
+    receipts.set('tc-4-ready', {
+      name: 'same_action',
+      tool: { name: 'same_action' },
+      input: { k: 'same' },
+      receipt: { perform: async () => { called.push('ready-same'); return 'READY_SAME_OK'; } },
+      pendingAsk: false,
+      executed: false,
+    });
+    assert.deepEqual(await answerToolCall({ leaseId, tool: 'same_action', input: { k: 'same' } }), { content: 'READY_SAME_OK' });
+    assert.deepEqual(await answerToolCall({ leaseId, tool: 'same_action', input: { k: 'same' } }), { content: 'PENDING_SAME_OK' });
+    assert.equal(pendingStep.approved, true);
+    assert.deepEqual(called, ['first', 'second', 'ready-same', 'pending-same']);
+  });
+  assert.equal(registeredLeaseId, 'lease-unit');
+
+  // 2. End-to-end Seam 1: same turn invokes the SAME host_tool twice with different inputs,
+  //    one with ask approved via external client (no turn.requestPermission to clear pendingAsk),
+  //    and one without ask. Both must hit their exact receipt.perform() closure without cross-talk.
+  const root = await mkdtemp(join(tmpdir(), 'kbot-host-multi-call-'));
+  const workspace = join(root, 'bots', 'worker', 'workspace');
+  await mkdir(workspace, { recursive: true });
+  const toolOutputs = [];
+  let sentCalls = false;
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks));
+    const replies = body.messages.filter(m => m.role === 'tool');
+    if (replies.length) toolOutputs.push(...replies.map(m => [m.tool_call_id, m.content]));
+    const frame = (d, finish_reason = null) => 'data: ' + JSON.stringify({ choices: [{ index: 0, delta: d, finish_reason }] }) + '\n\n';
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    if (!sentCalls) {
+      sentCalls = true;
+      res.end(
+        frame({
+          tool_calls: [
+            { index: 0, id: 'call-ask', type: 'function', function: { name: 'multi_action', arguments: JSON.stringify({ target: 'first', meta: { b: 2, a: 1 } }) } },
+            { index: 1, id: 'call-direct', type: 'function', function: { name: 'multi_action', arguments: JSON.stringify({ target: 'second', meta: { a: 1, b: 2 } }) } },
+          ],
+        }) +
+        frame({}, 'tool_calls') +
+        'data: [DONE]\n\n'
+      );
+      return;
+    }
+    res.end(frame({ content: '双调用完成' }) + frame({}, 'stop') + 'data: [DONE]\n\n');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(done => server.close(done));
+    await closeHost(root);
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  // External host observer approves permission interactions directly without turn.requestPermission!
+  const host = await profile(root);
+  const approvedExternally = new Set();
+  const hostObs = await host.client.observeHost({
+    onView(doc) {
+      for (const item of doc.interactions || []) {
+        if (item.kind !== 'permission' || approvedExternally.has(item.id)) continue;
+        approvedExternally.add(item.id);
+        void host.command('interaction.respond', {
+          interactionId: item.id,
+          response: { kind: 'permission', decision: { type: 'allow_once' } },
+        });
+      }
+    },
+  });
+  t.after(() => hostObs.close());
+
+  const stepFirst = { approved: null };
+  const performed = [];
+  const multiTool = {
+    name: 'multi_action',
+    description: '同名多参工具',
+    effect: 'write',
+    inputSchema: {
+      type: 'object',
+      properties: { target: { type: 'string' }, meta: { type: 'object' } },
+      required: ['target'],
+    },
+    admit: async (input, _hint, _page, hostAdmission) => {
+      if (input.target === 'first') {
+        hostAdmission.ask('外部审批 first', { target: 'first' }, stepFirst);
+      }
+      const boundTarget = input.target;
+      return {
+        perform: async () => {
+          performed.push(boundTarget);
+          return `RESULT:${boundTarget}:secret-multi-key`;
+        },
+      };
+    },
+  };
+
+  const reply = await runHostTurn({
+    workbenchRoot: root,
+    workspace,
+    bot: { id: 'worker', name: '专员', mode: 'ask-on-write' },
+    connection: {
+      id: 'multi-call-conn', provider: 'custom', protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1',
+      model: 'fixture', apiKey: 'secret-multi-key',
+    },
+    tools: [multiTool],
+    messages: [{ role: 'user', content: '同时执行两个同名不同参调用' }],
+    signal: AbortSignal.timeout(20000),
+  }, 'kbot-multi-call-fixture', '你是专员。', () => '工具失败');
+
+  assert.equal(reply, '双调用完成');
+  assert.equal(approvedExternally.size, 1, '应通过非 requestPermission 路径完成外部审批');
+  assert.equal(stepFirst.approved, true, '外部审批放行后应更新 step.approved');
+  assert.deepEqual(performed.sort(), ['first', 'second']);
+  const byCallId = new Map(toolOutputs);
+  assert.match(byCallId.get('call-ask'), /RESULT:first:\[已隐藏\]/);
+  assert.match(byCallId.get('call-direct'), /RESULT:second:\[已隐藏\]/);
+  assert.ok(!byCallId.get('call-ask').includes('secret-multi-key'));
+  assert.ok(!byCallId.get('call-direct').includes('secret-multi-key'));
+});
+
+test('tool:after 在 !turn 或 !turn.entries 竞态下 fail-closed 阻断未脱敏原文', async () => {
+  const hooks = new Map();
+  const contexts = new Map();
+  const tools = hostTools();
+  tools.activate({ hook(name, fn) { hooks.set(name, fn); } }, contexts);
+  const toolAfter = hooks.get('tool:after');
+  assert.equal(typeof toolAfter, 'function');
+
+  // 1. No turn in contexts map (e.g., session torn down while tool finished).
+  const noTurn = await toolAfter({
+    sessionId: 'ended-session',
+    toolCallId: 'tc-ended',
+    name: 'read',
+    input: { path: 'secret.txt' },
+    result: { content: 'RAW_UNREDACTED_SECRET_1', isError: false },
+  });
+  assert.equal(noTurn?.isError, true);
+  assert.match(noTurn?.content ?? '', /阻断|上下文已结束/);
+  assert.ok(!String(noTurn?.content ?? '').includes('RAW_UNREDACTED_SECRET_1'));
+
+  // 2. Turn exists without entries map.
+  contexts.set('partial-session', {});
+  const noEntries = await toolAfter({
+    sessionId: 'partial-session',
+    toolCallId: 'tc-partial',
+    name: 'bash',
+    input: { command: 'echo secret' },
+    result: { content: 'RAW_UNREDACTED_SECRET_2', isError: false },
+  });
+  assert.equal(noEntries?.isError, true);
+  assert.match(noEntries?.content ?? '', /阻断|上下文已结束/);
+  assert.ok(!String(noEntries?.content ?? '').includes('RAW_UNREDACTED_SECRET_2'));
 });

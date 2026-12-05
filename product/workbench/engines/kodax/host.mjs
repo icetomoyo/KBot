@@ -6,12 +6,16 @@ import { createKodaXHost } from '@kodax-ai/kodax/runtime';
 import pkg from '../../package.json' with { type: 'json' };
 
 const writes = new Set(['write','edit','multi_edit','insert_after_anchor','undo']);
-const mcpTools = new Set(['mcp_search','mcp_describe','mcp_call','mcp_read_resource','mcp_get_prompt']);
+export const mcpTools = new Set(['mcp_search','mcp_describe','mcp_call','mcp_read_resource','mcp_get_prompt']);
+export function enabledSkillName(skill) {
+  if (typeof skill === 'string') return skill || null;
+  return skill && !skill.disabled && !skill.disableModelInvocation ? (skill.name || null) : null;
+}
 export function checkCapabilities(turn,name,input) {
   if (name==='skill' || name==='run_skill_script') {
     const skillName=input?.skill ?? input?.name;
     if (turn.currentCapabilities && !turn.currentCapabilities('skill').includes(skillName)) return '该技能已停用。';
-    if (turn.skills && !turn.skills.some(s=>(typeof s==='string' ? s : (!s?.disabled && !s?.disableModelInvocation ? s.name : null))===skillName))
+    if (turn.skills && !turn.skills.some(s=>enabledSkillName(s)===skillName))
       return '本轮未启用该技能。';
   }
   if (mcpTools.has(name) && turn.allowedMcp) {

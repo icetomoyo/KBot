@@ -46,7 +46,7 @@ export function shellOutput(taskDir, redact, signal) {
       '用 grep 按关键词筛选，或用 read(offset, limit) 分段读取。';
   }
 
-  async function describe(_call, result) {
+  async function describe(result) {
     const meta = result?.metadata || {};
     const exitCode = meta.exitCode;
     const interrupted = meta.interrupted === true;

@@ -3,7 +3,7 @@ import {createCustomProvider,createStoredProviderApiKeyReader,getModelCapabiliti
 import {readItem,sessionUsage,statsPages} from './host-runtime.mjs';
 import {nativeSkills} from './host-skills.mjs';
 import {profile} from './host-turn.mjs';
-import {connectionRouteName,normalizeBaseUrl,providerDisplayNames} from './index.mjs';
+import {connectionRouteName,formatProviderFailure,normalizeBaseUrl,providerDisplayNames} from './index.mjs';
 
 function config(c) {
   const caps=isProviderName(c.provider) && getModelCapabilities(c.provider,c.model);
@@ -16,21 +16,14 @@ function config(c) {
 
 function verifyFailure(error) {
   if (error?.code === 'unconfigured') return Error('连接没有可用的 API Key');
-  const status = Number.isInteger(error?.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599 ? error.httpStatus : undefined;
-  const prefix = status ? `模型连接测试失败（HTTP ${status}）` : '模型连接测试失败';
-  let reason;
-  if (status === 401) reason = '请检查此连接的 API 密钥是否有效';
-  else if (status === 403) reason = '请核对账号是否有权使用此服务和模型';
-  else if (status === 402) reason = '请在供应商处核对余额与模型配额';
-  else if (status === 429 || error?.code === 'rate_limited') reason = '模型服务限流，请降低请求频率，稍后再试';
-  else if (status === 404) reason = '请检查模型 ID、服务地址和兼容协议';
-  else if (status === 413) reason = '请求过大，请减少材料或缩短对话';
-  else if (status >= 500 || error?.code === 'server_error') reason = '模型服务暂时不可用，请检查供应商状态';
-  else if (error?.code === 'unauthorized') reason = '请检查此连接的 API 密钥是否有效';
-  else if (error?.code === 'timeout') reason = '连接超时，请检查网络和服务状态';
-  else if (error?.code === 'network') reason = '请检查网络并确认服务正在运行';
-  else reason = '请检查模型服务地址、协议和连接设置';
-  return Error(`${prefix}。${reason}。`);
+  return formatProviderFailure('模型连接测试失败', {
+    httpStatus: error?.httpStatus,
+    rateLimited: error?.code === 'rate_limited',
+    serverError: error?.code === 'server_error',
+    unauthorized: error?.code === 'unauthorized',
+    timeout: error?.code === 'timeout',
+    network: error?.code === 'network',
+  });
 }
 
 export async function profileAdapter(root,engine) {

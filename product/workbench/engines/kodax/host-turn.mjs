@@ -3,7 +3,7 @@ import { containsToolEnvelope } from './reply-text.mjs';
 import { mkdir,mkdtemp,rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { openWorkbenchHost,waitForRun } from './host.mjs';
+import { enabledSkillName,mcpTools,openWorkbenchHost,waitForRun } from './host.mjs';
 import { hostTools } from './host-tools.mjs';
 import { observeQuestions } from './questions.mjs';
 import { shellEnvironment } from './native-tools.mjs';
@@ -125,10 +125,10 @@ async function execute(host,turn,instructions) {
     }
     if (connection.credentialSource!=='env') await host.command('provider.key.set',{provider,key:connection.apiKey});
   }
-  const hasMcpTool=['mcp_search','mcp_describe','mcp_call','mcp_read_resource','mcp_get_prompt'].some(name=>entries.has(name));
+  const hasMcpTool=[...mcpTools].some(name=>entries.has(name));
   const mcpServers=hasMcpTool ? [...new Set((turn.allowedMcp || []).filter(Boolean))].sort() : [];
   const skills=entries.has('skill')
-    ? [...new Set((turn.skills || []).map(s=>typeof s==='string' ? s : (!s?.disabled && !s?.disableModelInvocation ? s.name : null)).filter(Boolean))].sort()
+    ? [...new Set((turn.skills || []).map(enabledSkillName).filter(Boolean))].sort()
     : [];
   const policy={tools:[...entries.keys()],mcpServers,skills,skillExecution:{dynamicContext:false,hooks:false},
     interactions:'wait',prompt:{kodaxGuidance:'omit'},

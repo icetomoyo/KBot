@@ -113,26 +113,50 @@ function resolveProvider(connection, model) {
   });
 }
 
-function modelFailure(error) {
-  const metadata = error?.metadata;
-  const candidate = metadata?.httpStatus ?? error?.status ?? error?.statusCode;
-  const status = Number.isInteger(candidate) && candidate >= 400 && candidate <= 599 ? candidate : undefined;
-  const prefix = status ? `模型请求失败（HTTP ${status}）` : '模型请求失败';
+export function formatProviderFailure(label, {
+  httpStatus,
+  contextOverflow = false,
+  quota = false,
+  rateLimited = false,
+  modelNotFound = false,
+  serverError = false,
+  unauthorized = false,
+  timeout = false,
+  network = false,
+  streamInterrupted = false,
+} = {}) {
+  const status = Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus <= 599 ? httpStatus : undefined;
+  const prefix = status ? `${label}（HTTP ${status}）` : label;
   let reason;
-  if (error instanceof KodaXContextOverflowError) reason = '输入超出模型容量，请缩短对话或减少材料';
+  if (contextOverflow) reason = '输入超出模型容量，请缩短对话或减少材料';
   else if (status === 401) reason = '请检查此连接的 API 密钥是否有效';
   else if (status === 403) reason = '请核对账号是否有权使用此服务和模型';
-  else if (status === 402 || isProviderQuotaError(error)) reason = '请在供应商处核对余额与模型配额';
-  else if (status === 429 || error instanceof KodaXRateLimitError) reason = '模型服务限流，请降低请求频率，稍后再试';
-  else if (metadata?.upstreamCode === 'model_not_found') reason = '请检查模型 ID 和账号的模型访问权限';
+  else if (status === 402 || quota) reason = '请在供应商处核对余额与模型配额';
+  else if (status === 429 || rateLimited) reason = '模型服务限流，请降低请求频率，稍后再试';
+  else if (modelNotFound) reason = '请检查模型 ID 和账号的模型访问权限';
   else if (status === 404) reason = '请检查模型 ID、服务地址和兼容协议';
   else if (status === 413) reason = '请求过大，请减少材料或缩短对话';
-  else if (status >= 500) reason = '模型服务暂时不可用，请检查供应商状态';
-  else if (error instanceof KodaXNetworkError && error.isTimeout) reason = '连接超时，请检查网络和服务状态';
-  else if (error instanceof KodaXNetworkError || error?.cause?.code === 'ECONNREFUSED') reason = '请检查网络并确认服务正在运行';
-  else if (metadata?.stage === 'response_stream') reason = '回复流中断，请检查网络和服务状态后再决定是否重试';
+  else if (status >= 500 || serverError) reason = '模型服务暂时不可用，请检查供应商状态';
+  else if (unauthorized) reason = '请检查此连接的 API 密钥是否有效';
+  else if (timeout) reason = '连接超时，请检查网络和服务状态';
+  else if (network) reason = '请检查网络并确认服务正在运行';
+  else if (streamInterrupted) reason = '回复流中断，请检查网络和服务状态后再决定是否重试';
   else reason = '请检查模型服务地址、协议和连接设置';
   return new Error(`${prefix}。${reason}。`);
+}
+
+function modelFailure(error) {
+  const metadata = error?.metadata;
+  return formatProviderFailure('模型请求失败', {
+    httpStatus: metadata?.httpStatus ?? error?.status ?? error?.statusCode,
+    contextOverflow: error instanceof KodaXContextOverflowError,
+    quota: isProviderQuotaError(error),
+    rateLimited: error instanceof KodaXRateLimitError,
+    modelNotFound: metadata?.upstreamCode === 'model_not_found',
+    timeout: error instanceof KodaXNetworkError && error.isTimeout,
+    network: error instanceof KodaXNetworkError || error?.cause?.code === 'ECONNREFUSED',
+    streamInterrupted: metadata?.stage === 'response_stream',
+  });
 }
 
 function toolFailure(error, name, fallback = '工具执行失败。请检查参数和操作前提，需要补充信息时向用户说明。') {
