@@ -71,6 +71,7 @@ export function botWork(store, clock, redact, guard) {
     CREATE INDEX IF NOT EXISTS bot_work_reply ON bot_work(replySeq) WHERE replySeq IS NOT NULL;
     CREATE INDEX IF NOT EXISTS messages_author_seq ON messages(author,seq);
     CREATE INDEX IF NOT EXISTS files_path ON files(path);
+    CREATE TABLE IF NOT EXISTS retired_delivery_paths(path TEXT PRIMARY KEY);
     CREATE INDEX IF NOT EXISTS reply_file_path ON reply_links(ref) WHERE kind='files';
     CREATE TABLE IF NOT EXISTS shared_file_authors(seq INTEGER REFERENCES messages(seq) ON DELETE CASCADE,
       path TEXT NOT NULL,bot TEXT NOT NULL,PRIMARY KEY(seq,path));
@@ -234,9 +235,12 @@ export function botWork(store, clock, redact, guard) {
     return {topic:redact((sameAudience && row.topic) || outline.split(' · ',1)[0] || files[0]?.name || '').slice(0,160),
       summary:redact((sameAudience && row.summary) || outline).slice(0,160)};
   }
+  // A forwarded snapshot belongs to the receiving room even after its author leaves.
+  const visibleOutput=`(t.origin='shared' OR EXISTS(SELECT 1 FROM bots b WHERE b.id=t.bot
+    AND NOT EXISTS(SELECT 1 FROM archived_bots a WHERE a.id=b.id)))`;
   function output(path,ctx) {
-    return store.one(`SELECT t.bot FROM team_outputs t JOIN bots b ON b.id=t.bot WHERE t.path=? AND t.chat=?
-      AND (?=0 OR t.origin<>'delegation') AND (t.origin='shared' OR NOT EXISTS(SELECT 1 FROM archived_bots a WHERE a.id=b.id))
+    return store.one(`SELECT t.bot FROM team_outputs t WHERE t.path=? AND t.chat=?
+      AND (?=0 OR t.origin<>'delegation') AND ${visibleOutput}
       ORDER BY stamp DESC LIMIT 1`,path,ctx.chat,Number(!!ctx.group));
   }
   function sharedPath(path,ctx) { return !!output(path,ctx) && available(path); }
@@ -245,7 +249,8 @@ export function botWork(store, clock, redact, guard) {
     ctx=audience(ctx);
     // Native search checks every candidate. Ordinary local files have no record
     // in either index and need no work-history lookup.
-    const registered=ctx.discussion || store.one('SELECT 1 FROM files WHERE path=? LIMIT 1',path)
+    const registered=ctx.discussion || store.one('SELECT 1 FROM retired_delivery_paths WHERE path=?',path)
+      || store.one('SELECT 1 FROM files WHERE path=? LIMIT 1',path)
       || store.one("SELECT 1 FROM reply_links WHERE kind='files' AND ref=? LIMIT 1",path);
     if (registered && !output(path,ctx))
       throw Object.assign(Error('该文件不属于本会话的共享交付。请在原会话选择交付并转发。'), {code:'E_PATH_AUDIENCE'});
@@ -319,8 +324,9 @@ export function botWork(store, clock, redact, guard) {
   }
   function deliverables({botId=null,query=''}={},limit=20,ctx={},includeBrief=true) {
     const result=[],seen=new Set();
-    for (const row of store.db.prepare(`SELECT t.*,b.name AS botName FROM team_outputs t JOIN bots b ON b.id=t.bot
-      WHERE t.chat=? AND (? IS NULL OR bot=?) AND (t.origin='shared' OR NOT EXISTS(SELECT 1 FROM archived_bots a WHERE a.id=b.id))
+    for (const row of store.db.prepare(`SELECT t.*,COALESCE(b.name,d.name) AS botName FROM team_outputs t
+      LEFT JOIN bots b ON b.id=t.bot LEFT JOIN deleted_bots d ON d.id=t.bot
+      WHERE t.chat=? AND (? IS NULL OR bot=?) AND ${visibleOutput}
       ORDER BY stamp DESC`).iterate(ctx.chat,botId,botId)) {
       const name=win32.basename(row.path),key=row.bot+'\n'+row.path;
       if ((ctx.group && row.origin==='delegation') || seen.has(key) || !name.toLowerCase().includes(query.toLowerCase())) continue;

@@ -1,21 +1,9 @@
 import {isAbsolute} from 'node:path';
 const imageBudget=4*1024*1024;
 
-export function chatRedactor(redact,privatePaths) {
-  return function safeText(text) {
-    let safe=redact(text)
-      .replace(/\b(Bearer|Basic)\s+[^\s,;]+/gi,'$1 [已隐藏]')
-      .replace(/\b(?:sk-[\w-]{12,}|gh[pousr]_[\w-]{12,}|github_pat_[\w-]{12,})\b/g,'[已隐藏]')
-      .replace(/((?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|client[_-]?secret)\s*["']?\s*[:=]\s*)("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s"',;&}]+)/gi,
-        (_match,key,value)=>key+(/^["']/.test(value)?value[0]+'[已隐藏]'+value[0]:'[已隐藏]'));
-    for(const path of privatePaths) safe=safe.replaceAll(path,'[本机路径]').replaceAll(path.replaceAll('\\','/'),'[本机路径]');
-    return safe;
-  };
-}
-
-export function chatState(s,changed,publicText,safeText,clock) {
+export function chatState(s,changed,displayText,safeText,clock) {
   function preview(text) {
-    return Array.from(publicText(safeText(text)).replace(/\s+/g,' ').trim()).slice(0,60).join('');
+    return Array.from(displayText(text).replace(/\s+/g,' ').trim()).slice(0,60).join('');
   }
   function rows() {
     return s.all(`SELECT c.*,p.chat IS NOT NULL AS pinned,p.position AS pinPosition,

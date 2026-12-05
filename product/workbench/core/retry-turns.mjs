@@ -6,14 +6,17 @@ export function recordFailure(s,chat,body,input,actor) {
   return message;
 }
 
+// Guidance is a user-authored receipt within a turn, never the start of a new one.
+const userInput=`author='user' AND NOT EXISTS(SELECT 1 FROM reply_links g WHERE g.seq=u.seq AND g.kind='guidance')`;
 function importLegacyFailures(s) {
   for(const room of s.all('SELECT id,kind FROM chats')) {
-    const user=s.one("SELECT seq,body FROM visible_messages WHERE chat=? AND author='user' ORDER BY seq DESC LIMIT 1",room.id);
+    const user=s.one(`SELECT seq,body FROM visible_messages u WHERE chat=? AND ${userInput} ORDER BY seq DESC LIMIT 1`,room.id);
     if(!user)continue;
     const tail=s.all(`SELECT m.seq,m.author,m.body,w.bot,w.origin,
       CASE WHEN json_valid(l.ref) THEN json_extract(l.ref,'$.route.entry') END AS entry FROM visible_messages m
       LEFT JOIN reply_links l ON l.seq=m.seq AND l.kind='progress'
-      LEFT JOIN bot_work w ON w.replySeq=m.seq WHERE m.chat=? AND m.seq>? ORDER BY m.seq`,room.id,user.seq);
+      LEFT JOIN bot_work w ON w.replySeq=m.seq WHERE m.chat=? AND m.seq>?
+      AND NOT EXISTS(SELECT 1 FROM reply_links g WHERE g.seq=m.seq AND g.kind='guidance') ORDER BY m.seq`,room.id,user.seq);
     const failed=row=>row.author==='system' && /^(已取消$|上次工作中断。|(?:.* )?未完成 · |.* 的前置结果，本轮未派发。$|可继续发言的同事不足两位|收束未完成，请以已公开发言为准)/u.test(row.body);
     if(!tail.length || !tail.every(row=>(failed(row) || row.author!=='system' && !row.body?.trim())
       && (!row.origin || row.origin===room.kind)))continue;
@@ -49,7 +52,7 @@ export function recoverInterruptedTurns(s) {
 export function latestFailedInput(s,id) {
   const row=s.one(`SELECT u.seq,n.actor FROM visible_messages u JOIN retry_notices n ON n.input=u.seq AND n.replaced=0
     JOIN visible_messages notice ON notice.seq=n.seq
-    WHERE u.seq=(SELECT max(seq) FROM visible_messages WHERE chat=? AND author='user')
+    WHERE u.seq=(SELECT max(seq) FROM visible_messages u WHERE chat=? AND ${userInput})
     AND NOT EXISTS(SELECT 1 FROM archived_bots WHERE id=u.chat)
     AND NOT EXISTS(SELECT 1 FROM visible_messages m WHERE m.chat=u.chat AND m.seq>u.seq
       AND m.author NOT IN ('system','user') AND trim(m.body)<>'')

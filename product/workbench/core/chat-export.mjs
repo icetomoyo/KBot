@@ -19,22 +19,7 @@ function reference(part,root) {
   return '〔'+(referenceNames[part.kind] || '引用')+' · '+name+'〕';
 }
 
-// Cover quoted local paths with spaces and children of already-masked private directories.
-const quotedPath=/(["'\x60])(?:[a-z]:[\\/]|\\\\|\/(?!\/)|file:\/\/|\[本机路径\][\\/])[^\r\n]*?\1/gi;
-const webLinks=/(https?:\/\/[^\s<>"'\x60），。；]+)/gi;
-const pathStart=/(?:file:\/\/|[a-z]:[\\/]|\\\\|\[本机路径\][\\/]|(?<![\p{L}\p{N}_/])\/(?=[^/\s]+\/))/u;
-const pathChars=/[^\r\n<>"'\x60()[\]），。；：、,;]*/;
-// An extension gives an unquoted filename a natural end, including after spaces in its name.
-const localPath=new RegExp(pathStart.source+'(?:'+pathChars.source+'?\\.[a-z0-9]{1,12}(?=\\s|$)|'+pathChars.source+')','giu');
-function sharedText(value,safeText) {
-  return safeText(value)
-    .replace(quotedPath,(_path,quote)=>quote+'[本机路径]'+quote)
-    .split(webLinks).map((part,index)=>index%2
-      ? part.replace(/^(https?:\/\/)[^/?#]*@/i,'$1').replace(/([?&](?:token|secret|key)=)[^&#)\s]*/gi,'$1[已隐藏]')
-      : part.replace(localPath,'[本机路径]')).join('');
-}
-
-export function chatExport(s,safeText,clock,root) {
+export function chatExport(s,displayText,clock,root) {
   return function exportChat({chat,includeWorklog=false}) {
     const room=s.one('SELECT * FROM chats WHERE id=?',chat);
     if(!room)throw Error('找不到对话');
@@ -73,8 +58,8 @@ export function chatExport(s,safeText,clock,root) {
       }
     }
     insertTopics(Infinity);
-    const title=sharedText(room.title,safeText).replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').slice(0,80).trim()
+    const title=displayText(room.title).replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').slice(0,80).trim()
       .replace(/^\.+/,'').replace(/^(con|prn|aux|nul|com[1-9]|lpt[1-9])\./i,'_$&') || '会话';
-    return {suggestedName:title+'-'+now.slice(0,10)+'.md',markdown:sharedText(lines.join('\n'),safeText)};
+    return {suggestedName:title+'-'+now.slice(0,10)+'.md',markdown:displayText(lines.join('\n'))};
   };
 }

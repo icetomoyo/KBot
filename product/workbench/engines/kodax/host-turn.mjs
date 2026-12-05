@@ -45,7 +45,9 @@ export function closeHost(root) {
   return ending;
 }
 
-function inputFor(messages,resumed) {
+function inputFor(messages,resumed,guidedRetry,sessionId) {
+  // This Host session already has the original input, attachments and delivered guidance.
+  if(resumed && guidedRetry?.session===sessionId)return {text:'请按上一轮原始请求和已送达的补充引导重新完成回复。'};
   const last=messages.at(-1).content;
   let text=typeof last==='string'?last:last.filter(part=>part.type==='text').map(part=>part.text).join('\n');
   // Group turns and conversations first opened after upgrading have no Host history.
@@ -54,7 +56,8 @@ function inputFor(messages,resumed) {
       ?content:content.filter(part=>part.type==='text').map(part=>part.text).join('\n')}));
     text='[工作台历史记录]\n'+JSON.stringify(history)+'\n\n'+text;
   }
-  const localAttachments=Array.isArray(last)?last.filter(part=>part.type==='image').map(part=>({
+  const attachmentContent=guidedRetry?.hasImages ? messages.findLast(m=>Array.isArray(m.content) && m.content.some(p=>p.type==='image'))?.content : last;
+  const localAttachments=Array.isArray(attachmentContent)?attachmentContent.filter(part=>part.type==='image').map(part=>({
     kind:'image',path:part.path,mediaType:part.mediaType,source:'user-inline',
   })):[];
   return {text,...(localAttachments.length && {localAttachments})};
@@ -89,7 +92,7 @@ async function execute(host,turn,instructions) {
     const prompt=turn.turnContext && {context:[{key:'kbot.turn',kind:'reference',text:turn.turnContext}]};
     const track = turn.onHostTurn && turn.sessionBinding;
     const boundary = track && (await host.lineageGet({sessionId,limit:1})).activeEntryId;
-    const {input}=await command('input.submit',{sessionId,...inputFor(turn.messages,resumed),...(prompt && {prompt})});
+    const {input}=await command('input.submit',{sessionId,...inputFor(turn.messages,resumed,turn.guidedRetry,sessionId),...(prompt && {prompt})});
     const runId=input.runId;
     if (!runId) throw Error('Host 未启动本轮请求');
     const guidance=turn.bindSteer?.({
@@ -216,7 +219,7 @@ export async function runHostTurn(input,providerName,instructions,toolFailure) {
         properties:{...schema.properties,action:{...action,enum:tool.readonlyActions}}}}];
     }) : tools;
     const correction='上一次将工具调用写成了正文。请使用结构化工具调用，已有足够依据时直接回答。';
-    const retry={...turn,entries:new Map(retryTools.map(t=>[t.name,t])),tools:retryTools,receipts:new Map(),
+    const retry={...turn,guidedRetry:undefined,entries:new Map(retryTools.map(t=>[t.name,t])),tools:retryTools,receipts:new Map(),
       messages:[...turn.messages,{role:'user',content:correction+(turn.readEvidence?.length?'\n本轮已取得的只读回执：'+JSON.stringify(turn.readEvidence):'')}],
       connection:turn.recovery?.connection ?? turn.connection,providerName:turn.recovery?.name ?? turn.providerName};
     result=await execute(host,retry,system);

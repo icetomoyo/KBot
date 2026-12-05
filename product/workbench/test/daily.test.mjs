@@ -317,6 +317,30 @@ test('旧版归档同事升级并重开后仍可恢复，未知归档时间和�
   assert.deepEqual(resets,[{botId:bound,root,sessionId:'legacy-session'}]);
 });
 
+test('归档只读历史与消息数在重开后仍包含当前分支回执',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'kbot-archived-receipt-'));
+  const open=()=>workbench({root,engine:{listProviders:()=>[],runTurn:()=>'收到'}});
+  let app=open();
+  t.after(async()=>{await app.close();await rm(root,{recursive:true,force:true});});
+  const id=app.saveBot({name:'有分支的同事'});
+  await app.close();
+  const db=new DatabaseSync(join(root,'workbench.sqlite'));
+  try {
+    db.prepare('INSERT INTO kodax_sessions VALUES(?,?)').run(id,'selected');
+    for(const [session,body] of [['other','别的会话回执'],['selected','当前回执']]){
+      const seq=db.prepare('INSERT INTO messages(chat,author,body,stamp) VALUES(?,?,?,1)').run(id,'user',body).lastInsertRowid;
+      db.prepare('INSERT INTO branch_receipts VALUES(?,?,NULL)').run(seq,session);
+    }
+  } finally {db.close();}
+  app=open();
+  assert.deepEqual(app.snapshot(id).messages.map(m=>m.body),['当前回执']);
+  await app.archiveBot(id);
+  await app.close();app=open();
+  const state=app.snapshot(id);
+  assert.deepEqual(state.messages.map(m=>m.body),['当前回执']);
+  assert.equal(state.archived.find(bot=>bot.id===id).messageCount,1);
+});
+
 test('手动试跑暂停的职责只执行一次，沿用原定期，删除后不再触发', async (t) => {
   let count = 0,
     now = Date.now();

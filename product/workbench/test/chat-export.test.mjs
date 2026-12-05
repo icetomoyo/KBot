@@ -77,6 +77,9 @@ test('导出分享隐藏含空格的本机路径与凭据，保留周围文字�
   const text=[
     '查看 "C:\\Users\\Private Person\\客户 会议\\notes.txt" 后请保留结论。',
     '附件 C:\\Users\\First Last\\内部项目\\本周 进度.pdf 后保留文字。',
+    '见/home/alice/private.txt，收到后回复。',
+    '签核 C:\\Review (internal)\\Draft (v2).pdf 已完成。',
+    'See C:\\Docs and then send the approval tomorrow.',
     '路径 file:///Users/Test%20One/private-team/chart.png，完成。',
     '凭据目录 '+join(root,'mcp-cache','sensitive-cache-name')+'，后续意见。',
     '[网页](https://example.org/wiki/Guide) 和 https://reader:privatepass@example.org/test?api_key=privatequery&view=ok',
@@ -85,8 +88,27 @@ test('导出分享隐藏含空格的本机路径与凭据，保留周围文字�
   ].join('\n');
   await app.run({chat:'kbot',text});
   const {markdown}=app.exportChat({chat:'kbot'});
-  for(const secret of ['客户','Private Person','内部项目','进度.pdf','private-team','sensitive-cache-name','privatepass','privatequery','headersecret','unregisteredFixture','public password',root])
+  for(const secret of ['客户','Private Person','内部项目','进度.pdf','private-team','sensitive-cache-name','privatepass','privatequery','headersecret','unregisteredFixture','public password','/home/alice','private.txt','internal','Draft (v2)',root])
     assert.ok(!markdown.includes(secret),secret);
-  for(const expected of ['后请保留结论。','后保留文字。','后续意见。','[网页](https://example.org/wiki/Guide)','view=ok'])
+  for(const expected of ['后请保留结论。','后保留文字。','后续意见。','见[本机路径]，收到后回复。','签核 [本机路径] 已完成。','See [本机路径] and then send the approval tomorrow.','[网页](https://example.org/wiki/Guide)','view=ok'])
     assert.ok(markdown.includes(expected),expected);
+});
+
+test('草稿预览与分享 Markdown 对临时签名和行内 token 使用同一脱敏规则',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'kbot-signed-'));
+  const app=workbench({root,engine:{listProviders:()=>[],runTurn:()=>'完成'}});
+  t.after(async()=>{await app.close();await rm(root,{recursive:true,force:true});});
+  app.saveConnection({name:'测试',model:'stub',protocol:'openai',baseUrl:'http://localhost',apiKey:'fixture'});
+  const chat=app.createGroup({title:'资料 token=title-private',members:['kbot']});
+  const signed='https://s.test/f?X-Amz-Signature=signed-private&view=ok';
+  const ordinary='https://example.org/guide?q=hello';
+  const parts=[signed+' token=body-private '+ordinary,{kind:'file',value:join(root,'token=chip-private')}];
+  app.saveDraft({chat,parts});
+  const preview=app.snapshot(chat).chats.find(c=>c.id===chat).draftPreview;
+  assert.ok(preview.includes('X-Amz-Signature=[已隐藏]') && !preview.includes('signed-private'),preview);
+  await app.submit({chat,actor:'kbot',parts});
+  while(app.snapshot(chat).busyChats.includes(chat))await new Promise(resolve=>setTimeout(resolve,5));
+  const {markdown,suggestedName}=app.exportChat({chat});
+  assert.doesNotMatch(markdown+suggestedName,/signed-private|title-private|body-private|chip-private/);
+  assert.ok(markdown.includes(ordinary) && markdown.includes('view=ok'));
 });

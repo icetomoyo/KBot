@@ -14,6 +14,7 @@ export function openStore(root) {
     CREATE TABLE IF NOT EXISTS connections(id TEXT PRIMARY KEY,name TEXT,provider TEXT,protocol TEXT,baseUrl TEXT,model TEXT);
     CREATE TABLE IF NOT EXISTS bots(id TEXT PRIMARY KEY,name TEXT NOT NULL,role TEXT,connection TEXT REFERENCES connections(id) ON DELETE SET NULL,mode TEXT,engine TEXT DEFAULT 'kodax',memory TEXT DEFAULT '');
     CREATE TABLE IF NOT EXISTS archived_bots(id TEXT PRIMARY KEY REFERENCES bots(id));
+    CREATE TABLE IF NOT EXISTS archived_receipt_sessions(chat TEXT PRIMARY KEY REFERENCES archived_bots(id) ON DELETE CASCADE,session TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS deleted_bots(id TEXT PRIMARY KEY,name TEXT NOT NULL,deletedAt INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY,title TEXT,kind TEXT,members TEXT);
     CREATE TABLE IF NOT EXISTS kodax_sessions(
@@ -35,12 +36,13 @@ export function openStore(root) {
       actor TEXT, replaced INTEGER NOT NULL DEFAULT 0);
     CREATE INDEX IF NOT EXISTS retry_notices_input ON retry_notices(input);
     BEGIN IMMEDIATE;
-    ${oldMessagesView && !oldMessagesView.sql.includes('retry_notices')?'DROP VIEW IF EXISTS visible_messages;':''}
+    ${oldMessagesView && !oldMessagesView.sql.includes('archived_receipt_sessions')?'DROP VIEW IF EXISTS visible_messages;':''}
     CREATE VIEW IF NOT EXISTS visible_messages AS SELECT m.* FROM messages m WHERE NOT EXISTS
       (SELECT 1 FROM branch_turns t WHERE t.visible=0 AND (t.seq=m.seq OR t.reply=m.seq)) AND m.seq NOT IN (SELECT seq FROM abandoned_branch_rows)
       AND NOT EXISTS(SELECT 1 FROM retry_notices n WHERE n.seq=m.seq AND n.replaced=1)
       AND NOT EXISTS(SELECT 1 FROM branch_receipts r WHERE r.seq=m.seq AND
-        (r.session IS NOT (SELECT kodax_session_id FROM kodax_sessions WHERE chat=m.chat)
+        (r.session IS NOT COALESCE((SELECT kodax_session_id FROM kodax_sessions WHERE chat=m.chat),
+                                   (SELECT session FROM archived_receipt_sessions WHERE chat=m.chat))
         OR EXISTS(SELECT 1 FROM branch_turns t WHERE t.seq=r.anchor AND t.visible=0)));
     COMMIT;
     CREATE INDEX IF NOT EXISTS branch_replies ON branch_turns(reply);

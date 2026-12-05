@@ -8,16 +8,23 @@ import test from 'node:test';
 import {workbench} from '../core/workbench.mjs';
 import * as engine from '../engines/kodax/index.mjs';
 
-test('咨询同事时引导原 Run，下一次主 Bot 请求只收到一次补充', {timeout:25000}, async t=>{
+for(const outcome of ['完成','失败','停止'])test('咨询同事后'+outcome+'的轮次只投递一次补充引导', {timeout:25000}, async t=>{
   const root=await mkdtemp(join(tmpdir(),'kbot-steer-'));
   const waiting=Promise.withResolvers(), release=Promise.withResolvers(), requests=[];
-  let peer;
+  let peer,retried=false;
   const server=createServer(async(req,res)=>{
     const chunks=[];
     for await(const chunk of req) chunks.push(chunk);
     if (!chunks.length) {res.writeHead(404).end();return;}
     const request=JSON.parse(Buffer.concat(chunks));
     requests.push(request);
+    if(!retried && requests.length>=3){
+      if(outcome==='停止'){app.stop('kbot');return;}
+      if(outcome==='失败'){
+        res.writeHead(400,{'content-type':'application/json'}).end(JSON.stringify({error:{message:'测试失败'}}));
+        return;
+      }
+    }
     let delta;
     if(request.model==='peer') {
       waiting.resolve();await release.promise;
@@ -49,11 +56,24 @@ test('咨询同事时引导原 Run，下一次主 Bot 请求只收到一次补�
     await Promise.all([app.steerQueued(params),app.steerQueued(params)]);
     assert.ok(app.snapshot().queue[0].guiding);
   } finally {release.resolve();}
-  await turn;
-  assert.deepEqual(requests.map(r=>r.model),['parent','peer','parent']);
+  if(outcome==='完成')await turn;
+  else await assert.rejects(turn);
+  assert.deepEqual(requests.slice(0,3).map(r=>r.model),['parent','peer','parent']);
   assert.equal(requests[2].messages.filter(m=>m.role==='user' && JSON.stringify(m.content).includes(guidance)).length,1);
   const state=app.snapshot();
   assert.deepEqual(state.queue,[]);
   assert.equal(state.messages.filter(m=>m.body===guidance).length,1);
   assert.equal(state.replyLinks.find(l=>l.kind==='guidance').seq,state.messages.find(m=>m.body===guidance).seq);
+  if(outcome==='完成')assert.equal(requests.length,3);
+  else{
+    const seq=state.messages[0].seq;
+    assert.deepEqual(state.retryableTurn,{seq});
+    retried=true;
+    const beforeRetry=requests.length;
+    await app.retryTurn({chat:'kbot',seq});
+    while(app.snapshot().busyChats.length)await new Promise(done=>setTimeout(done,10));
+    assert.deepEqual(requests.slice(beforeRetry).map(r=>r.model),['parent']);
+    assert.equal(requests.at(-1).messages.filter(m=>m.role==='user' && JSON.stringify(m.content).includes(guidance)).length,1);
+    assert.deepEqual(app.snapshot().messages.map(m=>m.body),['请同事评审',guidance,'已调整方向']);
+  }
 });

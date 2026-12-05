@@ -565,6 +565,7 @@ export function turnRunner({ root, s, auth, active, liveSpeaker, speakerEvent, g
       sessionBinding: ctx.assignment?.autonomous && !ctx.nested ? {get:()=>ctx.longGoal.session,forget:()=>{throw Error('子目标会话已失效');}} : engine.id==='kodax' && kind==='chat' ? s.sessionBinding(ctx.chat,b.id) : null,
       onHostTurn: kind==='chat' && !ctx.nested ? ctx.onHostTurn : undefined,
       bindSteer: kind==='chat' && !ctx.nested ? ctx.bindSteer : undefined,
+      guidedRetry: kind==='chat' && !ctx.nested ? ctx.guidedRetry : undefined,
       assertHostPath,
       requestPermission:(interaction,signal,ask)=>ctx.groupSummary ? {type:'reject'} : permit.hostApproval({...ctx,signal},b,interaction,ask),
       assertPath,allowedMcp,currentCapabilities:kind=>capabilities.names(kind,b.id),skills:enabledSkills,

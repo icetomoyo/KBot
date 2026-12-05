@@ -15,6 +15,11 @@ export function chatManagement(s, active, changed, reset, beforeClear, lifecycle
       throw Error('同事正在处理委托，请先结束当前工作');
   }
   function clear(id) {
+    // Clearing history revokes the original audience. The local file may still exist.
+    s.run(`INSERT OR IGNORE INTO retired_delivery_paths(path)
+      SELECT path FROM files WHERE chat=?
+      UNION ALL SELECT l.ref FROM messages m JOIN reply_links l USING(seq) WHERE m.chat=? AND l.kind='files'
+      UNION ALL SELECT j.value FROM bot_work w,json_each(w.outputs) j WHERE w.chat=?`,id,id,id);
     beforeClear(id);
     s.run('DELETE FROM chat_read_state WHERE chat=?',id);
     s.run('DELETE FROM chat_drafts WHERE chat=?',id);
@@ -134,6 +139,8 @@ export function chatManagement(s, active, changed, reset, beforeClear, lifecycle
         groups.forEach(g=>idle(g.id));
         s.run('INSERT INTO archived_bots(id,archivedAt,previousGroups) VALUES(?,?,?)', id, clock(),
           JSON.stringify(groups.map(({id,title})=>({id,title}))));
+        s.run(`INSERT INTO archived_receipt_sessions(chat,session)
+          SELECT chat,kodax_session_id FROM kodax_sessions WHERE chat=?`,id);
         s.run('DELETE FROM pinned_chats WHERE chat=?',id);
         for (const g of groups) {
           const remaining=JSON.parse(g.members).filter(b=>b!==id);

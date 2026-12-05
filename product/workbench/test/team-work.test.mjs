@@ -227,6 +227,19 @@ test('私聊草稿只留在原会话，点名转发只共享给指定群且保�
     return JSON.parse(await call(t,'read_file',{path:shared})).text;
   };
   assert.match(await app.run({chat:group,actor:'kbot',text:'查看已归档作者转来的版本'}),/第一版/);
+  await app.deleteBot({id:pm});
+  assert.equal(await readFile(file,'utf8'),'# 私下第二版');
+  action=async t=>{
+    await assert.rejects(call(t,'read_file',{path:file}),/共享交付/);
+    return '已保护';
+  };
+  assert.equal(await app.run({chat:other,actor:'kbot',text:'检查私稿归属'}),'已保护');
+  action=async t=>{
+    const files=JSON.parse(await call(t,'inspect_work',{scope:'deliverables',botId:pm}));
+    assert.deepEqual(files.map(f=>[f.path,f.botName]),[[shared,'产品经理']]);
+    return JSON.parse(await call(t,'read_file',{path:shared})).text;
+  };
+  assert.equal(await app.run({chat:group,actor:'kbot',text:'查阅已删除作者转来的版本'}),'# 内部材料 · 第一版');
 });
 
 test('后台派单排在目标同事的当前工作之后，原私聊继续接单，实际文件回到原私聊、第三位同事不可见',async t=>{

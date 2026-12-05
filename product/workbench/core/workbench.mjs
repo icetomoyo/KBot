@@ -27,7 +27,8 @@ import { previewFile } from './file-preview.mjs';
 import { completeNames } from './local-tools.mjs';
 import { duties } from './duties.mjs';
 import { chatManagement } from './chat-management.mjs';
-import { chatState,chatRedactor } from './chat-state.mjs';
+import { chatRedactor } from './chat-redaction.mjs';
+import { chatState } from './chat-state.mjs';
 import { chatCheckpoints } from './chat-checkpoints.mjs';
 import { tokenUsage } from './token-usage.mjs';
 import { teamOverview } from './team-overview.mjs';
@@ -123,8 +124,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   const chat = (id) => s.one('SELECT * FROM chats WHERE id=?', id);
   const usage = tokenUsage(s,clock,auth.redact);
   const modelSettings = modelConnections({ s, auth, engines, root, changed, usageEvents:usage.events });
-  const safeChatText=chatRedactor(auth.redact,privatePaths);
-  const chatStatus=chatState(s,changed,modelSettings.publicText,safeChatText,clock);
+  const {safeText:safeChatText,displayText}=chatRedactor(auth.redact,privatePaths);
+  const chatStatus=chatState(s,changed,displayText,safeChatText,clock);
   const dataGuard = readablePathGuard(root,privatePaths);
   const {dataSummary,exportBackup,workspaceSize}=backupData(root,dataGuard,integrations.backup);
   const discovery=engines.list().find(e=>e.discoverSkillCatalog);
@@ -416,7 +417,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       }) || bot(members[0])
     );
   }
-  async function run({ chat: id, actor, text, scheduled, prepared, queuedId, assignment, synthesis, groupReply, fromSuggestion,fromComposer,goalWake,first,receipts,retrySeq }) {
+  async function run({ chat: id, actor, text, scheduled, prepared, queuedId, assignment, synthesis, groupReply, fromSuggestion,fromComposer,goalWake,first,receipts,retrySeq,guidedRetry }) {
     const c = chat(id);
     if (!c) throw Error('找不到对话');
     const members = JSON.parse(c.members),
@@ -596,7 +597,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           origin:scheduled?'duty':c.kind,duty:scheduled?.id,goal:text});
         openWork.add(currentWork);
         const ctx = {
-          chat: id,userSeq,speakerWork,
+          chat: id,userSeq,speakerWork,guidedRetry,
           bindSteer: userSeq && !scheduled && !assignment && !synthesis && !groupReply && !fromSuggestion && !goalWake
             ? control=>steering.bind(id,member.id,c.kind==='direct'?Number(userSeq):null,control) : undefined,
           onHostTurn: userSeq && !assignment && !scheduled && !synthesis && c.kind==='direct' ? receipt=>{ctx.hostTurn=receipt;} : undefined,
@@ -828,8 +829,11 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     const input={chat,actor:target.actor,parts:parts.original(chat,seq),text:s.one('SELECT body FROM messages WHERE seq=?',seq).body};
     const catalog=hasSkillRef(input) ? await skillsFor(skillOwner(input)) : undefined;
     if(retryableTurn(chat)?.seq!==seq)throw Error('会话已更新，请重新选择');
-    const prepared=prepareInput(input,catalog);
-    void run({...prepared,text:input.text,retrySeq:seq}).catch(()=>{});
+    const request=prepareInput(input,catalog);
+    const guidance=s.one(`SELECT r.session FROM visible_messages m JOIN reply_links l USING(seq)
+      LEFT JOIN branch_receipts r USING(seq) WHERE m.chat=? AND m.seq>? AND l.kind='guidance' LIMIT 1`,chat,seq);
+    void run({...request,text:input.text,retrySeq:seq,
+      guidedRetry:guidance && {session:guidance.session,hasImages:!!request.prepared?.images.length}}).catch(()=>{});
     return true;
   }
   function snapshot(id = 'kbot',knownDraftEpoch) {
@@ -1156,7 +1160,7 @@ async function mcpTools({server,refresh}){
     },
     ...modelSettings.api,
     saveBot, setDefaultNewBotMode,
-    submit,retryTurn,exportChat:chatExport(s,safeChatText,clock,root),
+    submit,retryTurn,exportChat:chatExport(s,displayText,clock,root),
     run: ({chat,actor,text,prepared})=>run({chat,actor,text,prepared,fromComposer:true}),
     tick: scheduler.tick,
     createGroup(v) {
