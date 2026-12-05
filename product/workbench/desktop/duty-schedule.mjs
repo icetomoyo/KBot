@@ -6,19 +6,23 @@ export function dutyInterval(period) {
   return {value:seconds/unit,unit,label};
 }
 
-export function dutyTrigger(duty) {
-  if(duty.kind==='watch') return '文件或目录变化时 · '+duty.path;
-  if(duty.kind==='schedule') {
-    const rule=JSON.parse(duty.calendar);
-    const repeat={daily:'每日',weekdays:'工作日',weekly:'每周'+'日一二三四五六'[rule.weekday]};
-    return repeat[rule.frequency]+' '+rule.time+'（本机时间）';
+function ruleSummary(rule) {
+  if(rule.kind==='watch') return '文件或目录变化时 · '+rule.path;
+  if(rule.kind==='schedule') {
+    const days=(rule.weekdays ?? [rule.weekday]).map(d=>'日一二三四五六'[d]).join('、');
+    const repeat={daily:'每日',weekdays:'工作日',weekly:'每周'+days};
+    return repeat[rule.frequency]+' '+(rule.times ?? [rule.time]).join('、')+'（本机时间）';
   }
-  const {value,label}=dutyInterval(duty.period);
+  const {value,label}=dutyInterval(rule.period ?? rule.seconds*1000);
   return '每 '+value+' '+label+'执行一次';
+}
+export function dutyTrigger(duty) {
+  if(duty.triggers?.length) return duty.triggers.map(ruleSummary).join('；');
+  return ruleSummary({...duty,...JSON.parse(duty.calendar || '{}')});
 }
 
 export function nextDutyRun(duty) {
-  if(!duty.enabled || duty.kind==='watch' || !duty.due) return '';
+  if(!duty.enabled || !duty.due) return '';
   const stamp=new Date(duty.due).toLocaleString('zh-CN',{
     year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',
     ...(duty.kind==='timer' && {second:'2-digit'}),hour12:false

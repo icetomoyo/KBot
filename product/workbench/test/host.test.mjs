@@ -198,7 +198,10 @@ test('跳过中断职责刷新观察指纹或日历触发点，兼容旧启用�
   app=open();t.after(()=>app.close());now+=3*86400000;await writeFile(file,'after interruption');
   await app.recoverDuty({id:watch,mode:'skip_resume'});await app.toggleDuty({id:timer,enabled:true});
   await app.recoverDuty({id:calendar,mode:'skip_resume'});
-  for(const d of app.snapshot().duties){assert.equal(d.state,'就绪');assert.equal(d.enabled,1);assert.ok(d.due>now);}
+  for(const d of app.snapshot().duties){
+    assert.equal(d.state,'就绪');assert.equal(d.enabled,1);
+    if(d.id===watch) assert.equal(d.due,null); else assert.ok(d.due>now);
+  }
   await app.tick({wake:true});assert.equal(calls,0);
   await app.toggleDuty({id:watch,enabled:false});await writeFile(file,'changed while paused');
   await app.toggleDuty({id:watch,enabled:true});await app.tick();assert.equal(calls,0);

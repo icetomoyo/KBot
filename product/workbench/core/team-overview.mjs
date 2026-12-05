@@ -54,7 +54,7 @@ export function teamOverview({s,pending,questions,active,live,clock,redact,revie
         JOIN duties d ON d.id=a.duty LEFT JOIN suggestion_forms f USING(duty,topic)
         WHERE a.state='待决定' ORDER BY a.rowid`).map(row=>present(presentSuggestion(row),['body','dutyGoal'])),
       running,queued:queued.map(row=>present(row,['preview','paused'])),
-      duties:s.all(`SELECT id,chat,bot,goal,kind,state,enabled,due,period,calendar,path,missed,reviewNote,
+      duties:s.all(`SELECT id,chat,bot,goal,kind,state,enabled,due,period,calendar,path,triggers,missed,reviewNote,
         CASE WHEN state='待核对' THEN '异常' WHEN enabled THEN '启用' ELSE '暂停' END AS category
         FROM duties ORDER BY (state='待核对') DESC,enabled DESC,due,id`).map(row=>reviewSummary(present(row,['goal','path']))),
       recentWork:s.all(`SELECT id,chat,bot,origin,state,started,ended,

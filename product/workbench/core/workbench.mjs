@@ -382,6 +382,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       turnId:entry.turnId, progress:entry.progress });
   }
   function reviewSummary(d){
+    d={...d,triggers:JSON.parse(d.triggers || '[]').map(t=>t.kind==='watch'?{...t,path:auth.redact(t.path)}:t)};
     if(d.state!=='待核对')return d;
     const {reason,at,outputs,steps}=work.interruption(d);
     return {...d,interruption:{reason,at,fileCount:outputs.length,stepCount:steps.length}};

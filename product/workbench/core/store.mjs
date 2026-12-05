@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { originalAppearance, newAppearance } from '../desktop/bot-avatar/appearance.js';
+import { legacyTrigger } from './duty-triggers.mjs';
 
 export function openStore(root) {
   mkdirSync(root, { recursive: true });
@@ -109,6 +110,10 @@ export function openStore(root) {
     }
   };
   atomic(() => {
+    if(!all('PRAGMA table_info(duties)').some(c=>c.name==='triggers'))
+      db.exec('ALTER TABLE duties ADD COLUMN triggers TEXT');
+    for(const row of all('SELECT * FROM duties WHERE triggers IS NULL'))
+      run('UPDATE duties SET triggers=?,due=? WHERE id=?',JSON.stringify([legacyTrigger(row)]),row.kind==='watch'?null:row.due,row.id);
     if(!one("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='chat_read_state'")){
       db.exec(`CREATE TABLE chat_read_state(chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
         lastReadSeq INTEGER NOT NULL DEFAULT 0, markedUnread INTEGER NOT NULL DEFAULT 0);
