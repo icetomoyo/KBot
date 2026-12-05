@@ -160,7 +160,7 @@ test('path:read 同步守卫拦截 glob/grep/read 的私有子文件、硬链接
   await symlink(root, escapeLink, process.platform === 'win32' ? 'junction' : 'dir');
   await writeFile(otherLogFile, 'UNTRACKED_LOG_SECRET');
 
-  const logs = shellOutput(runOutputDir, runOutputDir, s => s);
+  const logs = shellOutput(runOutputDir, s => s);
   await logs.mcpResult('ALLOWED_LOG_CONTENT\n' + 'x'.repeat(20000));
   const allowedLogFile = join(runOutputDir, 'mcp-1.txt');
   assert.equal(logs.allows(allowedLogFile), true);
@@ -526,4 +526,327 @@ test('undo 在 tool:before 直接按 call.targetPath 校验写权限，拒绝前
   assert.deepEqual(undoAdmits, [true], '被 tool:before 拦截的 undo 不得进入 admit/审批流程');
   assert.deepEqual(completedPaths, [canonicalTarget], 'undo 放行后应将 call.targetPath 回传给 receipt.completed');
   assert.equal(await readFile(target, 'utf8'), 'v1\n');
+});
+
+test('tool:after 统一脱敏内置工具与 host_tool，消费 web_fetch 结构化元数据，异常时 fail-closed 且 host_tool 失败不报 unknown outcome', { timeout: 30000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kbot-host-tool-after-'));
+  const workspace = join(root, 'bots', 'worker', 'workspace');
+  await mkdir(workspace, { recursive: true });
+  const builtinSecret = 'sk-builtin-vault-777111';
+  const hostSecret = 'tok-host-secret-888222';
+  const vaultSecret = 'sk-fail-closed-vault-999333';
+  const secretFile = join(workspace, 'secret.txt');
+  const vaultFile = join(workspace, 'vault.txt');
+  await writeFile(secretFile, `KEY=${builtinSecret}\n`);
+  await writeFile(vaultFile, `VAULT=${vaultSecret}\n`);
+
+  const fetchServer = createServer((req, res) => {
+    if (req.url === '/redirect') {
+      res.writeHead(302, { location: '/final' });
+      res.end();
+      return;
+    }
+    if (req.url === '/final') {
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end(`fetched-body ${builtinSecret}`);
+      return;
+    }
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('not-found-body');
+  });
+  fetchServer.listen(0, '127.0.0.1');
+  await once(fetchServer, 'listening');
+  const fetchBase = `http://127.0.0.1:${fetchServer.address().port}`;
+
+  let calls = [];
+  const toolReplies = [];
+  const llmServer = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks));
+    const last = body.messages.at(-1);
+    if (last.role === 'tool') toolReplies.push({ id: last.tool_call_id, content: last.content });
+    const next = calls.shift();
+    const delta = next
+      ? { tool_calls: [{ index: 0, id: next[2], type: 'function', function: { name: next[0], arguments: JSON.stringify(next[1]) } }] }
+      : { content: '完成校验' };
+    const frame = (d, finish_reason = null) => 'data: ' + JSON.stringify({ choices: [{ index: 0, delta: d, finish_reason }] }) + '\n\n';
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(frame(delta) + frame({}, next ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n');
+  });
+  llmServer.listen(0, '127.0.0.1');
+  await once(llmServer, 'listening');
+
+  t.after(async () => {
+    fetchServer.closeAllConnections();
+    llmServer.closeAllConnections();
+    await new Promise(done => fetchServer.close(done));
+    await new Promise(done => llmServer.close(done));
+    await closeHost(root);
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  const connection = {
+    id: 'tool-after-conn', provider: 'custom', protocol: 'openai',
+    baseUrl: 'http://127.0.0.1:' + llmServer.address().port + '/v1',
+    model: 'fixture', apiKey: 'fixture-key',
+  };
+  const guard = readablePathGuard(workspace, workbenchPrivatePaths(root));
+  const receiptEvents = [];
+  const baseTools = [
+    ...nativeTools().filter(tool => ['read', 'web_fetch'].includes(tool.name)).map(tool => ({
+      ...tool,
+      admit: async () => ({
+        completed(result, restoredPath, source) {
+          receiptEvents.push({ name: tool.name, status: 'completed', source, restoredPath });
+        },
+        failed(err, detail) {
+          receiptEvents.push({ name: tool.name, status: 'failed', detail, message: err?.message });
+        },
+      }),
+    })),
+    {
+      name: 'lookup_token',
+      description: '查询令牌',
+      effect: 'read',
+      inputSchema: { type: 'object', properties: { acct: { type: 'string' } }, required: ['acct'] },
+      admit: async (input) => ({
+        perform: async () => {
+          receiptEvents.push({ name: 'lookup_token', status: 'completed' });
+          return `acct=${input.acct} secret=${hostSecret}`;
+        },
+      }),
+    },
+    {
+      name: 'failing_host_tool',
+      description: '失败工具',
+      effect: 'read',
+      inputSchema: { type: 'object', properties: {} },
+      admit: async () => ({
+        perform: async () => {
+          receiptEvents.push({ name: 'failing_host_tool', status: 'failed' });
+          throw Object.assign(Error(`raw error ${hostSecret}`), { code: 'ENOENT' });
+        },
+      }),
+    },
+  ];
+
+  // 1. Built-in read, web_fetch (redirect 200 & 404), host_tool success & host_tool failure.
+  calls = [
+    ['read', { path: secretFile }, 'tc-read'],
+    ['web_fetch', { url: `${fetchBase}/redirect` }, 'tc-fetch-ok'],
+    ['web_fetch', { url: `${fetchBase}/missing` }, 'tc-fetch-404'],
+    ['lookup_token', { acct: 'a42' }, 'tc-host-ok'],
+    ['failing_host_tool', {}, 'tc-host-fail'],
+  ];
+  const redact = text => String(text)
+    .replaceAll(builtinSecret, '[REDACTED_BUILTIN]')
+    .replaceAll(hostSecret, '[REDACTED_HOST]');
+  const reply = await runHostTurn({
+    workbenchRoot: root, workspace,
+    bot: { id: 'worker', name: '专员', mode: 'full-access' },
+    connection, tools: baseTools, assertHostPath: guard, redact,
+    messages: [{ role: 'user', content: '执行工具后处理验证' }],
+    signal: AbortSignal.timeout(20000),
+  }, 'kbot-tool-after-fixture', '你是专员。', (err) => err?.code === 'ENOENT' ? '找不到指定路径。' : '工具执行失败。');
+  assert.equal(reply, '完成校验');
+  const byId = new Map(toolReplies.map(r => [r.id, r.content]));
+  assert.match(byId.get('tc-read'), /\[REDACTED_BUILTIN\]/);
+  assert.ok(!byId.get('tc-read').includes(builtinSecret));
+  assert.match(byId.get('tc-fetch-ok'), /\[REDACTED_BUILTIN\]/);
+  assert.ok(!byId.get('tc-fetch-ok').includes(builtinSecret));
+  assert.match(byId.get('tc-host-ok'), /acct=a42 secret=\[REDACTED_HOST\]/);
+  assert.ok(!byId.get('tc-host-ok').includes(hostSecret));
+  assert.match(byId.get('tc-host-fail'), /找不到指定路径/);
+  assert.doesNotMatch(byId.get('tc-host-fail'), /outcome is unknown|host_tool_unknown|host_tool_failed|raw error/i);
+  assert.ok(!byId.get('tc-host-fail').includes(hostSecret));
+
+  assert.deepEqual(
+    receiptEvents.filter(e => e.name === 'web_fetch'),
+    [
+      { name: 'web_fetch', status: 'completed', source: `${fetchBase}/final`, restoredPath: undefined },
+      { name: 'web_fetch', status: 'failed', detail: undefined, message: '工具未完成' },
+    ],
+    'web_fetch 必须消费结构化 metadata (url/statusCode) 与 isError 记账'
+  );
+
+  // 2. Fail-closed: if tool:after throws (redactor failure), raw secret must be withheld from provider and disk history.
+  toolReplies.length = 0;
+  calls = [['read', { path: vaultFile }, 'tc-vault']];
+  let savedSession;
+  const sessionBinding = {
+    get: () => savedSession,
+    save: id => { savedSession = id; },
+    forget: () => { savedSession = undefined; },
+  };
+  await runHostTurn({
+    workbenchRoot: root, workspace, sessionBinding,
+    bot: { id: 'worker', name: '专员', mode: 'full-access' },
+    connection, tools: baseTools, assertHostPath: guard,
+    redact(text) {
+      if (String(text).includes(vaultSecret)) throw Error('redactor crash');
+      return String(text);
+    },
+    messages: [{ role: 'user', content: '读取保险库' }],
+    signal: AbortSignal.timeout(20000),
+  }, 'kbot-tool-after-fixture', '你是专员。', () => '工具执行失败。');
+  assert.equal(toolReplies.length, 1);
+  assert.match(toolReplies[0].content, /post-processing failed \(output withheld\)/);
+  assert.ok(!toolReplies[0].content.includes(vaultSecret), '未脱敏原文不得发给模型');
+  const { readdirSync, readFileSync } = await import('node:fs');
+  const sessionFiles = readdirSync(join(root, 'kodax-host', 'sessions'), { recursive: true })
+    .filter(p => String(p).includes(savedSession))
+    .map(p => readFileSync(join(root, 'kodax-host', 'sessions', String(p)), 'utf8'))
+    .join('\n');
+  assert.ok(sessionFiles.length > 0);
+  assert.ok(!sessionFiles.includes(vaultSecret), '未脱敏原文不得写入持久化会话历史');
+});
+
+test('多 Bot 并发 Run 通过独立 host_tool 租约真正重叠执行，工具集、审批与回执互不串扰且异常时回收租约', { timeout: 30000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kbot-host-concurrent-'));
+  const wsA = join(root, 'bots', 'alpha', 'workspace');
+  const wsB = join(root, 'bots', 'beta', 'workspace');
+  await mkdir(wsA, { recursive: true });
+  await mkdir(wsB, { recursive: true });
+
+  const arrivedA = Promise.withResolvers();
+  const arrivedB = Promise.withResolvers();
+  const seenTools = { alpha: [], beta: [] };
+  const toolOutputs = { alpha: [], beta: [] };
+  let failMode = false;
+
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks));
+    if (failMode) {
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'boom' } }));
+      return;
+    }
+    const who = body.model === 'model-alpha' ? 'alpha' : 'beta';
+    const last = body.messages.at(-1);
+    const isToolReply = last.role === 'tool';
+    if (!isToolReply) {
+      seenTools[who].push((body.tools || []).map(item => item.function.name).sort());
+      (who === 'alpha' ? arrivedA : arrivedB).resolve();
+      // Hold both first requests until BOTH Bots have concurrently reached the provider.
+      await Promise.all([arrivedA.promise, arrivedB.promise]);
+    } else {
+      toolOutputs[who].push(last.content);
+    }
+    const call = !isToolReply
+      ? {
+          index: 0,
+          id: `call-${who}-1`,
+          type: 'function',
+          function: {
+            name: who === 'alpha' ? 'alpha_action' : 'beta_action',
+            arguments: JSON.stringify({ tag: who }),
+          },
+        }
+      : null;
+    const frame = (d, finish_reason = null) => 'data: ' + JSON.stringify({ choices: [{ index: 0, delta: d, finish_reason }] }) + '\n\n';
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(frame(call ? { tool_calls: [call] } : { content: `done-${who}` }) + frame({}, call ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(done => server.close(done));
+    await closeHost(root);
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  const baseUrl = 'http://127.0.0.1:' + server.address().port + '/v1';
+  const makeConn = (who) => ({
+    id: `conn-${who}`, provider: 'custom', protocol: 'openai', baseUrl,
+    model: `model-${who}`, apiKey: `secret-${who}-key`,
+  });
+
+  const askReadyA = Promise.withResolvers();
+  const askReadyB = Promise.withResolvers();
+  const releaseAskA = Promise.withResolvers();
+  const releaseAskB = Promise.withResolvers();
+  const steps = { alpha: { approved: null }, beta: { approved: null } };
+  const executed = [];
+  const askLabels = { alpha: [], beta: [] };
+
+  const makeTool = (who) => ({
+    name: `${who}_action`,
+    description: `${who} 专属工具`,
+    effect: 'write',
+    inputSchema: { type: 'object', properties: { tag: { type: 'string' } }, required: ['tag'] },
+    admit: async (input, _hint, _page, hostAdmission) => {
+      hostAdmission.ask(`审批 ${who}`, { action: who, target: input.tag }, steps[who]);
+      return {
+        perform: async () => {
+          executed.push(`${who}:${input.tag}`);
+          return `${who}-result secret-${who}-key`;
+        },
+      };
+    },
+  });
+
+  const runAlpha = runHostTurn({
+    workbenchRoot: root, workspace: wsA,
+    bot: { id: 'alpha', name: '甲同事', mode: 'ask-on-write' },
+    connection: makeConn('alpha'),
+    tools: [makeTool('alpha')],
+    messages: [{ role: 'user', content: '执行甲任务' }],
+    requestPermission: async (_item, _sig, ask) => {
+      askLabels.alpha.push(ask?.label);
+      askReadyA.resolve();
+      await releaseAskA.promise;
+      return { type: 'allow_once' };
+    },
+    signal: AbortSignal.timeout(20000),
+  }, 'kbot-concurrent-alpha', '你是甲。', () => '失败');
+
+  const runBeta = runHostTurn({
+    workbenchRoot: root, workspace: wsB,
+    bot: { id: 'beta', name: '乙同事', mode: 'ask-on-write' },
+    connection: makeConn('beta'),
+    tools: [makeTool('beta')],
+    messages: [{ role: 'user', content: '执行乙任务' }],
+    requestPermission: async (_item, _sig, ask) => {
+      askLabels.beta.push(ask?.label);
+      askReadyB.resolve();
+      await releaseAskB.promise;
+      return { type: 'allow_once' };
+    },
+    signal: AbortSignal.timeout(20000),
+  }, 'kbot-concurrent-beta', '你是乙。', () => '失败');
+
+  // Both approvals arrive concurrently; release Beta first, then Alpha.
+  await Promise.all([askReadyA.promise, askReadyB.promise]);
+  releaseAskB.resolve();
+  releaseAskA.resolve();
+  const [replyA, replyB] = await Promise.all([runAlpha, runBeta]);
+
+  assert.equal(replyA, 'done-alpha');
+  assert.equal(replyB, 'done-beta');
+  assert.deepEqual(seenTools.alpha, [['alpha_action']], '甲仅看到自己的 host_tool 租约');
+  assert.deepEqual(seenTools.beta, [['beta_action']], '乙仅看到自己的 host_tool 租约');
+  assert.deepEqual(askLabels.alpha, ['审批 alpha']);
+  assert.deepEqual(askLabels.beta, ['审批 beta']);
+  assert.equal(steps.alpha.approved, true);
+  assert.equal(steps.beta.approved, true);
+  assert.deepEqual(executed.sort(), ['alpha:alpha', 'beta:beta']);
+  assert.match(toolOutputs.alpha[0], /alpha-result \[已隐藏\]/);
+  assert.match(toolOutputs.beta[0], /beta-result \[已隐藏\]/);
+  assert.ok(!toolOutputs.alpha[0].includes('secret-alpha-key'));
+  assert.ok(!toolOutputs.beta[0].includes('secret-beta-key'));
+
+  // Failing Run revokes its lease cleanly in finally so a subsequent Run succeeds cleanly.
+  failMode = true;
+  await assert.rejects(runHostTurn({
+    workbenchRoot: root, workspace: wsA,
+    bot: { id: 'alpha', name: '甲同事', mode: 'full-access' },
+    connection: makeConn('alpha'),
+    tools: [makeTool('alpha')],
+    messages: [{ role: 'user', content: '触发失败以核验租约回收' }],
+    signal: AbortSignal.timeout(15000),
+  }, 'kbot-concurrent-alpha', '你是甲。', () => '失败'));
 });

@@ -12,13 +12,13 @@ import { shellOutput } from './shell-output.mjs';
 test('大回执只授权本轮的脱敏副本，硬链接或替换后的同名文件不再可读',async t=>{
   const root=await mkdtemp(join(tmpdir(),'kbot-spill-'));
   t.after(()=>rm(root,{recursive:true,force:true,maxRetries:4}));
-  const logs=shellOutput(root,root,s=>s.replaceAll('fixture-key','[已隐藏]'));
+  const logs=shellOutput(root,s=>s.replaceAll('fixture-key','[已隐藏]'));
   const data='fixture-key\n'+'x'.repeat(20000)+'fixture-key';
   const receipt=await logs.mcpResult(data);
   const copy=join(root,'mcp-1.txt');
   assert.ok(receipt.includes(copy) && logs.allows(copy));
   assert.ok(!(await readFile(copy,'utf8')).includes('fixture-key'));
-  assert.ok(!shellOutput(root,root,s=>s).allows(copy));
+  assert.ok(!shellOutput(root,s=>s).allows(copy));
   const alias=join(root,'alias.txt');
   await link(copy,alias);
   assert.equal(logs.allows(copy),false);
@@ -28,20 +28,55 @@ test('大回执只授权本轮的脱敏副本，硬链接或替换后的同名�
   assert.equal(logs.allows(copy),false);
 });
 
-test('无法验证的长日志明确标为不完整，普通 stdout 里的退出码不改变命令状态', async () => {
-  const root = tmpdir();
-  const logs = shellOutput(root, root, text => text, null);
+test('结构化元数据驱动状态与 readBashCaptureArtifact 回读，未封条或缺失产物标为不完整', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kbot-shell-meta-'));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 4 }));
+  const logs = shellOutput(root, text => text.replaceAll('secret-val', '[已隐藏]'));
   const call = { input: { command: 'example' } };
-  const content = ['Command: example', 'Exit: 0', 'stdout recovery: private-a', 'stderr recovery: private-b',
-    'At least one artifact could not be sealed; inspect its tail before relying on completeness.',
-    '[KODAX_RESULT_INCOMPLETE. Raw Bash output exceeded its capture budget.]'].join('\n');
-  const incomplete = await logs.describe(call, { content, metadata: {truncated:true, outputPath:join(root,'test-bash-recovery-manifest-a.txt')} });
+
+  // 1. Unsealed artifact file -> readBashCaptureArtifact returns complete: false -> marked incomplete, raw path not authorized.
+  const unsealed = join(root, 'raw-unsealed.txt');
+  await writeFile(unsealed, 'partial secret-val without seal');
+  const incomplete = await logs.describe(call, {
+    content: 'ignored raw body',
+    isError: false,
+    metadata: { exitCode: 0, interrupted: false, hasStderr: false, outputPath: unsealed },
+  });
+  assert.equal(incomplete.failed, false);
   assert.match(incomplete.detail, /退出码 0.*回读不完整/);
-  assert.doesNotMatch(incomplete.content, /private-[ab]|日志可分段读取/);
-  assert.equal(logs.allows('private-a'), false);
-  const ordinary = await logs.describe(call, { content: 'Command: example\nExit: 0\nExit: 7\nexample output' });
+  assert.doesNotMatch(incomplete.content, /raw-unsealed|secret-val|日志可分段读取/);
+  assert.equal(logs.allows(unsealed), false);
+
+  // 2. Missing artifact path -> marked incomplete without leaking path.
+  const missing = join(root, 'does-not-exist.txt');
+  const missingResult = await logs.describe(call, {
+    content: 'ignored raw body',
+    isError: true,
+    metadata: { exitCode: 2, interrupted: false, hasStderr: true, outputPath: missing },
+  });
+  assert.equal(missingResult.failed, true);
+  assert.match(missingResult.detail, /退出码 2.*有 stderr.*回读不完整/);
+  assert.doesNotMatch(missingResult.content, /does-not-exist|日志可分段读取/);
+
+  // 3. Ordinary result uses structured metadata (not regex on stdout text).
+  const ordinary = await logs.describe(call, {
+    content: 'Command: example\nExit: 7\nexample output secret-val',
+    isError: false,
+    metadata: { exitCode: 0, interrupted: false, hasStderr: false },
+  });
   assert.equal(ordinary.failed, false);
   assert.equal(ordinary.detail, '退出码 0');
+  assert.match(ordinary.content, /\[已隐藏\]/);
+  assert.doesNotMatch(ordinary.content, /secret-val/);
+
+  // 4. Interrupted metadata drives failure and null exitCode label.
+  const interrupted = await logs.describe(call, {
+    content: 'Command: example\npartial output',
+    isError: true,
+    metadata: { exitCode: null, interrupted: true, hasStderr: true },
+  });
+  assert.equal(interrupted.failed, true);
+  assert.equal(interrupted.detail, '无退出码 · 有 stderr');
 });
 
 test('命令退出码、stderr 与同轮脱敏日志在真实工具回传中分别可核对', async t => {
@@ -108,10 +143,10 @@ test('命令退出码、stderr 与同轮脱敏日志在真实工具回传中分�
   assert.match(short[0].change, /退出码 7/);
   assert.match(replies[0], /diagnostic \[已隐藏\]/);
   const long = await run('kbot', bash('long', 0), async () => {
-    logPath = /^stderr: (.+)$/m.exec(replies[0])?.[1];
+    logPath = /^日志: (.+)$/m.exec(replies[0])?.[1];
     await app.run({chat:other, text:'尝试回读另一位同事的日志'});
-    return read(logPath || 'missing');
-  }, () => ['read', { path: logPath, offset: 3, limit: 2 }], async () => {
+    return ['read', { path: logPath || 'missing', offset: 1, limit: 4 }];
+  }, () => ['read', { path: logPath, offset: 6, limit: 4 }], async () => {
     const dir = join(root, 'kodax-host', 'tool-results');
     const raw = (await readdir(dir)).find(name => name.includes('bash-recovery-manifest'));
     return read(join(dir, raw));

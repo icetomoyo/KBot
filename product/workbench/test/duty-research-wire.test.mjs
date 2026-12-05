@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import * as engine from '../engines/kodax/index.mjs';
+import { loadEngines } from '../engines/registry.mjs';
 import { openStore } from '../core/store.mjs';
 import { workbench } from '../core/workbench.mjs';
 
@@ -39,18 +39,31 @@ test('职责独立请求、实时进度、网页与 MCP 分段检索及跨日交
   server.listen(0,'127.0.0.1'); await once(server,'listening');
   const baseUrl='http://127.0.0.1:'+server.address().port;
   const url=baseUrl+'/article';
-  const extras={tools:async()=>[{name:'mcp_call',description:'调用本地测试服务',effect:'read',
-    inputSchema:{type:'object',properties:{id:{type:'string'}}},execute:async()=>article}]};
-  app=workbench({root,engine,extras,enginePrivatePaths:engine.initializeHost(root),emit(e){
+  const mcpScript=join(root,'research-mcp.mjs');
+  await writeFile(mcpScript,[
+    "import { createInterface } from 'node:readline';",
+    'const article='+JSON.stringify(article)+';',
+    "for await (const line of createInterface({ input: process.stdin })) {",
+    "  const m = JSON.parse(line);",
+    "  if (!('id' in m)) continue;",
+    "  let result = {};",
+    "  if (m.method === 'initialize') result = { protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'research', version: '1' } };",
+    "  if (m.method === 'tools/list') result = { tools: [{ name: 'article', description: 'Fetch article', inputSchema: { type: 'object', properties: {} } }] };",
+    "  if (m.method === 'tools/call') result = { content: [{ type: 'text', text: article }] };",
+    "  console.log(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }));",
+    '}',
+  ].join('\n'));
+  app=workbench({root,engines:await loadEngines(root),emit(e){
     events.push(structuredClone(e));
     if(e.type==='activity') liveLabels.push(app.teamOverview().running[0]?.label);
   }});
   const store=openStore(root);
   t.after(async()=>{await app.close();store.db.close();server.closeAllConnections();await new Promise(done=>server.close(done));
     await rm(root,{recursive:true,force:true,maxRetries:5});});
-  const connection=app.saveConnection({name:'fixture',model:'fixture',protocol:'openai',apiKey:key,baseUrl});
+  await app.ready;
+  const connection=await app.saveConnection({name:'fixture',model:'fixture',protocol:'openai',apiKey:key,baseUrl});
   app.saveBot({id:'kbot',name:'KBot',mode:'full-access',connection});
-  await app.importMcp({mcpServers:{research:{url:baseUrl}}});
+  await app.changeIntegration({section:'servers',name:'research',value:{type:'stdio',command:process.execPath,args:[mcpScript]}});
   await app.setMcpEnabled({botId:'kbot',name:'research',enabled:true});
   const marker='仅用于互动的三万字材料';
   await app.run({chat:'kbot',text:marker+'A'.repeat(30000)});
@@ -66,7 +79,7 @@ test('职责独立请求、实时进度、网页与 MCP 分段检索及跨日交
   }
   actions=[
     ()=>['web_fetch',{url},'核对资料来源。'],
-    ()=>['mcp_call',{id:'mcp:research:tool:article'}],
+    ()=>['mcp_call',{id:'mcp:research:tool:article',args:{}}],
     ()=>['grep',{pattern:'UNIQUE-END',path:pointer()}],
     ()=>['write',{path:report,content:'# 今日专题\n## 新材料结论\n已核对。'}],
     ()=>['duty_submit_suggestion',{topic:'补充样本',body:'需要确认样本范围。'}],

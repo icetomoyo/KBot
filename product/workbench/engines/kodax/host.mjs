@@ -71,6 +71,7 @@ function checkPathRead(turn, { path, kind }) {
 export async function openWorkbenchHost(root, activate) {
   const turns = new Map();
   const busy = new Set();
+  let onToolCall;
   const host = await createKodaXHost({
     home: join(resolve(root),'kodax-host'),
     extensions: [api => {
@@ -88,7 +89,7 @@ export async function openWorkbenchHost(root, activate) {
           return turn.goalCompletionBlock?.();
         }
       });
-      return activate?.(api, turns);
+      onToolCall = activate?.(api, turns);
     }],
     permissionTimeoutMs: 0,
     userInputTimeoutMs: 0,
@@ -96,6 +97,7 @@ export async function openWorkbenchHost(root, activate) {
   let client;
   try {
     client = await host.connect({client:{name:'kbot-workbench',version:pkg.version,instanceId:createHash('sha256').update(resolve(root)).digest('hex')}});
+    if (typeof onToolCall === 'function') client.answerToolCalls(onToolCall);
   } catch (error) {
     await host.close();
     throw error;
@@ -151,10 +153,28 @@ export async function openWorkbenchHost(root, activate) {
             const controller=new AbortController();
             questions.set(item.id,controller);
             const signal=turn.signal ? AbortSignal.any([turn.signal,controller.signal]) : controller.signal;
-            const answer=Promise.resolve().then(()=>turn.requestPermission(item,signal,turn.receipts?.get(item.request.toolCallId)?.ask))
-              .then(decision=>!signal.aborted && command('interaction.respond',{
-                interactionId:item.id,response:{kind:'permission',decision},
-              })).catch(error=>{if (!signal.aborted) failure.reject(error);});
+            const callId=item.request.toolCallId;
+            const admission=callId ? turn.receipts?.get(callId) : undefined;
+            const answer=Promise.resolve().then(()=>turn.requestPermission(item,signal,admission?.ask))
+              .then(decision=>{
+                if (signal.aborted) return;
+                if (decision?.type==='reject') {
+                  if (callId) turn.receipts?.delete(callId);
+                  if (admission?.ask) admission.ask.step.approved=false;
+                  return command('interaction.respond',{interactionId:item.id,response:{kind:'permission',decision}});
+                }
+                const denied=admission && checkCapabilities(turn,item.request.toolName,admission.input);
+                if (denied) {
+                  if (callId) turn.receipts?.delete(callId);
+                  admission.receipt?.failed?.(Error(denied),denied);
+                  return command('interaction.respond',{interactionId:item.id,response:{kind:'permission',decision:{type:'reject',reason:denied}}});
+                }
+                if (admission) {
+                  admission.pendingAsk=false;
+                  if (admission.ask) admission.ask.step.approved=true;
+                }
+                return command('interaction.respond',{interactionId:item.id,response:{kind:'permission',decision}});
+              }).catch(error=>{if (!signal.aborted) failure.reject(error);});
             answers.add(answer);
             answer.finally(()=>answers.delete(answer));
           }

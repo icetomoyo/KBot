@@ -821,3 +821,77 @@ test('真实 Host 下 path:read 守卫阻止同事通过 glob/grep/read 触达�
   assert.doesNotMatch(outputs[5], /KBOT_PRIVATE_DELIVERY_SECRET/);
   assert.match(outputs[5], /共享交付|附件/);
 });
+
+test('真实 Host 下两位具名 Bot 真并发执行，各自工具集、审批卡与工具回执互不串扰', { timeout: 30000 }, async t => {
+  const root = await profile();
+  const arrivedPrimary = Promise.withResolvers();
+  const arrivedPeer = Promise.withResolvers();
+  const seenTools = { primary: [], peer: [] };
+  const toolOutputs = { primary: [], peer: [] };
+  const peerFile = join(root, 'bots', 'peer-should-not-write.txt');
+
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks));
+    const who = body.model === 'model-primary' ? 'primary' : 'peer';
+    const last = body.messages.at(-1);
+    const isToolReply = last.role === 'tool';
+    if (!isToolReply) {
+      seenTools[who].push((body.tools || []).map(item => item.function.name));
+      (who === 'primary' ? arrivedPrimary : arrivedPeer).resolve();
+      await Promise.all([arrivedPrimary.promise, arrivedPeer.promise]);
+    } else {
+      toolOutputs[who].push(last.content);
+    }
+    const call = !isToolReply
+      ? who === 'primary'
+        ? { index: 0, id: 'c-primary', type: 'function', function: { name: 'bot_memory', arguments: JSON.stringify({ action: 'save', topic: '并发核对', content: '主同事写入' }) } }
+        : { index: 0, id: 'c-peer', type: 'function', function: { name: 'bot_memory', arguments: JSON.stringify({ action: 'save', topic: '并发拒绝', content: '专员不应写入' }) } }
+      : null;
+    const frame = (d, finish_reason = null) => 'data: ' + JSON.stringify({ choices: [{ index: 0, delta: d, finish_reason }] }) + '\n\n';
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(frame(call ? { tool_calls: [call] } : { content: `完成-${who}` }) + frame({}, call ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n');
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  const app = workbench({ root, engines: await loadEngines(root) });
+  t.after(async () => {
+    await app.close();
+    server.closeAllConnections();
+    await new Promise(done => server.close(done));
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+  await app.ready;
+  const baseUrl = 'http://127.0.0.1:' + server.address().port;
+  const primaryConn = await app.saveConnection({ name: '主连接', model: 'model-primary', protocol: 'openai', baseUrl, apiKey: 'primary-secret-key' });
+  const peerConn = await app.saveConnection({ name: '专员连接', model: 'model-peer', protocol: 'openai', baseUrl, apiKey: 'peer-secret-key' });
+  app.saveBot({ id: 'kbot', name: 'KBot', connection: primaryConn, mode: 'ask-on-write' });
+  const peer = app.saveBot({ name: '并行专员', connection: peerConn, mode: 'ask-on-write' });
+
+  const runPrimary = app.run({ chat: 'kbot', text: '记录主同事偏好' });
+  const runPeer = app.run({ chat: peer, text: '尝试记录专员偏好' });
+
+  // Wait until BOTH approval cards are pending simultaneously.
+  for (let i = 0; i < 400; i++) {
+    if (app.snapshot('kbot').pending.length === 1 && app.snapshot(peer).pending.length === 1) break;
+    await new Promise(r => setTimeout(r, 20));
+  }
+  const primaryCard = app.snapshot('kbot').pending[0];
+  const peerCard = app.snapshot(peer).pending[0];
+  assert.ok(primaryCard && peerCard, '两位同事的审批卡必须同时到达互不阻塞');
+  assert.notEqual(primaryCard.id, peerCard.id);
+
+  // Reject peer, approve primary.
+  app.decide({ chat: peer, id: peerCard.id, allow: false });
+  app.decide({ chat: 'kbot', id: primaryCard.id, allow: true });
+
+  const [resPrimary, resPeer] = await Promise.all([runPrimary, runPeer]);
+  assert.equal(resPrimary, '完成-primary');
+  assert.equal(resPeer, '完成-peer');
+  assert.ok(seenTools.primary[0].includes('manage_bot'), '主 Bot 应具备 manage_bot');
+  assert.ok(!seenTools.peer[0].includes('manage_bot'), '专员 Bot 不应看到主 Bot 的 manage_bot');
+  assert.deepEqual(app.listMemories('kbot').map(m => m.content), ['主同事写入']);
+  assert.deepEqual(app.listMemories(peer), []);
+  await assert.rejects(stat(peerFile), { code: 'ENOENT' });
+});

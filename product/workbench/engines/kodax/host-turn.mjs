@@ -6,7 +6,6 @@ import { openWorkbenchHost,waitForRun } from './host.mjs';
 import { hostTools } from './host-tools.mjs';
 import { observeQuestions } from './questions.mjs';
 import { shellEnvironment } from './native-tools.mjs';
-import { resolveToolOutputDir } from '@kodax-ai/kodax/coding';
 import { shellOutput } from './shell-output.mjs';
 import {readItem,sessionUsage} from './host-runtime.mjs';
 import { reportUsage } from './token-usage.mjs';
@@ -86,7 +85,7 @@ async function execute(host,turn,instructions) {
   const policy={tools:[...entries.keys()],mcpServers,skills,skillExecution:{dynamicContext:false,hooks:false},
     interactions:'wait',prompt:{kodaxGuidance:'omit'},
     agentProfile:{id:bot.id,name:bot.name,surface:'kbot',version:'1',instructions}};
-  return host.withTools(turn,()=>host.withSession(turn,policy,async ({client,command,sessionId,resumed})=>{
+  return host.withTools(turn,host.command,leaseId=>host.withSession(turn,policy,async ({client,command,sessionId,resumed})=>{
     const patch={provider,model:connection.model,workMode:turn.side?'coding':'agent',
       ...(turn.sessionBinding && turn.compactionTriggerPercent!=null && {compactionTriggerPercent:turn.compactionTriggerPercent}),
       ...(turn.sessionBinding && turn.compactionTriggerTokens!=null && {compactionTriggerTokens:turn.compactionTriggerTokens}),
@@ -99,12 +98,13 @@ async function execute(host,turn,instructions) {
     const prompt=turn.turnContext && {context:[{key:'kbot.turn',kind:'reference',text:turn.turnContext}]};
     const track = turn.onHostTurn && turn.sessionBinding;
     const boundary = track && (await host.lineageGet({sessionId,limit:1})).activeEntryId;
-    const {input}=await command('input.submit',{sessionId,...inputFor(turn.messages,resumed,turn.guidedRetry,sessionId),...(prompt && {prompt})});
+    const {input}=await command('input.submit',{sessionId,...inputFor(turn.messages,resumed,turn.guidedRetry,sessionId),
+      ...(prompt && {prompt}),...(leaseId && {leases:{hostTools:leaseId}})});
     const runId=input.runId;
     if (!runId) throw Error('Host 未启动本轮请求');
     const guidance=turn.bindSteer?.({
       session:sessionId,run:runId,
-      submit:async(requestId,text)=>(await client.call('input.submit',{sessionId,requestId,text,delivery:'steer',targetRunId:runId})).input,
+      submit:async(requestId,text)=>(await client.call('input.submit',{sessionId,requestId,text,delivery:'steer',targetRunId:runId,...(leaseId && {leases:{hostTools:leaseId}})})).input,
       read:async(sessionId,inputId)=>(await client.call('input.get',{sessionId,inputId})).input,
     });
     const stop=()=>{void command('run.stop',{runId}).catch(()=>{});};
@@ -120,8 +120,6 @@ async function execute(host,turn,instructions) {
       const started=new Set();
       const render=view=>{
         questions?.sync(view.interactions);
-        // The Host has bound this Run's tools before its first model iteration.
-        if(view.activity?.runId===runId && view.activity.iteration?.current>0)turn.registered();
         for (const item of view.items) {
           if (item.type==='user' && item.inputId) guidance?.delivered(item.inputId);
           if (item.runId!==runId) continue;
@@ -212,7 +210,7 @@ export async function runHostTurn(input,providerName,instructions,toolFailure) {
       assertHostPath:input.assertHostPath ?? input.assertPath,
       readSkill:name=>host.client.call('skill.get',{name,projectRoot:input.workspace || root}),
       providerName,toolFailure,redact:input.redact || (text=>String(text).replaceAll(input.connection.apiKey,'[已隐藏]'))};
-    turn.logs=shellOutput(spill,resolveToolOutputDir(),turn.redact,input.redactStream,input.signal);
+    turn.logs=shellOutput(spill,turn.redact,input.signal);
     let result=await execute(host,turn,instructions);
     if (!containsToolEnvelope(result) && !turn.output.malformed) return result;
     const formatError=()=>Object.assign(Error('模型返回的工具调用格式有误，本轮未形成答复。'),{code:'E_TOOL_FORMAT'});
