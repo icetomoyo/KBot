@@ -1,4 +1,3 @@
-import {savedGrants} from './saved-grants.js';
 import {dutyInterval} from './duty-schedule.mjs';
 import {shapes,colors} from './bot-avatar/appearance.js';
 import {createBotAvatar} from './bot-avatar/index.js';
@@ -137,7 +136,6 @@ export function teamForms({refresh,switchChat,recommendCapabilities,hideComposer
     );
     bindBotModelFields($('form'), b.model);
     bindAppearance($('form'),b.id);
-    if(b.id && (!b.engine || b.engine==='kodax'))savedGrants($('fields'),call,action,b.id);
   }
   function directoryBots() {
     const counts = new Map();

@@ -1,6 +1,7 @@
 import {avatarStudio,portrait,randomLook} from './avatar-studio.js';
 import {focusHeaderAction} from './header-actions.js';
 import {capabilityPage} from './capability-page.js';
+import {savedGrants} from './saved-grants.js';
 import {shapes,colors} from './bot-avatar/appearance.js';
 import { filePanel } from './file-views.js';
 import {recoveryActions,reviewDescription} from './duty-recovery.js';
@@ -211,6 +212,7 @@ export function profilePanel({forms,refresh,clearComposer,openSettings,previewFi
             throw err;
           }
         });
+        if (panelMode==='model' && (!b.engine || b.engine==='kodax')) savedGrants(p,call,action,b.id);
       } else {
         const members=document.createElement('section');members.className='config-card';members.innerHTML='<h3>群成员</h3>';p.append(members);
         for(const id of c.members) {

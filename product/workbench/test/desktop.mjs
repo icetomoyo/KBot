@@ -27,7 +27,7 @@ const ids = {},
   requests = [];
 const handoffs=handoffFixture(root);
 const debate=debateFixture();
-const packagedExe = process.argv.slice(2).find(a=>!['--handoffs','--debate','--live-team','--room-owner','--room-mentions','--group-waves','--layout','--clipboard'].includes(a));
+const packagedExe = process.argv.slice(2).find(a=>!['--handoffs','--debate','--live-team','--room-owner','--room-mentions','--group-waves','--layout','--clipboard','--saved-grants'].includes(a));
 const executable = packagedExe || await sourceRuntime();
 const appArgs = packagedExe ? [] : [fileURLToPath(new URL('..', import.meta.url))];
 const desktopEnv = { ...process.env, KBOT_WORKBENCH_HOME: root, KBOT_TEST_NO_NOTIFICATIONS: '1' };
@@ -2442,6 +2442,8 @@ async function verifyOffline(ev) {
   );
 }
 try {
+  const savedGrants = process.argv.includes('--saved-grants') && await import('./desktop-saved-grants.mjs');
+  const grantFixture = savedGrants && await savedGrants.seed(root);
   const ev = await open();
   if(liveTeam) {
     if (process.env.KBOT_LIVE_CASE) {
@@ -2458,6 +2460,7 @@ try {
   else if (process.argv.includes('--group-waves')) await verifyGroupWaves(ev);
   else if (process.argv.includes('--layout')) await verifyLayout(ev,until,baseUrl);
   else if (process.argv.includes('--clipboard')) await verifyClipboard(ev);
+  else if (savedGrants) await savedGrants.verify(ev,until,grantFixture);
   else if (process.argv.includes('--room-mentions')) await verifyRoomMentions(ev);
   else if (process.argv.includes('--room-owner')) await verifyRoomOwner(ev);
   else if (process.argv.includes('--handoffs')) await handoffs.verify(ev,until,baseUrl);
