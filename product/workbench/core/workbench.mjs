@@ -359,7 +359,14 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   const execute = turnRunner({
     root, s, auth, active, live, goals, parts, integrations, capabilities, skillsFor, extras, privatePaths, engineFor, modelSettings, memories, work, pending, assignments,
     management, bot, chat, botAdmin, permit, activity, event, changed, clock,
-    extractDocument, onContextUsage:(chat,usage)=>{contextUsage.set(chat,usage);changed();}, usageEvents:usage.events,
+    extractDocument, usageEvents:usage.events,
+    onContextUsage(chat, usage) {
+      const previous = contextUsage.get(chat);
+      if (previous && previous.used === usage.used && previous.limit === usage.limit &&
+          previous.overflow === usage.overflow && previous.source === usage.source) return;
+      contextUsage.set(chat, usage);
+      event({type:'context_usage', chat, usage});
+    },
     teamOperations, dutyActions: {create:v=>scheduler.create(v,true),update:v=>scheduler.update(v),toggle:toggleDuty,remove:deleteDuty,suggestion}, toolsVersion: () => integrationVersion,
   });
   function initialResponder(c, members, actor, text) {

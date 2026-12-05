@@ -1,0 +1,77 @@
+import { $, action, byId, call, chart, selected, state, syncActivityAvatars } from './view-elements.js';
+import { resultLabel } from './team-search.mjs';
+
+export function chatList({switchChat,refresh}) {
+  const rows=new Map();
+  const pinned=$('pinnedChats'),recent=$('recentList');
+
+  function createRow(id) {
+    const row=document.createElement('div');
+    row.className='chat-row';
+    const button=document.createElement('button'),label=document.createElement('span');
+    button.className='chat';
+    button.id='chat-'+id;
+    button.onclick=()=>switchChat(id);
+    button.append(label);
+    const pin=document.createElement('button');
+    pin.id='pin-'+id;
+    pin.className='pin-chat icon-btn-sm';
+    pin.innerHTML='<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 3 6 6-3 1-4 4-1 4-7-7 4-1 4-4zM9 15l-6 6"/></svg>';
+    pin.onclick=action(async()=>{
+      await call('setChatPinned',{id,pinned:pin.getAttribute('aria-pressed')!=='true'});
+      await refresh();
+    });
+    row.append(button,pin);
+    return {row,button,label,pin};
+  }
+
+  function update(entry,chat) {
+    const {button,label,pin}=entry;
+    const colleague=chat.kind==='direct' && byId(chat.id);
+    const waiting=state.waitingChats.includes(chat.id) || colleague?.waitingForApproval;
+    const name=chat.title+(waiting?' · 等你确认':colleague?.busy?' · 工作中':'');
+    const duplicate=colleague && state.bots.some(b=>b.id!==chat.id && b.name===chat.title);
+    const detail=duplicate?(colleague.role || '同事 · '+chat.id.slice(-6)):'';
+    if(entry.name!==name || entry.detail!==detail){
+      if(detail)label.replaceChildren(resultLabel(name,detail));
+      else label.textContent=name;
+      entry.name=name;
+      entry.detail=detail;
+    }
+    const members=JSON.stringify([chat.kind,...chat.members.slice(0,4)]);
+    if(entry.members!==members){
+      entry.portrait?.remove();
+      entry.portrait=chart(chat,54,'sidebar/'+chat.id);
+      button.prepend(entry.portrait);
+      entry.members=members;
+    } else syncActivityAvatars(entry.portrait);
+    button.setAttribute('aria-current',String(chat.id===selected));
+    button.classList.toggle('current',chat.id===selected);
+    button.classList.toggle('chat-busy',!!(state.busyChats.includes(chat.id) || colleague?.busy) && !waiting);
+    button.title=colleague?.lastActiveAt?'最近活跃 '+new Date(colleague.lastActiveAt).toLocaleString():'';
+    pin.title=(chat.pinned?'取消置顶':'置顶')+'「'+chat.title+'」';
+    pin.setAttribute('aria-label',pin.title);
+    pin.setAttribute('aria-pressed',String(chat.pinned));
+  }
+
+  return function render() {
+    const chats=state.chats.filter(chat=>chat.id!=='kbot');
+    const present=new Set(chats.map(chat=>chat.id));
+    for(const [id,entry] of rows){
+      if(!present.has(id)){entry.row.remove();rows.delete(id);}
+    }
+    let pinnedCount=0,recentCount=0;
+    for(const chat of chats){
+      let entry=rows.get(chat.id);
+      if(!entry){entry=createRow(chat.id);rows.set(chat.id,entry);}
+      update(entry,chat);
+      const list=chat.pinned?pinned:recent;
+      const next=list.children[chat.pinned?pinnedCount++:recentCount++] ?? null;
+      if(entry.row===next)continue;
+      if(entry.row.isConnected)list.moveBefore(entry.row,next);
+      else list.insertBefore(entry.row,next);
+    }
+    $('pinnedSection').hidden=pinnedCount===0;
+    $('recentHeading').hidden=pinnedCount===0 || recentCount===0;
+  };
+}

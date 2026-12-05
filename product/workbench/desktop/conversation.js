@@ -12,6 +12,8 @@ import { enhanceReport } from './report-preview.js';
 import { createRichRenderer } from './markdown.mjs';
 import { $, esc, call, state, selected, action, notice, byId, botFace, avatar, chart, modeLabels, botEngine, botConnection, avatarState, syncActivityAvatars } from "./view-elements.js";
 export function conversationView({editor, panel, openSettings, schedule, checkImageInput}) {
+  const authorSize = 56;
+  $('thread').style.setProperty('--author-size', authorSize + 'px');
   let delivery, previewRevision=0;
   const expandedLogs = new Set();
   const liveChoices = new Map(), closedErrors = new Set();
@@ -148,7 +150,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
           }))));
         } else body.append(renderMarkdown(m.body));
       }
-      if (byId(id)) el.querySelector('small').prepend(botFace(id, 38, {animated: true, slot: 'message/'+c.id+'/'+m.seq}));
+      if (byId(id)) el.querySelector('small').prepend(botFace(id, authorSize, {animated: true, slot: 'message/'+c.id+'/'+m.seq}));
       const stamp = new Date(m.stamp),
         time = document.createElement('time');
       time.dateTime = stamp.toISOString();
@@ -557,7 +559,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
   function streamContents(el, id, text, phase) {
     el.dataset.actor = id;
     const name = document.createElement('small');
-    if (id) name.append(avatar(id, 40, 'live-author', avatarState(phase, state.live.find((l) => l.bot === id)?.label)));
+    if (id) name.append(avatar(id, authorSize, 'live-author', avatarState(phase, state.live.find((l) => l.bot === id)?.label)));
     name.append(byId(id)?.name || '群聊');
     const body = document.createElement('div');
     body.className = 'stream-text message-body';

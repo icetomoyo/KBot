@@ -1,3 +1,4 @@
+import {chatList} from './chat-list.js';
 import {goalPanel} from './goal-panel.js';
 import {privateConversation} from './private-conversation.js';
 import { softwareSettings } from './software-settings.js';
@@ -14,6 +15,7 @@ import {teamCenter} from './team-center.js';
 let serial=0,timer,collapsed=false;
 const sending = new Set();
 let locate;
+const renderChatList=chatList({switchChat,refresh});
 const forms=teamForms({refresh,switchChat,recommendCapabilities,hideComposer:()=>editor.hide(),
   openMessage:(chat,seq)=>{locate=seq?{chat,seq,until:0}:null;switchChat(chat);},
   previewFile:(chat,path)=>showDelivery(chat,path,()=>$('directory').open)});
@@ -67,46 +69,8 @@ function render() {
   $('profile').textContent = c.kind === 'group' ? '群聊资料与设置' : 'Bot 资料与设置';
   $('archivedChatHint').hidden=!c.archived;
   $('composer').hidden=$('profile').hidden=$('contextGauge').hidden=document.querySelector('.keyhint').hidden=!!c.archived;
-  const sidebarFocus = document.activeElement?.closest('.chat-row button')?.id;
-  for (const id of ['pinnedChats', 'recentList', 'head']) $(id).replaceChildren();
-  for (const g of state.chats) {
-    if (g.id === 'kbot') continue;
-    const row = document.createElement('div');
-    row.className = 'chat-row';
-    const btn = document.createElement('button');
-    btn.id = 'chat-' + g.id;
-    btn.setAttribute('aria-current', String(g.id === selected));
-    btn.className = 'chat' + (g.id === selected ? ' current' : '');
-    btn.append(chart(g, 54, 'sidebar/'+g.id));
-    const label = document.createElement('span');
-    const colleague=g.kind==='direct' && byId(g.id);
-    const waiting=state.waitingChats.includes(g.id) || colleague?.waitingForApproval;
-    label.textContent = g.title + (waiting ? ' · 等你确认' : colleague?.busy ? ' · 工作中' : '');
-    if(colleague?.lastActiveAt) btn.title='最近活跃 '+new Date(colleague.lastActiveAt).toLocaleString();
-    if (g.kind === 'direct' && state.bots.some((b) => b.id !== g.id && b.name === g.title)) {
-      label.replaceChildren(resultLabel(label.textContent, byId(g.id).role || '同事 · ' + g.id.slice(-6)));
-    }
-    btn.append(label);
-    if ((state.busyChats.includes(g.id) || colleague?.busy) && !waiting)
-      btn.classList.add('chat-busy');
-    btn.onclick = () => switchChat(g.id);
-    const pin = document.createElement('button');
-    pin.id = 'pin-' + g.id;
-    pin.className = 'pin-chat icon-btn-sm';
-    pin.title = (g.pinned ? '取消置顶' : '置顶') + '「' + g.title + '」';
-    pin.setAttribute('aria-label', pin.title);
-    pin.setAttribute('aria-pressed', String(g.pinned));
-    pin.innerHTML = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 3 6 6-3 1-4 4-1 4-7-7 4-1 4-4zM9 15l-6 6"/></svg>';
-    pin.onclick = action(async () => {
-      await call('setChatPinned', {id:g.id, pinned:!g.pinned});
-      await refresh();
-    });
-    row.append(btn,pin);
-    $(g.pinned ? 'pinnedChats' : 'recentList').append(row);
-  }
-  $('pinnedSection').hidden = !$('pinnedChats').childElementCount;
-  $('recentHeading').hidden = $('pinnedSection').hidden || !$('recentList').childElementCount;
-  if (sidebarFocus) $(sidebarFocus)?.focus({preventScroll:true});
+  renderChatList();
+  $('head').replaceChildren();
   center.badges(state.overviewBadge);
   if (center.visible()) { center.schedule({files:true}); return; }
   $('head').append(chart(c, 42, 'heading'));
@@ -169,6 +133,13 @@ function render() {
 }
 window.kbot.on((e) => {
   if(e.type?.startsWith('side_')) {privateChat.event(e);return;}
+  if (e.type === 'context_usage') {
+    if (state && e.chat === selected && $('speaker').dataset.chat === selected) {
+      state.contextUsage = e.usage;
+      renderContext();
+    }
+    return;
+  }
   if (e.type === 'open_team') {
     action(center.open)();
     return;

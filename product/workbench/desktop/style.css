@@ -853,6 +853,8 @@ aside > header {
 }
 
 #thread .message {
+  --author-gap: 8px;
+  --reply-indent: calc(var(--author-size) + var(--author-gap));
   margin: 18px 0 26px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -860,7 +862,7 @@ aside > header {
 .message small {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--author-gap, 8px);
   font-size: 13px;
   font-weight: 600;
   color: var(--text);
@@ -908,12 +910,12 @@ aside > header {
   color: var(--status-warn-text);
 }
 .message:not(.mine):not(.system) .message-body {
-  margin-left: 46px;
+  margin-left: var(--reply-indent);
 }
 .message .worklog,
 .message .reply-files,
 .research-sources {
-  margin-left: 46px;
+  margin-left: var(--reply-indent);
 }
 #thread .message.stream {
   border: 0;
@@ -1074,7 +1076,7 @@ aside > header {
 
 /* ---------- Worklog, Live Activity & Deliverables ---------- */
 .work-plan {
-  margin: 8px 0 10px 46px;
+  margin: 8px 0 10px var(--reply-indent, 0px);
   padding: 0 14px;
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -1307,7 +1309,7 @@ aside > header {
   animation: none;
 }
 #delta #activity {
-  margin: 4px 0 6px 46px;
+  margin: 4px 0 6px var(--reply-indent);
   color: var(--text);
   font-size: 13.5px;
   font-weight: 600;
@@ -1401,7 +1403,7 @@ aside > header {
 #delta #decisions {
   max-height: none;
   overflow: visible;
-  margin-left: 46px;
+  margin-left: var(--reply-indent);
   padding: 0;
   max-width: 520px;
 }

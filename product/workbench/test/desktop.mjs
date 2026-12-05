@@ -478,6 +478,7 @@ async function open() {
       features: [{ name: 'prefers-reduced-motion', value }],
     });
   evaluate.typeText = (text) => command('Input.insertText', { text });
+  evaluate.mouseButton=(type,point)=>command('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1});
   evaluate.findChat = async () => {
     for (const type of ['keyDown', 'keyUp'])
       await command('Input.dispatchKeyEvent', { type, modifiers: 2, key: 'k', code: 'KeyK', windowsVirtualKeyCode: 75 });
@@ -849,6 +850,14 @@ async function verifyOffline(ev) {
     waitFrame.resolve();
     await until(() => ev('!!document.querySelector("#delta #activity[data-phase=thinking]")'), '未显示供应商发出的思考信号');
     assert.ok(!await ev('document.querySelector("#thread").textContent.includes("fixture-private-thinking")'));
+    await ev.reduced('no-preference');
+    await assertPortraitMoves('#delta > small kbot-avatar[data-avatar-state=thinking]');
+    const authorBox = await ev(`(() => {
+      const face = document.querySelector('#delta > small kbot-avatar').getBoundingClientRect();
+      const text = document.querySelector('#delta #activity').getBoundingClientRect();
+      return {width:face.width, height:face.height, gap:text.left-face.right};
+    })()`);
+    assert.deepEqual(authorBox,{width:56,height:56,gap:8});
     await ev.capture('reply-thinking');
   } finally { waitFrame.resolve(); thinkFrame.resolve(); }
   await until(
@@ -887,6 +896,7 @@ async function verifyOffline(ev) {
   await idle();
   await until(() => ev('document.querySelector("#thread .message:last-child .worklog summary")?.textContent.includes("有思考信号 · 2 条进度说明")'), '最终回复没有保留工作经过');
   await assertPortraitMoves('#thread .message:last-child small kbot-avatar[data-avatar-state=idle]');
+  assert.equal(await ev('document.querySelector("#thread .message:last-child small kbot-avatar").getBoundingClientRect().width'),56);
   assert.ok(await ev('document.querySelectorAll("#thread .message").length === 2 && document.querySelector("#thread .worklog").open'));
   assert.ok(await ev('document.querySelector("#thread .worklog").innerText.includes("笔记已核对，接下来整理行动项。") && !document.querySelector("#thread").textContent.includes("fixture-private-thinking")'));
   await assert.rejects(stat(minutes));
@@ -1708,6 +1718,21 @@ async function verifyOffline(ev) {
   await ev.press('Enter');
   try {
     await until(() => ev('document.querySelector("#delta .stream-text h2")?.textContent==="工作台阅读体验" && !!document.querySelector("#delta table td")'), '流式表格未渲染');
+    const target=JSON.stringify('chat-'+ids.writer);
+    const point=await ev(`(() => {
+      const btn=document.getElementById(${target});
+      btn.scrollIntoView({block:'center',behavior:'instant'});
+      const r=btn.getBoundingClientRect();
+      return {x:r.x+r.width/2,y:r.y+r.height/2};
+    })()`);
+    await ev.mouseButton('mousePressed',point);
+    // Refresh the workbench between a real press and release while the stream is open.
+    await ev('document.getElementById("speaker").dispatchEvent(new Event("change"))');
+    await ev.mouseButton('mouseReleased',point);
+    await until(()=>ev('document.querySelector("#speaker").dataset.chat==='+JSON.stringify(ids.writer)
+      +' && document.getElementById('+target+').getAttribute("aria-current")==="true"'),'流式刷新吞掉了侧栏会话点击');
+    await click('primaryBot');
+    await until(()=>ev('document.querySelector("#delta .stream-text h2")?.textContent==="工作台阅读体验"'),'切回后未续显流式回复');
   } finally { finishRichReply.resolve(); }
   await until(() => ev('document.querySelector("#thread .message:last-child .message-body summary")?.textContent==="查看依据"'), '定版消息未保留 HTML 折叠内容');
   await btn('#thread .message:last-child .message-body summary', '查看依据');
