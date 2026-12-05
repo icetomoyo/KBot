@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, lstatSync, realpathSync } from 'node:fs';
 import { skillResource } from './skill-resources.mjs';
 import { schema } from './local-tools.mjs';
-import { readablePathGuard, workspacePathGuard } from './path-policy.mjs';
+import { readablePathGuard } from './path-policy.mjs';
 import { documentTool } from './document-tools.mjs';
 import { isOfficeDocument } from './document-extract.mjs';
 
@@ -158,9 +158,8 @@ export function turnRunner({ root, s, auth, active, liveSpeaker, speakerEvent, g
       if(info?.isFile() && info.nlink===1 && realpathSync.native(path)===path && skillResource(catalog,workspace,input,path))return path;
     }
     const assertPath=(input,write=false)=>checkAudience(installedResource(input,write,false) ?? guard(input),input,write);
-    const hostGuard=workspacePathGuard(workspace,privatePaths);
     function assertHostPath(input,write=false,recursive=false) {
-      return checkAudience(installedResource(input,write,recursive) ?? hostGuard(input,recursive),input,write);
+      return checkAudience(installedResource(input,write,recursive) ?? guard(input,recursive),input,write);
     }
     const toolContext = {
       directUser:isDirectUserTurn(ctx,b),

@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { openStore } from '../../core/store.mjs';
-import { workspacePathGuard, workbenchPrivatePaths } from '../../core/path-policy.mjs';
+import { readablePathGuard, workspacePathGuard, workbenchPrivatePaths } from '../../core/path-policy.mjs';
 import { getAvailableProviderNames } from '@kodax-ai/kodax/llm';
 import { openWorkbenchHost } from './host.mjs';
 import { profileAdapter } from './host-settings.mjs';
-import { closeHost } from './host-turn.mjs';
+import { closeHost, runHostTurn } from './host-turn.mjs';
+import { nativeTools } from './native-tools.mjs';
+import { shellOutput } from './shell-output.mjs';
 
 test('私聊绑定在工作台和 Host 重启后续接；同事的临时回合独立并在失败后清理', async () => {
   const root=await mkdtemp(join(tmpdir(),'kbot-host-sessions-'));
@@ -131,6 +133,123 @@ test('v2 原生 read 支持指定的外部项目，禁止读数据库和递归�
     server.closeAllConnections();
     await new Promise(done=>server.close(done));
     await rm(root,{recursive:true,force:true,maxRetries:5});
+  }
+});
+
+test('path:read 同步守卫拦截 glob/grep/read 的私有子文件、硬链接、越界链接与跨受众文件，放行本轮脱敏日志', {timeout:30000}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kbot-host-path-read-'));
+  const workspace = join(root, 'bots', 'reader', 'workspace');
+  const outside = join(root, 'outside');
+  const database = join(root, 'workbench.sqlite');
+  const runOutputDir = join(root, 'kodax-host', 'run-output', 'run-fixture');
+  const okFile = join(workspace, 'ok.txt');
+  const nestedAuth = join(workspace, 'sub', 'auth.json');
+  const hardlinkFile = join(workspace, 'alias.txt');
+  const foreignFile = join(workspace, 'foreign.txt');
+  const escapeLink = join(workspace, 'sub', 'escape');
+  const otherLogFile = join(runOutputDir, 'untracked.txt');
+  await mkdir(join(workspace, 'sub'), { recursive: true });
+  await mkdir(outside, { recursive: true });
+  await mkdir(runOutputDir, { recursive: true });
+  await writeFile(okFile, 'ALLOWED_MARKER');
+  await writeFile(nestedAuth, 'NESTED_AUTH_SECRET');
+  await writeFile(database, 'DB_HARDLINK_SECRET');
+  await link(database, hardlinkFile);
+  await writeFile(foreignFile, 'FOREIGN_SECRET');
+  await writeFile(join(outside, 'outside.txt'), 'OUTSIDE_SECRET');
+  await symlink(root, escapeLink, process.platform === 'win32' ? 'junction' : 'dir');
+  await writeFile(otherLogFile, 'UNTRACKED_LOG_SECRET');
+
+  const logs = shellOutput(runOutputDir, runOutputDir, s => s);
+  await logs.mcpResult('ALLOWED_LOG_CONTENT\n' + 'x'.repeat(20000));
+  const allowedLogFile = join(runOutputDir, 'mcp-1.txt');
+  assert.equal(logs.allows(allowedLogFile), true);
+
+  const calls = [
+    ['glob', { path: workspace, pattern: '**/*' }],
+    ['grep', { path: workspace, pattern: 'SECRET|ALLOWED_MARKER' }],
+    ['read', { path: hardlinkFile }],
+    ['read', { path: foreignFile }],
+    ['read', { path: allowedLogFile, offset: 1, limit: 1 }],
+    ['grep', { path: allowedLogFile, pattern: 'ALLOWED_LOG_CONTENT' }],
+    ['read', { path: otherLogFile }],
+    ['glob', { path: workspace, pattern: '../outside/*' }],
+    ['glob', { path: workspace, pattern: '{ok.txt,../outside/*}' }],
+    ['glob', { path: workspace, pattern: join(outside, '*').replaceAll('\\', '/') }],
+  ];
+  const results = [];
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks));
+    const receipts = body.messages.filter(m => m.role === 'tool');
+    const which = receipts.length;
+    const done = which >= calls.length;
+    if (done) results.push(...receipts.map(m => m.content));
+    const call = !done && {
+      index: 0, id: 'pr-' + which, type: 'function',
+      function: { name: calls[which][0], arguments: JSON.stringify(calls[which][1]) },
+    };
+    const frame = (delta, finish_reason = null) => 'data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + '\n\n';
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(frame(done ? { content: '完成' } : { tool_calls: [call] }) + frame({}, done ? 'stop' : 'tool_calls') + 'data: [DONE]\n\n');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  let host;
+  t.after(async () => {
+    await host?.close();
+    server.closeAllConnections();
+    await new Promise(done => server.close(done));
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+  host = await openWorkbenchHost(root);
+  const provider = {
+    name: 'kbot-path-read-loop', model: 'fixture', protocol: 'openai',
+    baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1',
+  };
+  await host.command('provider.custom.upsert', { provider });
+  await host.command('provider.key.set', { provider: provider.name, key: 'loopback-fixture' });
+
+  const guard = readablePathGuard(workspace, workbenchPrivatePaths(root));
+  const canonicalForeign = guard(foreignFile);
+  const turn = {
+    workspace,
+    bot: { id: 'reader', name: '读者' },
+    tools: [{ name: 'glob' }, { name: 'grep' }, { name: 'read' }],
+    logs,
+    assertHostPath(candidate, write, recursive) {
+      const actual = guard(candidate, recursive);
+      if (actual === canonicalForeign) throw Object.assign(Error('跨受众文件'), { code: 'E_PATH_AUDIENCE' });
+      return actual;
+    },
+  };
+  await host.withSession(turn, { tools: ['glob', 'grep', 'read'] }, async ({ client, command, sessionId }) => {
+    await command('session.settings.update', { sessionId, patch: { provider: provider.name, model: 'fixture', permissionMode: 'full-access' } });
+    const { input } = await command('input.submit', { sessionId, text: '检查路径守卫' });
+    const { run } = await client.call('run.wait', { runId: input.runId, timeoutMs: 20000 });
+    assert.equal(run.outcome?.status, 'completed', JSON.stringify(run.outcome));
+  });
+
+  assert.equal(results.length, calls.length);
+  // 0: glob workspace — only ok.txt admitted
+  assert.match(results[0], /ok\.txt/);
+  assert.doesNotMatch(results[0], /auth\.json|alias\.txt|foreign\.txt|workbench\.sqlite|outside\.txt/);
+  // 1: grep workspace — only ALLOWED_MARKER matched, no secrets leaked
+  assert.match(results[1], /ALLOWED_MARKER/);
+  assert.doesNotMatch(results[1], /NESTED_AUTH_SECRET|DB_HARDLINK_SECRET|FOREIGN_SECRET|OUTSIDE_SECRET/);
+  // 2 & 3: read hardlink and cross-audience denied
+  assert.doesNotMatch(results[2], /DB_HARDLINK_SECRET/);
+  assert.doesNotMatch(results[3], /FOREIGN_SECRET/);
+  // 4 & 5: read and grep on allowed per-turn log succeed
+  assert.match(results[4], /ALLOWED_LOG_CONTENT/);
+  assert.match(results[5], /ALLOWED_LOG_CONTENT/);
+  // 6: untracked file in log directory denied
+  assert.doesNotMatch(results[6], /UNTRACKED_LOG_SECRET/);
+  // 7, 8, 9: glob escaping / brace escaping / absolute pattern rejected by SDK toolGlob
+  for (const idx of [7, 8, 9]) {
+    assert.match(results[idx], /\[Tool Error\] glob:/i);
+    assert.doesNotMatch(results[idx], /outside\.txt/);
   }
 });
 
@@ -316,4 +435,95 @@ test('syncConnection 省略虚假 apiKeyEnv，统一 kbot-connection-<hash> 命�
   const afterRun = (await hostSettings.query('provider.custom.list')).items;
   assert.deepEqual(afterRun.map(i => i.name), [route]);
   assert.equal(afterRun[0].apiKeyEnv, undefined);
+});
+
+test('undo 在 tool:before 直接按 call.targetPath 校验写权限，拒绝前不触发审批，放行后仍向 receipt.completed 回传恢复路径', { timeout: 20000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kbot-host-undo-target-'));
+  const workspace = join(root, 'bots', 'writer', 'workspace');
+  const target = join(workspace, 'draft.txt');
+  await mkdir(workspace, { recursive: true });
+  await writeFile(target, 'v1\n');
+
+  let allowUndoWrite = false;
+  let step = 0;
+  const results = [];
+  const calls = [
+    ['edit', { path: target, old_string: 'v1', new_string: 'v2' }],
+    ['undo', {}],
+    ['undo', {}],
+  ];
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks));
+    const last = body.messages.at(-1);
+    if (last.role === 'tool') {
+      results.push(last.content);
+      if (results.length === 2) allowUndoWrite = true;
+    }
+    const call = calls[step++];
+    const delta = call
+      ? { tool_calls: [{ index: 0, id: 'u-' + step, type: 'function', function: { name: call[0], arguments: JSON.stringify(call[1]) } }] }
+      : { content: '已核对撤销' };
+    const frame = (delta, finish_reason = null) => 'data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + '\n\n';
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(frame(delta) + frame({}, call ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(done => server.close(done));
+    await closeHost(root);
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  const guard = readablePathGuard(workspace, workbenchPrivatePaths(root));
+  const canonicalTarget = guard(target);
+  const undoAdmits = [];
+  const completedPaths = [];
+  const tools = nativeTools().filter(tool => ['edit', 'undo'].includes(tool.name)).map(tool => ({
+    ...tool,
+    admit: async () => {
+      if (tool.name === 'undo') undoAdmits.push(allowUndoWrite);
+      return {
+        completed(_result, restoredPath) {
+          if (tool.name === 'undo') completedPaths.push(restoredPath);
+        },
+        failed() {},
+      };
+    },
+  }));
+
+  const connection = {
+    id: 'undo-fixture',
+    provider: 'custom',
+    protocol: 'openai',
+    baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1',
+    model: 'fixture',
+    apiKey: 'fixture-key',
+  };
+  const reply = await runHostTurn({
+    workbenchRoot: root,
+    workspace,
+    bot: { id: 'writer', name: '作者', mode: 'full-access' },
+    connection,
+    messages: [{ role: 'user', content: '编辑后测试撤销守卫' }],
+    tools,
+    assertHostPath(candidate, write, recursive) {
+      const actual = guard(candidate, recursive);
+      if (write && actual === canonicalTarget && step >= 2 && !allowUndoWrite) {
+        throw Object.assign(Error('随单材料只读，请另存结果。'), { code: 'E_READONLY_PATH' });
+      }
+      return actual;
+    },
+    signal: AbortSignal.timeout(15000),
+  }, 'kbot-undo-fixture', '你是作者。', (error) => error?.code === 'E_READONLY_PATH' ? '随单材料只读，请在自己的工作目录另存结果。' : '工具失败');
+
+  assert.equal(reply, '已核对撤销');
+  assert.equal(results.length, 3);
+  assert.match(results[1], /只读/);
+  assert.deepEqual(undoAdmits, [true], '被 tool:before 拦截的 undo 不得进入 admit/审批流程');
+  assert.deepEqual(completedPaths, [canonicalTarget], 'undo 放行后应将 call.targetPath 回传给 receipt.completed');
+  assert.equal(await readFile(target, 'utf8'), 'v1\n');
 });

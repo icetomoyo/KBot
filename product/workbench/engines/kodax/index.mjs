@@ -2,8 +2,7 @@ import { createHash } from 'node:crypto';
 import { reportUsage } from './token-usage.mjs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, dirname, isAbsolute, relative, sep } from 'node:path';
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { join, isAbsolute, relative, sep } from 'node:path';
 import { classifyBashCommand, isBashReadCommandAutoAllowed } from '@kodax-ai/kodax/coding';
 import { runHostTurn } from './host-turn.mjs';
 export { closeHost, resetSession } from './host-turn.mjs';
@@ -24,41 +23,17 @@ export const id = 'kodax';
 export const name = 'KodaX';
 export const capabilities = { providerManaged: true, supportsImages: true, reasoningEfforts: ['off','low','medium','high'] };
 
-// Git discovers repositories above cwd and some local configs invoke external programs.
-function localStatus(workspace, guard) {
-  if (['GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE','GIT_COMMON_DIR','GIT_CONFIG_PARAMETERS'].some(k => process.env[k])) return false;
-  // Only inspect configuration names; credential and HTTP option values stay private.
-  const count = Number(process.env.GIT_CONFIG_COUNT || 0);
-  if (!Number.isSafeInteger(count) || count < 0 || count > 256) return false;
-  for (let i = 0; i < count; i++)
-    if (!/^(?:safe\.directory|core\.autocrlf|credential\.|http\.|protocol\.|url\.)/i.test(process.env['GIT_CONFIG_KEY_' + i] || '')) return false;
-  const root = guard('.');
-  for (let dir = root; ; dir = dirname(dir)) {
-    const git = join(dir, '.git');
-    const info = lstatSync(git, { throwIfNoEntry: false });
-    if (info) {
-      if (dir !== root || !info.isDirectory() || info.isSymbolicLink()) return false;
-      const config = readFileSync(guard(join(git, 'config')), 'utf8');
-      return !/\[\s*(?:include|filter|submodule|diff)|^\s*(?:fsmonitor|worktree|attributesfile)\s*=/im.test(config)
-        && !existsSync(join(git, 'config.worktree')) && !existsSync(join(root, '.gitmodules'));
-    }
-    if (dirname(dir) === dir) return true;
-  }
-}
-
-// The SDK classifies shell syntax. Only literal workspace operands can be checked by KBot.
+// The SDK classifies shell syntax and guards Windows PATHEXT / git config.
+// Only literal workspace operands are checked by KBot against its path policy.
 export function classifyToolAction(tool, args, { workspace, assertPath } = {}) {
   if (!tool.native || tool.name !== 'run_command' || typeof args.command !== 'string') return tool.effect;
   const command = args.command.trim();
   if (!workspace || !assertPath || args.run_in_background || !/^[\p{L}\p{N}_. /-]+$/u.test(command) ||
       !isBashReadCommandAutoAllowed(command, workspace) || classifyBashCommand(command).level !== 'safe') return 'exec';
   const [program, ...tokens] = command.split(/ +/);
-  if (process.platform === 'win32' && program !== 'dir' &&
-      ['', ...(process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';')].some(ext => existsSync(join(workspace, program + ext))))
-    return 'exec';
   if (program === 'git') {
     if (!/^git status(?: --short| --branch| -sb)*$/.test(command)) return 'exec';
-    try { return localStatus(workspace, assertPath) ? 'read' : 'exec'; }
+    try { assertPath('.'); return 'read'; }
     catch { return 'exec'; }
   }
   if (!['ls','dir','pwd','cat','type'].includes(program)) return 'exec';

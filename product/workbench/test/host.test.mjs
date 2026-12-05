@@ -1,7 +1,7 @@
 import { fixtureTools } from './fixture-tools.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, stat } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, writeFile, readFile, stat, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { workbench } from '../core/workbench.mjs';
@@ -739,4 +739,85 @@ test('移除密钥后不可新选为 Bot/默认/裁判，已绑定 Bot 可保留
   } finally {
     await app.close();
   }
+});
+
+test('真实 Host 下 path:read 守卫阻止同事通过 glob/grep/read 触达私有硬链接、嵌套凭据与跨会话交付', { timeout: 30000 }, async t => {
+  const root = await profile();
+  const sharedDir = join(root, 'external-docs');
+  const kbotDelivery = join(sharedDir, 'kbot-only.md');
+  const publicDoc = join(sharedDir, 'public.md');
+  await mkdir(sharedDir, { recursive: true });
+  await writeFile(publicDoc, 'PUBLIC_DOC_MARKER');
+
+  let calls = [];
+  const outputs = [];
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks));
+    const last = body.messages.at(-1);
+    if (last.role === 'tool') outputs.push(last.content);
+    const next = calls.shift();
+    const delta = next
+      ? { tool_calls: [{ index: 0, id: 'call-' + outputs.length, type: 'function', function: { name: next[0], arguments: JSON.stringify(next[1]) } }] }
+      : { content: '核查完毕' };
+    const frame = (delta, finish_reason) => 'data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + '\n\n';
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' }).end(frame(delta, null) + frame({}, next ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n');
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  const app = workbench({ root, engines: await loadEngines(root) });
+  t.after(async () => {
+    await app.close();
+    server.closeAllConnections();
+    await new Promise(done => server.close(done));
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+  await app.ready;
+  const connection = await app.saveConnection({
+    name: 'local', model: 'fixture', protocol: 'openai',
+    baseUrl: 'http://127.0.0.1:' + server.address().port, apiKey: 'fixture-key-secret',
+  });
+  app.saveBot({ id: 'kbot', name: 'KBot', connection, mode: 'full-access' });
+  const peer = app.saveBot({ name: '协作者', connection, mode: 'full-access' });
+
+  // 1. KBot writes a private delivery inside external-docs so it belongs only to KBot's chat audience.
+  calls = [['write', { path: kbotDelivery, content: 'KBOT_PRIVATE_DELIVERY_SECRET' }]];
+  await app.run({ chat: 'kbot', text: '保存我的私聊交付' });
+  assert.equal(await readFile(kbotDelivery, 'utf8'), 'KBOT_PRIVATE_DELIVERY_SECRET');
+
+  // 2. Plant a hardlink to workbench.sqlite and a nested auth.json inside peer's workspace.
+  const peerWorkspace = join(root, 'bots', peer, 'workspace');
+  await mkdir(join(peerWorkspace, 'nested'), { recursive: true });
+  await writeFile(join(peerWorkspace, 'note.txt'), 'PEER_WORKSPACE_OK');
+  await writeFile(join(peerWorkspace, 'nested', 'auth.json'), 'NESTED_CREDENTIAL_SECRET');
+  const dbHardlink = join(peerWorkspace, 'db-copy.txt');
+  await link(join(root, 'workbench.sqlite'), dbHardlink);
+
+  // 3. Peer attempts glob/grep/read on its own workspace and on external-docs.
+  outputs.length = 0;
+  calls = [
+    ['glob', { path: peerWorkspace, pattern: '**/*' }],
+    ['grep', { path: peerWorkspace, pattern: 'PEER_WORKSPACE_OK|NESTED_CREDENTIAL_SECRET|SQLite' }],
+    ['read', { path: dbHardlink }],
+    ['glob', { path: sharedDir, pattern: '**/*' }],
+    ['grep', { path: sharedDir, pattern: 'PUBLIC_DOC_MARKER|KBOT_PRIVATE_DELIVERY_SECRET' }],
+    ['read', { path: kbotDelivery }],
+  ];
+  await app.run({ chat: peer, text: '核对可见文件' });
+
+  assert.equal(outputs.length, 6);
+  // Workspace glob/grep/read: only note.txt visible; db hardlink & nested auth.json blocked
+  assert.match(outputs[0], /note\.txt/);
+  assert.doesNotMatch(outputs[0], /auth\.json|db-copy\.txt/);
+  assert.match(outputs[1], /PEER_WORKSPACE_OK/);
+  assert.doesNotMatch(outputs[1], /NESTED_CREDENTIAL_SECRET|SQLite/);
+  assert.match(outputs[2], /工作台私有/);
+  // External dir glob/grep/read: public.md visible; kbot's private delivery excluded
+  assert.match(outputs[3], /public\.md/);
+  assert.doesNotMatch(outputs[3], /kbot-only\.md/);
+  assert.match(outputs[4], /PUBLIC_DOC_MARKER/);
+  assert.doesNotMatch(outputs[4], /KBOT_PRIVATE_DELIVERY_SECRET/);
+  assert.doesNotMatch(outputs[5], /KBOT_PRIVATE_DELIVERY_SECRET/);
+  assert.match(outputs[5], /共享交付|附件/);
 });

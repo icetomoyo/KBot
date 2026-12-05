@@ -105,8 +105,8 @@ export function workspacePathGuard(workspace, protectedPaths) {
 export function readablePathGuard(workspace, protectedPaths) {
   const guard = workspacePathGuard(workspace,protectedPaths);
   const denied = new Set([...protectedPaths,...protectedPaths.filter(p=>p.endsWith('.sqlite')).map(p=>p+'-journal')]);
-  return input => {
-    const actual = guard(input);
+  return (input, recursive = false) => {
+    const actual = guard(input, recursive);
     const info = lstatSync(actual, { bigint: true, throwIfNoEntry: false });
     if (info?.isFile() && info.nlink > 1n && Array.from(denied).some(d => containsIdentity(canonical(d), info)))
       throw deniedPath('E_PRIVATE_PATH', '工作台私有文件不可访问');

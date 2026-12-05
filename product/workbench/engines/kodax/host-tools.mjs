@@ -40,7 +40,7 @@ export function hostTools() {
           ? await tool.admit(input,undefined,false,{ask:(label,detail,step)=>{ask={label,detail,step};}})
           : {perform:()=>tool.execute(input)};
         if (!receipt) return '用户或授权策略拒绝了此动作。';
-        turn.receipts.set(call.toolId,{receipt,ask});
+        turn.receipts.set(call.toolId,{receipt,ask,targetPath:call.targetPath});
       } catch (error) {
         turn.signal?.throwIfAborted();
         return turn.redact(turn.toolFailure(error,tool.name));
@@ -61,7 +61,7 @@ export function hostTools() {
       const admission=turn?.receipts.get(ctx.toolCallId);
       if (!admission || turn.signal?.aborted) return '[Error] 本轮未获授权。';
       turn.receipts.delete(ctx.toolCallId);
-      const {receipt,ask}=admission;
+      const {receipt,ask,targetPath}=admission;
       const denied=checkCapabilities(turn,tool.name,input);
       if (denied) {receipt.failed?.(Error(denied),denied);return '[Error] '+denied;}
       if (ask) ask.step.approved=true;
@@ -77,7 +77,7 @@ export function hostTools() {
           }
           return tool.name==='mcp_call'?await turn.logs.mcpResult(text):turn.redact(text);
         }
-        const restoredPath=tool.name==='undo' ? [...ctx.backups.keys()].at(-1) : undefined;
+        const restoredPath=tool.name==='undo' ? targetPath : undefined;
         if (restoredPath) turn.assertHostPath(restoredPath,true);
         let manifest;
         const context={...ctx,reportToolProgress:undefined,recordToolResultArtifact:undefined};

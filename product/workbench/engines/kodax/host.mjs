@@ -1,5 +1,6 @@
 import { createHash,randomUUID } from 'node:crypto';
-import { isAbsolute, join, resolve, win32 } from 'node:path';
+import { statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { parseMcpCapabilityId } from '@kodax-ai/kodax/coding';
 import { createKodaXHost } from '@kodax-ai/kodax/runtime';
 import pkg from '../../package.json' with { type: 'json' };
@@ -32,22 +33,37 @@ export function checkCapabilities(turn,name,input) {
     }
   }
 }
-function checkTool(turn, {name,input}) {
+function checkTool(turn, {name,input,targetPath}) {
   if (!turn || turn.signal?.aborted) return '回合已结束。';
   if (!turn.tools.some(tool => tool.name===name)) return '本轮未开放该工具。';
   const denied=checkCapabilities(turn,name,input);
   if(denied)return denied;
   if (name==='bash' && (input.monitor || input.run_in_background)) return '工作台不支持跨回合监听，请在当前回合执行命令。';
-  if (name==='glob' && (isAbsolute(input.pattern ?? '') || win32.isAbsolute(input.pattern ?? '') ||
-      /(?:^|[\\/{,(|])\.\.(?:[\\/},)|]|$)/.test(input.pattern ?? ''))) return '文件匹配范围必须位于所选目录内。';
   if (typeof input.path==='string' && turn.logs?.inDirectory(input.path)) {
     if (['read','grep'].includes(name) && turn.logs.allows(input.path)) return;
     return '本轮工具日志只允许按原路径只读访问。';
   }
   if (writes.has(name) || ['read','grep','glob'].includes(name)) {
     if (!turn.assertHostPath) return '本轮没有可用的文件访问范围。';
-    try { turn.assertHostPath(input.path ?? '.',writes.has(name),name==='grep' || name==='glob'); }
+    const path=name==='undo' ? (targetPath ?? '.') : (input.path ?? '.');
+    try { turn.assertHostPath(path,writes.has(name),name==='grep' || name==='glob'); }
     catch (error) { return turn.toolFailure?.(error,name,null) || '文件路径超出本轮可读或可写范围。'; }
+  }
+}
+
+function checkPathRead(turn, { path, kind }) {
+  if (!turn || turn.signal?.aborted) return '回合已结束。';
+  if (typeof path !== 'string' || !path) return '文件路径无效。';
+  if (turn.logs?.inDirectory(path)) {
+    if (kind === 'file' && turn.logs.allows(path)) return;
+    return '本轮工具日志只允许按原路径只读访问。';
+  }
+  if (!turn.assertHostPath) return '本轮没有可用的文件访问范围。';
+  try {
+    const recursive = kind === 'directory' || !!statSync(path, { throwIfNoEntry: false })?.isDirectory();
+    turn.assertHostPath(path, false, recursive);
+  } catch (error) {
+    return turn.toolFailure?.(error, 'read', null) || '文件路径超出本轮可读或可写范围。';
   }
 }
 
@@ -58,6 +74,7 @@ export async function openWorkbenchHost(root, activate) {
   const host = await createKodaXHost({
     home: join(resolve(root),'kodax-host'),
     extensions: [api => {
+      api.hook('path:read', call => checkPathRead(turns.get(call.sessionId), call));
       api.hook('goal:before-continue',({sessionId})=>{
         const hold=turns.get(sessionId)?.goalHold;
         if(!hold || hold().length)return false;

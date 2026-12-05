@@ -125,7 +125,7 @@ async function execute(host,turn,instructions) {
         for (const item of view.items) {
           if (item.type==='user' && item.inputId) guidance?.delivered(item.inputId);
           if (item.runId!==runId) continue;
-          if (!outputLimit && item.notice?.kind==='retry' && /output budget reached|max_tokens|output token limit/i.test(item.text)) {
+          if (!outputLimit && item.notice?.code==='output_limit') {
             outputLimit=true;
             stop();
           }

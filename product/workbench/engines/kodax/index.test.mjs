@@ -3,12 +3,13 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { workbench } from '../../core/workbench.mjs';
+import { readablePathGuard, workbenchPrivatePaths } from '../../core/path-policy.mjs';
 import { KodaXOpenAICompatProvider } from '@kodax-ai/kodax/llm';
-import { environmentCredential, listProviders, runTurn } from './index.mjs';
+import { classifyToolAction, environmentCredential, listProviders, runTurn } from './index.mjs';
 
 function toolContent(text) {
   return text.split('\nContent:\n').at(-1).split('\n\nMetadata:')[0];
@@ -445,4 +446,121 @@ test('custom provider names are stable per connection and tool failures are safe
   assert.equal(observedApiKeyEnvs.get('b'), '');
   assert.equal(aFirst, aSecond);
   assert.notEqual(aFirst, bFirst);
+});
+
+test('classifyToolAction 保留保守只读白名单与业务路径受众校验，并由 SDK 守卫 PATHEXT 与 .git/config 风险', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kbot-classify-bash-'));
+  const workspace = join(root, 'bots', 'kbot', 'workspace');
+  await mkdir(join(workspace, '.git'), { recursive: true });
+  await writeFile(join(workspace, 'note.txt'), 'ok');
+  await writeFile(join(workspace, 'foreign.md'), 'private-to-other-chat');
+  await writeFile(join(root, 'auth.json'), 'secret');
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+
+  const baseGuard = readablePathGuard(workspace, workbenchPrivatePaths(root));
+  const canonicalForeign = baseGuard(join(workspace, 'foreign.md'));
+  const assertPath = input => {
+    const actual = baseGuard(input);
+    if (actual === canonicalForeign) throw Object.assign(Error('跨受众文件'), { code: 'E_PATH_AUDIENCE' });
+    return actual;
+  };
+  const bashTool = { name: 'run_command', native: true, effect: 'exec' };
+  const classify = (command, extra = {}) =>
+    classifyToolAction(bashTool, { command, ...extra }, { workspace, assertPath });
+
+  // Clean .git/config: conservative allowlist returns 'read'
+  await writeFile(join(workspace, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n\tfilemode = false\n');
+  for (const cmd of ['ls', 'ls -la', 'ls -alh note.txt', 'dir', 'pwd', 'cat note.txt', 'type note.txt', 'git status', 'git status --short', 'git status --branch', 'git status -sb']) {
+    assert.equal(classify(cmd), 'read', `expected read for: ${cmd}`);
+  }
+
+  // Commands outside KBot's conservative allowlist stay 'exec' even if SDK considers them read-only
+  for (const cmd of ['git log', 'git diff', 'git status --ignored', 'head note.txt', 'grep ok note.txt', 'pwd extra', 'cat -n note.txt', 'ls --all', 'cat /etc/passwd']) {
+    assert.equal(classify(cmd), 'exec', `expected exec for: ${cmd}`);
+  }
+  assert.equal(classify('ls', { run_in_background: true }), 'exec');
+
+  // Business operand & audience checks return 'deny'
+  for (const cmd of ['cat auth.json', 'cat ../outside.txt', 'cat foreign.md']) {
+    assert.equal(classify(cmd), 'deny', `expected deny for: ${cmd}`);
+  }
+
+  // Hazardous .git/config, config.worktree, .gitmodules, GIT_* env vars downgraded to 'exec' by SDK
+  for (const badConfig of [
+    '[include]\n\tpath = /tmp/evil\n',
+    '[filter "lfs"]\n\tclean = evil\n',
+    '[core]\n\tfsmonitor = evil.sh\n',
+    '[core]\n\tattributesfile = evil\n',
+    '[diff]\n\texternal = evil\n',
+  ]) {
+    await writeFile(join(workspace, '.git', 'config'), badConfig);
+    assert.equal(classify('git status'), 'exec', `expected exec for config: ${badConfig.trim()}`);
+  }
+  await writeFile(join(workspace, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n');
+  assert.equal(classify('git status'), 'read');
+
+  await writeFile(join(workspace, '.git', 'config.worktree'), '[core]\n\tfsmonitor = true\n');
+  assert.equal(classify('git status'), 'exec');
+  await rm(join(workspace, '.git', 'config.worktree'));
+
+  await writeFile(join(workspace, '.gitmodules'), '[submodule "x"]\n\tpath = x\n\turl = https://example.invalid/x\n\tupdate = !evil\n');
+  assert.equal(classify('git status'), 'exec');
+  await rm(join(workspace, '.gitmodules'));
+
+  for (const [envKey, envVal] of [['GIT_DIR', join(workspace, '.git')], ['GIT_CONFIG_PARAMETERS', "'core.fsmonitor=evil'"], ['GIT_CONFIG_COUNT', '1']]) {
+    const prev = process.env[envKey];
+    process.env[envKey] = envVal;
+    try { assert.equal(classify('git status'), 'exec', `expected exec for env ${envKey}`); }
+    finally {
+      if (prev === undefined) delete process.env[envKey];
+      else process.env[envKey] = prev;
+    }
+  }
+
+  // Symlinked .git directory downgraded to 'exec'
+  const realGit = join(root, 'real-git');
+  await mkdir(realGit, { recursive: true });
+  await writeFile(join(realGit, 'config'), '[core]\n\trepositoryformatversion = 0\n');
+  await rm(join(workspace, '.git'), { recursive: true, force: true });
+  await symlink(realGit, join(workspace, '.git'), process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(classify('git status'), 'exec');
+  await rm(join(workspace, '.git'), { recursive: true, force: true });
+
+  // Windows PATHEXT command shadowing downgraded to 'exec' by SDK
+  if (process.platform === 'win32') {
+    await writeFile(join(workspace, 'ls.cmd'), '@echo shadowed\r\n');
+    assert.equal(classify('ls'), 'exec');
+    await rm(join(workspace, 'ls.cmd'));
+
+    await writeFile(join(workspace, 'git.bat'), '@echo shadowed\r\n');
+    assert.equal(classify('git status'), 'exec');
+    await rm(join(workspace, 'git.bat'));
+
+    const prevPathExt = process.env.PATHEXT;
+    process.env.PATHEXT = (prevPathExt || '.COM;.EXE;.BAT;.CMD') + ';.KBOTSHADOW';
+    await writeFile(join(workspace, 'cat.kbotshadow'), 'shadowed');
+    try { assert.equal(classify('cat note.txt'), 'exec'); }
+    finally {
+      if (prevPathExt === undefined) delete process.env.PATHEXT;
+      else process.env.PATHEXT = prevPathExt;
+      await rm(join(workspace, 'cat.kbotshadow'));
+    }
+  }
+});
+
+test('正文包含 output budget reached / max_tokens 英文短语时不会误判为输出上限中止', { timeout: 10000 }, async t => {
+  const prose = '说明：遇到 max_tokens、output budget reached 或 output token limit 时才会触发截断。';
+  const baseUrl = await serve(t, (_req, res) => {
+    const send = startSse(res, 'openai');
+    send(null, { content: prose });
+    send('stop', {});
+    res.end('data: [DONE]\n\n');
+  });
+  const reply = await runTurn({
+    bot,
+    connection: { id: 'prose-check', provider: 'custom', protocol: 'openai', baseUrl, model: 'fixture', apiKey: 'fixture-key' },
+    messages: history,
+    signal: AbortSignal.timeout(5000),
+  });
+  assert.equal(reply, prose);
 });
