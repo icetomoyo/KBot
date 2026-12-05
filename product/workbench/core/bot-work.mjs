@@ -53,7 +53,7 @@ export function deliveryInfo(path,guard,redact) {
 }
 
 // One entry per named participant, independent of model turns, tools and engines.
-export function botWork(store, clock, redact, guard) {
+export function botWork(store, clock, redact, guard, safeChatText) {
   store.db.exec(`CREATE TABLE IF NOT EXISTS bot_work(
     id TEXT PRIMARY KEY, chat TEXT NOT NULL REFERENCES chats(id), bot TEXT NOT NULL,
     origin TEXT NOT NULL, parent TEXT, requester TEXT, duty TEXT, state TEXT NOT NULL,
@@ -68,6 +68,8 @@ export function botWork(store, clock, redact, guard) {
     CREATE INDEX IF NOT EXISTS bot_work_duty_runs ON bot_work(duty,started DESC) WHERE origin='duty';
     CREATE INDEX IF NOT EXISTS bot_work_duty_outputs ON bot_work(duty,ended DESC)
       WHERE outputs<>'[]' AND duty IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS bot_work_duty_reports ON bot_work(duty,bot,chat,ended)
+      WHERE state='已回复' AND duty IS NOT NULL;
     CREATE INDEX IF NOT EXISTS bot_work_reply ON bot_work(replySeq) WHERE replySeq IS NOT NULL;
     CREATE INDEX IF NOT EXISTS messages_author_seq ON messages(author,seq);
     CREATE INDEX IF NOT EXISTS files_path ON files(path);
@@ -216,14 +218,19 @@ export function botWork(store, clock, redact, guard) {
         status:['执行中','准备','待确认'].includes(step.status)?'中断，结果未知':redact(step.status).slice(0,30)}))};
   }
   function startDuty(d,previous){
-    const id=start({id:randomUUID(),chat:d.chat,bot:d.bot,origin:'duty',duty:d.id,goal:d.goal});
+    const id=start({id:randomUUID(),chat:d.chat,bot:d.bot,origin:'duty',duty:d.id,goal:safeChatText(d.goal)});
     if(previous)store.run('INSERT INTO duty_run_journal(work,stamp,previous) VALUES(?,?,?)',id,clock(),JSON.stringify(previous));
     return id;
+  }
+  function dutyReports({id,chat,bot}) {
+    return store.all(`SELECT ended,topic,summary FROM bot_work WHERE duty=? AND bot=? AND chat=?
+      AND state='已回复' ORDER BY ended DESC,rowid DESC LIMIT 3`,id,bot,chat)
+      .map(({ended,topic,summary})=>({ended,topic:safeChatText(topic),summary:safeChatText(summary)}));
   }
   function dutyIndex({id,chat,bot}) {
     const rows=store.all(`SELECT ended,topic,summary,outputs FROM bot_work WHERE duty=? AND bot=? AND chat=?
       AND state IN ('已回复','静默结束') AND outputs<>'[]' ORDER BY ended DESC,rowid DESC LIMIT 5`,id,bot,chat);
-    return rows.map(({ended,topic,summary,outputs})=>({ended,topic:topic.slice(0,120),summary:summary.slice(0,160),
+    return rows.map(({ended,topic,summary,outputs})=>({ended,topic:safeChatText(topic).slice(0,120),summary:safeChatText(summary).slice(0,160),
       files:JSON.parse(outputs).filter(path=>path.length<=512 && available(path)).slice(0,2)
         .map(path=>({name:win32.basename(path),path,outline:fileOutline(path,guard,redact)}))}));
   }
@@ -373,7 +380,7 @@ export function botWork(store, clock, redact, guard) {
       return result;
     });
   }
-  return {start,startDuty,interruption,checkpointDuty,finish,file,assertAudience,postFiles,audience,dutyIndex,
+  return {start,startDuty,interruption,checkpointDuty,finish,file,assertAudience,postFiles,audience,dutyIndex,dutyReports,
     inspect:(ctx,viewer,target)=>inspect(audience(ctx),viewer,target),
     selfIndex:(ctx,id,redact)=>selfIndex(audience(ctx),id,redact),
     roster:(bots,pending,details,ctx={})=>roster(bots,pending,details,audience(ctx)),

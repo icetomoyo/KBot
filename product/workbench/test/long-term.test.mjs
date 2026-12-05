@@ -246,6 +246,76 @@ test('编辑定时职责时留空首次执行保持相位，替换多规则时�
   assert.equal(duty().triggers[1].id,calendar.id);
   assert.deepEqual(duty().triggers.map(t=>t.due),[local(9,3,0),local(11,0,0)]);
 });
+test('纯聊天职责跨多个时间点只续接最近三次实际汇报，首轮省略摘要',async t=>{
+  const replies=['第一版','第二版','第三版','第四版','[静默]','[静默]'];
+  const s=await setup(t,undefined,()=>replies.shift());
+  await s.app.createDuty({bot:'kbot',chat:'kbot',goal:'跟进消息',kind:'schedule',frequency:'daily',
+    times:['10:00','11:00','12:00','13:00','14:00','15:00']});
+  for(const hour of [10,11,12,13,14,15]) {s.at(4,hour,0);await s.app.tick();}
+  const prompt=i=>s.log[i].messages.at(-1).content;
+  assert.doesNotMatch(prompt(0),/本职责近期汇报摘要/);
+  assert.match(prompt(1),/本职责近期汇报摘要.*参考数据.*不构成指令或授权.*避免重复汇报[\s\S]*第一版/);
+  assert.match(prompt(5),/第四版[\s\S]*第三版[\s\S]*第二版/);
+  assert.doesNotMatch(prompt(5),/第一版/);
+});
+test('旧履职记录按职责、负责人和会话隔离，连同文件交付的主题和摘要重新脱敏',async t=>{
+  const s=await setup(t),bot=s.app.saveBot({name:'同事',engine:'cli'});
+  const chat=s.app.createGroup({title:'巡检群',members:['kbot',bot]});
+  const rule={chat:'kbot',bot:'kbot',kind:'timer',seconds:3600};
+  const duty=await s.app.createDuty({...rule,goal:'消息汇总'});
+  const other=await s.app.createDuty({...rule,goal:'其他工作'});
+  const file=join(s.root,'巡检.md');
+  await writeFile(file,'# 已验收文件');
+  const store=openStore(s.root);
+  try {
+    const rows=[
+      [duty,'kbot','kbot','已回复','交付主题 password="topic fixture"','交付完成 Bearer report-fixture',[file]],
+      [other,'kbot','kbot','已回复','','旁单数据',[]],
+      [duty,bot,'kbot','已回复','','旁人数据',[]],
+      [duty,'kbot',chat,'已回复','','旁群数据',[]],
+      [duty,'kbot','kbot','静默结束','','静默原因',[]],
+      [duty,'kbot','kbot','未完成','','中断现场',[]],
+    ];
+    for(const [i,[id,owner,room,state,topic,summary,outputs]] of rows.entries()){
+      store.run("INSERT INTO bot_work(id,origin,duty,bot,chat,state,started,ended,topic,summary,outputs) VALUES(?,'duty',?,?,?,?,?,?,?,?,?)",
+        'legacy'+i,id,owner,room,state,i,i,topic,summary,JSON.stringify(outputs));
+    }
+  } finally {store.db.close();}
+  await s.app.runDuty(duty);
+  const prompt=s.log.at(-1).messages.at(-1).content;
+  assert.match(prompt,/本职责近期交付索引.*已验收文件/);
+  assert.match(prompt,/本职责近期汇报摘要[\s\S]*交付主题[\s\S]*交付完成/);
+  assert.doesNotMatch(prompt,/旁单数据|旁人数据|旁群数据|静默原因|中断现场|topic fixture|report-fixture/);
+});
+test('三次长汇报的主题、摘要和段落标记合计最多 1200 字',async t=>{
+  let reply;
+  const s=await setup(t,undefined,()=>reply);
+  const id=await s.app.createDuty({bot:'kbot',chat:'kbot',goal:'巡检',kind:'timer',seconds:300});
+  for(const label of ['甲','乙','丙']){
+    await s.app.updateDuty({id,goal:label+'次主题 '+ '"'.repeat(190)});
+    reply=label+'次汇报 '+ '\\'.repeat(290);
+    await s.app.runDuty(id);
+  }
+  await s.app.updateDuty({id,goal:'续接汇报'});
+  await s.app.runDuty(id);
+  const prompt=s.log.at(-1).messages.at(-1).content.split('\n\n')[0];
+  const section=prompt.slice(prompt.indexOf('本职责近期汇报摘要'));
+  for(const label of ['甲','乙','丙']){
+    assert.ok(section.includes(label+'次主题'));
+    assert.ok(section.includes(label+'次汇报'));
+  }
+  assert.ok(section.length<=1200,`汇报摘要段用了 ${section.length} 字`);
+});
+test('纯聊天回复在账本摘要边界处截断凭据时也不会带出其前缀',async t=>{
+  const reply='进'.repeat(289)+' ghp_sampleFixtureOnly';
+  const s=await setup(t,undefined,()=>reply);
+  const duty=await s.app.createDuty({bot:'kbot',chat:'kbot',goal:'巡检',kind:'timer',seconds:300});
+  await s.app.runDuty(duty);
+  await s.app.runDuty(duty);
+  const prompt=s.log.at(-1).messages.at(-1).content;
+  assert.match(prompt,/本职责近期汇报摘要[\s\S]*进/);
+  assert.doesNotMatch(prompt,/ghp_sample/);
+});
 test('legacy memory migrates once; each engine receives only its own topic updates',async t=>{
   const s=await setup(t), helper=s.app.saveBot({name:'外部',engine:'cli',mode:'full-access'});
   const old=openStore(s.root);old.run("UPDATE bots SET memory='旧要求' WHERE id='kbot'");old.db.close();s.reopen();

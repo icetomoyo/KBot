@@ -158,7 +158,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     return members.includes(actor) ? actor : target?.kind==='group' ? null : members[0] || 'kbot';
   }
   const hasSkillRef=v=>v.parts?.some(p=>p.kind==='skill');
-  const work = botWork(s,clock,auth.redact,dataGuard);
+  const work = botWork(s,clock,auth.redact,dataGuard,safeChatText);
   recoverInterruptedTurns(s);
   const workspaceFiles = conversationFiles(s,root,dataGuard,auth.redact);
   const search = desktopSearch(s,dataGuard,auth.redact);
@@ -669,7 +669,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
               delete assignment.question;
               assignments.pause(assignment,question,seq);
             } else {
-              work.finish(currentWork,'已回复',seq,reply);
+              work.finish(currentWork,'已回复',seq,scheduled ? safeChatText(reply) : reply);
               if(assignment) reportSeq=assignments.report(assignment,'已回复',reply,links.files);
             }
             assignments.queueSummary(currentWork);
