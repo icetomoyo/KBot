@@ -1,5 +1,7 @@
 import { open, stat } from 'node:fs/promises';
 import { basename, extname, isAbsolute } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import plist from 'simple-plist';
 import { officeType } from './file-types.js';
 
 const imageTypes = {
@@ -44,19 +46,55 @@ export async function describePath(path) {
     await f.close();
   }
 }
-export function clipboardPaths(clipboard) {
-  if (process.platform !== 'win32') return [];
-  const formats = clipboard.availableFormats();
-  if (formats.includes('CF_HDROP')) {
-    const bytes = clipboard.readBuffer('CF_HDROP');
-    if (bytes.length >= 20 && bytes.readUInt32LE(16))
-      return bytes
-        .subarray(bytes.readUInt32LE(0))
-        .toString('utf16le')
-        .split('\0')
-        .filter(isAbsolute);
+function localPath(value, platform) {
+  if (typeof value !== 'string') return '';
+  if (/^file:\/\//i.test(value)) {
+    try { value = fileURLToPath(value, {windows: platform === 'win32'}); }
+    catch { return ''; }
   }
-  if (formats.includes('FileNameW'))
-    return clipboard.readBuffer('FileNameW').toString('utf16le').split('\0').filter(isAbsolute);
-  return [];
+  const absolute = platform === 'win32' ? /^(?:[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/i : /^\//;
+  return absolute.test(value) && !value.includes('\0') ? value : '';
+}
+
+function uriPaths(bytes, platform) {
+  return [...new Set(bytes.toString('utf8').split(/\r?\n/).map(line => localPath(line.trim(), platform)).filter(Boolean))];
+}
+
+export function pastedPaths(text = '', uriList = '', platform = process.platform) {
+  const uris = uriPaths(uriList, platform);
+  if (uris.length) return uris;
+  const paths = text.trim().split(/\r?\n/).map(line => localPath(line.trim().replace(/^"(.*)"$/, '$1'), platform));
+  return paths.every(Boolean) ? [...new Set(paths)] : [];
+}
+
+export function clipboardPaths(clipboard, platform = process.platform) {
+  const valid = paths => [...new Set(paths.map(path => localPath(path, platform)).filter(Boolean))];
+  const uris = uriPaths(clipboard.readBuffer('text/uri-list'), platform);
+  if (uris.length) return uris;
+  if (platform === 'linux') return uriPaths(clipboard.readBuffer('x-special/gnome-copied-files'), platform);
+  if (platform === 'darwin') {
+    const bytes = clipboard.readBuffer('NSFilenamesPboardType');
+    if (bytes.length && bytes.length < 4 * 1024 * 1024) {
+      try {
+        const list = plist.parse(bytes);
+        const paths = Array.isArray(list) ? valid(list) : [];
+        if (paths.length) return paths;
+      } catch { /* Some producers only provide public.file-url. */ }
+    }
+    return uriPaths(clipboard.readBuffer('public.file-url'), platform);
+  }
+  if (platform !== 'win32') return [];
+  const bytes = clipboard.readBuffer('CF_HDROP');
+  if (bytes.length >= 20 && bytes.readUInt32LE(16)) {
+    const offset = bytes.readUInt32LE(0);
+    if (offset >= 20 && offset < bytes.length) {
+      const paths = valid(bytes.subarray(offset).toString('utf16le').split('\0'));
+      if (paths.length) return paths;
+    }
+  }
+  // Electron reads named formats. Explorer's standard CF_HDROP is numeric (15),
+  // and its legacy FileNameW companion contains only the first item.
+  const first = valid(clipboard.readBuffer('FileNameW').toString('utf16le').split('\0'));
+  const paths = valid(clipboard.readFileDropList?.() ?? []);
+  return paths.length ? paths : first;
 }

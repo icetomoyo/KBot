@@ -14,10 +14,11 @@ import {
   shell,
 } from 'electron';
 import { spawn } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { opensWithSystemApp } from './file-types.js';
 import { join } from 'node:path';
-import { describePath, clipboardPaths } from './file-references.mjs';
+import { describePath, clipboardPaths, pastedPaths } from './file-references.mjs';
 import { webLink } from './web-link.mjs';
 import { approvalInbox } from './approval-inbox.mjs';
 const src = (p) => fileURLToPath(new URL(p, import.meta.url));
@@ -193,8 +194,21 @@ async function start() {
     if (op === 'pickFolder')
       return (await dialog.showOpenDialog(win, { properties: ['openDirectory'], defaultPath: typeof args === 'string' ? args : undefined })).filePaths;
     if (op === 'clipboardRefs') {
-      const paths = clipboardPaths(clipboard);
+      // The desktop harness injects its own URI list, including the empty clipboard.
+      const fixture = process.env.KBOT_TEST_CLIPBOARD;
+      const mockUris = fixture ? await readFile(fixture) : null;
+      const source = mockUris
+        ? {readBuffer: name => name === 'text/uri-list' ? mockUris : Buffer.alloc(0)}
+        : {
+            readBuffer: name => clipboard.readBuffer(name),
+            readFileDropList: process.platform === 'win32'
+              ? (await import('./windows-file-drop.mjs')).readFileDropList : undefined,
+          };
+      const paths = clipboardPaths(source);
       if (paths.length) return { paths };
+      const textPaths = pastedPaths(args?.text, args?.uriList);
+      if (textPaths.length) return { paths: textPaths };
+      if (fixture || args?.readImage === false) return {};
       const img = clipboard.readImage();
       if (!img.isEmpty()) return { source: img.toDataURL() };
       return {};

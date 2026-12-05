@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { mkdir, mkdtemp, readFile, realpath, writeFile, stat, link, unlink, rm, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { sourceRuntime } from '../scripts/source-runtime.mjs';
 import JSZip from 'jszip';
 import {handoffFixture} from './desktop-handoffs.mjs';
@@ -27,10 +27,13 @@ const ids = {},
   requests = [];
 const handoffs=handoffFixture(root);
 const debate=debateFixture();
-const packagedExe = process.argv.slice(2).find(a=>!['--handoffs','--debate','--live-team','--room-owner','--room-mentions','--group-waves','--layout'].includes(a));
+const packagedExe = process.argv.slice(2).find(a=>!['--handoffs','--debate','--live-team','--room-owner','--room-mentions','--group-waves','--layout','--clipboard'].includes(a));
 const executable = packagedExe || await sourceRuntime();
 const appArgs = packagedExe ? [] : [fileURLToPath(new URL('..', import.meta.url))];
 const desktopEnv = { ...process.env, KBOT_WORKBENCH_HOME: root, KBOT_TEST_NO_NOTIFICATIONS: '1' };
+const clipboardFixture = join(root, 'test-clipboard.txt');
+await writeFile(clipboardFixture, '');
+desktopEnv.KBOT_TEST_CLIPBOARD = clipboardFixture;
 const fixtureUser=!liveTeam && process.env.KBOT_MANAGED_LIVE!=='1' ? await mkdtemp(join(tmpdir(),'kbot-desktop-skills-')) : null;
 const fixtureSkills=fixtureUser && join(fixtureUser,'.agents','skills');
 if(fixtureSkills) {
@@ -549,9 +552,9 @@ async function open() {
       Buffer.from(result.data, 'base64')
     );
   };
-  evaluate.dropFiles = async (files) => {
+  evaluate.dropFiles = async (files, selector = '#input') => {
     const { x, y } = await evaluate(
-      '(()=>{const b=document.querySelector("#input").getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}})()'
+      '(()=>{const b=document.querySelector('+JSON.stringify(selector)+').getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}})()'
     );
     for (const type of ['dragEnter', 'dragOver', 'drop'])
       await command('Input.dispatchDragEvent', {
@@ -565,7 +568,46 @@ async function open() {
     () => evaluate('!!document.querySelector("#speaker")?.dataset.chat'),
     '未显示 KBot'
   );
+  await evaluate('Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async()=>{},readText:async()=>"",read:async()=>[],write:async()=>{}}});true');
   return evaluate;
+}
+
+async function verifyClipboard(ev) {
+  async function paste(text, pathlessFile = false) {
+    await ev('(()=>{const d=new DataTransfer(); d.setData("text/plain",'+JSON.stringify(text)+');'+
+      (pathlessFile ? 'd.items.add(new File(["x"],"notes.txt"));' : '')+
+      'const input=document.querySelector("#input");input.replaceChildren();input.dispatchEvent(new ClipboardEvent("paste",{clipboardData:d,bubbles:true,cancelable:true}));})()');
+  }
+  await writeFile(clipboardFixture, [notes, root].map(p => pathToFileURL(p).href).join('\n'));
+  await paste('notes.txt', true);
+  await until(() => ev('!!document.querySelector("#input .ref-file") && !!document.querySelector("#input .ref-folder")'), '原生文件列表未生成文件和目录芯片');
+  await writeFile(clipboardFixture, '');
+  const local = join(root, '中文 空格.txt');
+  await writeFile(local, 'fixture');
+  await paste(pathToFileURL(local).href);
+  await until(() => ev('document.querySelector("#input .ref-file")?.dataset.reference === '+JSON.stringify(local)), '本地 URI 未转换为路径');
+  for (const value of ['普通文本', pathToFileURL(join(root, '不存在.txt')).href]) {
+    await paste(value);
+    await until(() => ev('document.querySelector("#input").textContent === '+JSON.stringify(value)), '粘贴原文未保留');
+  }
+  const image = join(root, '本地截图.png');
+  const png = await ev('document.createElement("canvas").toDataURL("image/png").split(",")[1]');
+  await writeFile(image, Buffer.from(png, 'base64'));
+  await paste('"' + image + '"');
+  await until(() => ev('!!document.querySelector("#input .ref-image img")'), '本地图片未生成缩略图');
+  await ev('document.querySelector("#input .ref-image .ref-label").click()');
+  assert.equal(await ev('document.querySelector("#imageViewer[open] #imageSourcePath")?.textContent'), image);
+  await ev('document.querySelector("#imageAsPath").click()');
+  await until(() => ev('document.querySelector("#input .ref-file")?.dataset.reference === '+JSON.stringify(image)), '图片未转为路径引用');
+  await ev('document.querySelector("#input .ref-file .ref-label").click()');
+  assert.equal(await ev('document.querySelector("#referencePath").value'), image);
+  await ev('document.querySelector("#pathText").click()');
+  assert.equal(await ev('document.querySelector("#input").textContent'), image);
+  for (const target of ['#thread','#input']) {
+    await ev('document.querySelector("#input").replaceChildren()');
+    await ev.dropFiles([notes, root], target);
+    await until(() => ev('!!document.querySelector("#input .ref-file") && !!document.querySelector("#input .ref-folder")'), target + ' 未接收拖入文件');
+  }
 }
 async function close() {
   socket?.close();
@@ -2415,10 +2457,15 @@ try {
   } else if (process.argv.includes('--debate')) await debate.verify(ev,until,baseUrl);
   else if (process.argv.includes('--group-waves')) await verifyGroupWaves(ev);
   else if (process.argv.includes('--layout')) await verifyLayout(ev,until,baseUrl);
+  else if (process.argv.includes('--clipboard')) await verifyClipboard(ev);
   else if (process.argv.includes('--room-mentions')) await verifyRoomMentions(ev);
   else if (process.argv.includes('--room-owner')) await verifyRoomOwner(ev);
   else if (process.argv.includes('--handoffs')) await handoffs.verify(ev,until,baseUrl);
-  else await verifyOffline(ev);
+  else {
+    await verifyClipboard(ev);
+    await ev('document.querySelector("#input").replaceChildren()');
+    await verifyOffline(ev);
+  }
 } catch (e) {
   console.error(logs);
   throw e;

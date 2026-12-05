@@ -407,7 +407,7 @@ const editor = composer({
   },
   manage: () => settings.open('extensions'),
   notice,
-  inspect: (ref) => openImage(ref.label, ref.data),
+  inspect: (ref, convert) => openImage(ref.label, ref.data, ref.sourcePath, convert),
   changed: () => {
     updateSendActions();
     checkImageInput();

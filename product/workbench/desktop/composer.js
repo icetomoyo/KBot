@@ -1,11 +1,6 @@
 import { officeType } from './file-types.js';
 import { pathReference } from './path-reference.js';
 const textNode = (text) => document.createTextNode(text);
-const pathList = (text) =>
-  text
-    .trim()
-    .split(/\r?\n/)
-    .map((s) => s.trim().replace(/^"(.*)"$/, '$1'));
 const isPath = (path) => /^(?:[a-z]:[\\/]|\\\\|\/)/i.test(path);
 
 async function imageRef(source, label) {
@@ -60,8 +55,8 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
     refs.set(chip, ref);
     const path = ref.kind === 'file' || ref.kind === 'folder';
     const mention=ref.kind==='bot' || ref.kind==='all';
-    if (!path) chip.title = mention ? ref.label : ref.value;
-    chip.dataset.reference = { skill: '/' + ref.value, mcp: '$' + ref.value, bot: '@' + ref.label, all:'@所有人' }[ref.kind] || ref.value;
+    if (!path) chip.title = mention ? ref.label : ref.sourcePath || ref.value;
+    chip.dataset.reference = { skill: '/' + ref.value, mcp: '$' + ref.value, bot: '@' + ref.label, all:'@所有人' }[ref.kind] || ref.sourcePath || ref.value;
     const label = document.createElement('button');
     label.type = 'button';
     label.className = 'ref-label';
@@ -78,6 +73,12 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
       img.alt = '';
       label.prepend(img);
     }
+    function replace(value) {
+      if (!input.contains(chip)) return;
+      const r = document.createRange();
+      r.selectNode(chip);
+      put([value], r);
+    }
     if (path && (editable || !kind)) {
       label.setAttribute('aria-haspopup', 'dialog');
       label.setAttribute('aria-controls', 'pathReference');
@@ -85,13 +86,11 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
       label.setAttribute('aria-label', (editable ? '编辑' : '查看') + '引用路径：' + ref.label);
       label.onclick = () => {
         hide();
-        paths.open(label, ref, editable ? value => {
-          if (!input.contains(chip)) return;
-          const r = document.createRange();
-          r.selectNode(chip);
-          put([value], r);
-        } : null);
+        paths.open(label, ref, editable ? replace : null);
       };
+    } else if (ref.kind === 'image' && editable) {
+      label.onclick = () => inspect(ref, ref.sourcePath && (() =>
+        replace({kind:'file', label:ref.label, value:ref.sourcePath})));
     } else {
       label.onclick = () => open ? open(ref) : ref.kind === 'image' ? inspect(ref) : notice(ref.value);
     }
@@ -155,7 +154,7 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
     return out;
   }
   function set(items = []) {
-    input.closest('#composer')?.classList.remove('drag-target');
+    container.classList.remove('drag-target');
     paths.close();
     generation++;
     input.replaceChildren(...items.map((p) => (typeof p === 'string' ? textNode(p) : chip(p))));
@@ -294,7 +293,9 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
     const items = [];
     for (const path of paths) {
       const ref = await call('describePath', path);
-      items.push(ref.kind === 'image' ? await imageRef(ref.source, ref.label) : ref);
+      items.push(ref.kind === 'image'
+        ? {...await imageRef(ref.source, ref.label), sourcePath:ref.value}
+        : ref);
     }
     return items;
   }
@@ -340,25 +341,24 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
     const data = e.clipboardData,
       items = Array.from(data.files),
       text = data.getData('text/plain');
-    if (items.length) void insertAsync(() => files(items));
-    else if (text && pathList(text).every(isPath)) {
-      void insertAsync(async () => {
+    const uriList = data.getData('text/uri-list');
+    void insertAsync(async () => {
+      const direct = window.kbot.droppedPaths(items);
+      if (direct.length && direct.length === items.length) return loadPaths(direct);
+      const c = await call('clipboardRefs', {text, uriList, readImage: !items.length && !text});
+      if (c.paths?.length) {
         try {
-          return await loadPaths(pathList(text));
-        } catch {
-          return [text];
+          return await loadPaths(c.paths);
+        } catch (error) {
+          if (!(text || uriList) || !/ENOENT|ENOTDIR/.test(error.message)) throw error;
+          return [text || uriList];
         }
-      });
-    } else if (text) { put([text]); complete(); }
-    else
-      void insertAsync(async () => {
-        const c = await call('clipboardRefs');
-        return c.paths
-          ? loadPaths(c.paths)
-          : c.source
-            ? [await imageRef(c.source, '粘贴的图片')]
-            : [];
-      });
+      }
+      if (items.length && (direct.length || items.some(f => f.type.startsWith('image/')) || !text))
+        return files(items);
+      if (c.source) return [await imageRef(c.source, '粘贴的图片')];
+      return text || uriList ? [text || uriList] : [];
+    }).then(() => { if (input === document.activeElement) complete(); });
   };
   input.addEventListener('copy', (e) => {
     const r = range();
@@ -370,23 +370,29 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
     e.clipboardData.setData('text/plain', parts(content).join(''));
     e.preventDefault();
   });
-  const container = input.closest('#composer');
+  const container = input.closest('#workspace');
+  const composerPanel = input.closest('#composer');
   container.addEventListener('dragover', (e) => {
     if (e.dataTransfer.types.includes('Files')) {
       e.preventDefault();
+      if (composerPanel.hidden) { e.dataTransfer.dropEffect = 'none'; return; }
       if (!container.classList.contains('drag-target')) onDrag?.(true);
       container.classList.add('drag-target');
     }
   });
   container.addEventListener('dragleave', (e) => {
-    if (!container.contains(e.relatedTarget)) {container.classList.remove('drag-target');onDrag?.(false);}
+    if (container.classList.contains('drag-target') && !container.contains(e.relatedTarget)) {
+      container.classList.remove('drag-target');
+      onDrag?.(false);
+    }
   });
   container.addEventListener('drop', (e) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
     container.classList.remove('drag-target');onDrag?.(false);
     e.preventDefault();
+    if (composerPanel.hidden) return;
     const items = Array.from(e.dataTransfer.files);
     if (items.length) void insertAsync(() => files(items));
-    else if (e.dataTransfer.getData('text/plain')) put([e.dataTransfer.getData('text/plain')]);
   });
   document.addEventListener('selectionchange', () => {
     const sel = getSelection();

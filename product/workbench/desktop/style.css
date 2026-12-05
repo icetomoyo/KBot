@@ -1608,8 +1608,9 @@ aside > header {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-md);
 }
-#composer.drag-target {
+#workspace.drag-target {
   outline: 2px dashed var(--accent);
+  outline-offset: -2px;
   background: var(--bg-active);
 }
 #messageQueue {
@@ -2405,6 +2406,7 @@ dialog header {
   justify-content: space-between;
   gap: 18px;
 }
+#imageSourcePath { overflow-wrap: anywhere; user-select: text; }
 #fullImage {
   display: block;
   max-width: 84vw;

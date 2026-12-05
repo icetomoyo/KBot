@@ -154,7 +154,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         const layout = layouts.get(m.seq);
         if (id === 'user' && layout?.some((p) => typeof p !== 'string')) {
           body.append(messageWithRefs(layout, (p, pos) => editor.chip(p, false, action(async (ref) => {
-            if (ref.kind === 'image') openImage(ref.label, await call('messageImage', { chat: c.id, seq: m.seq, pos }));
+            if (ref.kind === 'image') openImage(ref.label, await call('messageImage', { chat: c.id, seq: m.seq, pos }), ref.sourcePath);
             else if (ref.kind==='file' && officeType(ref.value)) await showDelivery(c.id,ref.value);
             else notice(ref.value);
           }))));
@@ -629,10 +629,17 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     el.replaceChildren(name, status, body);
     if (decisions) el.append(decisions);
   }
-  function openImage(name, data) {
+  function openImage(name, data, sourcePath, convert) {
     $('imageName').textContent = name;
     $('fullImage').alt = name;
     $('fullImage').src = data.startsWith('data:image/') ? data : 'data:image/png;base64,' + data;
+    $('imageSourcePath').textContent = sourcePath || '';
+    $('imageSourcePath').hidden = !sourcePath;
+    $('imageAsPath').hidden = !convert;
+    $('imageAsPath').onclick = convert ? () => {
+      $('imageViewer').close();
+      convert();
+    } : null;
     $('imageViewer').showModal();
   }
   $('closeImage').onclick = () => $('imageViewer').close();
@@ -642,6 +649,9 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       notice('无法预览这张图片，请检查文件格式或打开原件。');
     }
   };
-  $('imageViewer').onclose = () => $('fullImage').removeAttribute('src');
+  $('imageViewer').onclose = () => {
+    $('fullImage').removeAttribute('src');
+    $('imageAsPath').onclick = null;
+  };
   return { renderChat, liveEvent, showActivity, streamContents, openImage, showDelivery };
 }

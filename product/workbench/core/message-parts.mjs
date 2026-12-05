@@ -54,7 +54,9 @@ export function messageParts(store) {
       if (!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]{1,48000}$/.test(p.thumb))
         throw Error('图片缩略图无效');
       images.push({ pos, bytes });
-      return { kind: 'image', value: p.value, label: basename(p.value), thumb: p.thumb };
+      const sourcePath = typeof p.sourcePath === 'string' && p.sourcePath.length <= 32768 && isAbsolute(p.sourcePath)
+        ? p.sourcePath : undefined;
+      return { kind: 'image', value: p.value, label: basename(p.value), thumb: p.thumb, ...(sourcePath && {sourcePath}) };
     });
     const text = layout
       .map((p) =>
