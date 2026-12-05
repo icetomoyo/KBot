@@ -1546,8 +1546,8 @@ async function verifyOffline(ev) {
   await ev.capture('group-review');
   await click('readMenu');
   await ev('const size=document.querySelector("#readerSize"); size.value="18";size.dispatchEvent(new Event("change"));document.querySelector("#readingMenu").hidePopover()');
-  assert.equal(await ev('getComputedStyle(document.querySelector("#thread .message-body")).fontSize'),'18px');
   await until(async()=>(await snapshot()).readingSize === '18','字号未保存到本机档案');
+  await until(()=>ev('getComputedStyle(document.querySelector("#thread .message-body")).fontSize==="18px"'),'消息字号未生效');
   const count = requests.length;
   await close();
   // Reopen the same shape of untagged research history written by older releases.
@@ -2213,11 +2213,13 @@ async function verifyOffline(ev) {
   const oldProfile = new DatabaseSync(join(root,'workbench.sqlite'));
   let noteId;
   try {
+    oldProfile.exec('PRAGMA busy_timeout=5000; BEGIN IMMEDIATE');
     const add = oldProfile.prepare('INSERT INTO messages(chat,author,body,stamp) VALUES(?,?,?,?)');
     noteId = Number(add.run(ids.writer,ids.writer,'旧档折叠的批次核对记录',Date.now()).lastInsertRowid);
     const reply = add.run(ids.writer,ids.writer,'批次已核实',Date.now());
     oldProfile.prepare("INSERT INTO reply_links VALUES(?,'progress',?)").run(reply.lastInsertRowid,
       JSON.stringify({notes:[noteId],legacy:true,thinking:false}));
+    oldProfile.exec('COMMIT');
   } finally { oldProfile.close(); }
   await ev.findChat();
   await choosePane('messages');
