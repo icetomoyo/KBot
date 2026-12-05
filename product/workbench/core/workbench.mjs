@@ -873,6 +873,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         .filter((p) => p.chat === id)
         .map(({ settle, chain, ...p }) => p),
       questions:questions.list(id),
+      questionChats:[...new Set(questions.list().map(q=>q.chat))],
       waitingChats: [...new Set([...pending.values(),...questions.list()].map((p) => p.chat))],
       live: [...live.values()].filter((l) => l.chat === id),
       waitingInput:s.all(`SELECT DISTINCT m.author AS bot FROM visible_messages m

@@ -64,15 +64,20 @@ export function questionInbox(store,changed,redact) {
       return {status:recorded?.chat===chat?'already_resolved':'expired'};
     }
     if(entry.view.chat!==chat)throw Error('提问不属于此会话。');
+    if(!entry.attempt && entry.item.expiresAt<=Date.now()){
+      entry.settled.add(id);remove(entry,'expired');changed();
+      return {status:'expired'};
+    }
     const {response,summary}=entry.item.prepare(answers);
     const signature=JSON.stringify(response);
     if(entry.sending) {
-      await entry.sending;
-      return {status:'already_resolved'};
+      const result=await entry.sending;
+      return result.status==='expired'?result:{status:'already_resolved'};
     }
     if(entry.attempt && entry.attempt.signature!==signature)throw Error('回执尚未确认，请重试原答案。');
     entry.attempt ??= {signature,requestId:randomUUID()};
     const send=Promise.resolve().then(async()=>{
+      if(entry.signal.aborted)return {status:'expired'};
       entry.attempt.receipt ??= await entry.item.respond(entry.attempt.requestId,response);
       const {status}=entry.attempt.receipt;
       if(!['already_resolved','answered','unanswered','dismissed'].includes(status))throw Error('未知的提问回执。');

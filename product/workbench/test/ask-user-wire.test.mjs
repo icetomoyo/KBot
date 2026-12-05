@@ -55,6 +55,7 @@ test('私聊原生题组一次提交给原 Run，历史保存已选项、自填�
   assert.deepEqual(row.questions[0].options,[{label:'先核对'}]);
   assert.doesNotMatch(JSON.stringify(row),/fixture-question-key|verify-remote/);
   assert.deepEqual(app.snapshot().waitingChats,['kbot']);
+  assert.deepEqual(app.snapshot().questionChats,['kbot']);
   assert.equal(app.teamOverview().questions[0].id,row.id);
   assert.equal(requests.length,1);
   const input={chat:'kbot',id:row.id,answers:[{options:[0]},{options:[],text:'我有两条\n补充'},null]};
@@ -64,7 +65,7 @@ test('私聊原生题组一次提交给原 Run，历史保存已选项、自填�
   const receipt=requests[1].messages.find(m=>m.role==='tool').content;
   assert.match(receipt,/verify-remote/);assert.match(receipt,/custom_inputs/);assert.match(receipt,/unanswered/);
   const state=app.snapshot();
-  assert.deepEqual(state.questions,[]);assert.deepEqual(state.waitingChats,[]);
+  assert.deepEqual(state.questions,[]);assert.deepEqual(state.waitingChats,[]);assert.deepEqual(state.questionChats,[]);
   const history=state.messages.map(m=>m.body).join('\n');
   assert.match(history,/先核对/);assert.match(history,/我有两条\n补充/);assert.match(history,/是否发布.*跳过/s);
   assert.doesNotMatch(history,/fixture-question-key/);
@@ -117,4 +118,61 @@ test('只回答当前 Run 的指定问题，可在回执丢失后用相同请求
     [{status:'answered'},{status:'already_resolved'}]);
   assert.deepEqual(calls[2].response,{kind:'question',answer:[]});
   assert.equal(calls.length,3);
+  const updated={...single,id:'new',request:{...single.request,question:'新版题文'}};
+  view.sync([{...updated,request:single.request}]);view.sync([updated]);
+  assert.deepEqual(app.snapshot().questions.map(item=>item.questions[0].question),['新版题文']);
+  view.sync([]);
+  assert.deepEqual(await app.answerQuestion({...empty,id:'new'}),{status:'already_resolved'});
+  view.sync([{...updated,id:'timed-out',expiresAt:Date.now()-1}]);
+  assert.deepEqual(await app.answerQuestion({...empty,id:'timed-out'}),{status:'expired'});
+  assert.equal(calls.length,3);
+});
+
+test('文本题的多行答案进入原生工具回执，历史隐藏凭据',async t=>{
+  const {app,row,requests,turn}=await fixture(t,{kind:'input',question:'请补充说明',default:'默认说明'});
+  assert.equal(row.questions[0].type,'text');
+  const text=' 第一行\n第二行 fixture-question-key ';
+  assert.equal((await app.answerQuestion({chat:row.chat,id:row.id,answers:[{options:[],text}]})).status,'answered');
+  await turn;
+  assert.match(requests[1].messages.find(m=>m.role==='tool').content,/第一行/);
+  const history=app.snapshot().messages.find(m=>m.body.includes('第一行')).body;
+  assert.match(history,/ 第一行\n第二行/);assert.doesNotMatch(history,/fixture-question-key/);
+});
+
+test('闭合选择拒绝自填，整组跳过使模型收到未答',async t=>{
+  const {app,row,requests,turn}=await fixture(t,{question:'继续执行吗？',options:[{label:'继续',value:'continue'}],allow_custom_input:false});
+  const submit=answers=>app.answerQuestion({chat:row.chat,id:row.id,answers});
+  await assert.rejects(submit([{options:[],text:'其他'}]),/自填/);
+  await assert.rejects(submit([{options:[2]}]),/选项/);
+  assert.deepEqual(await submit([null]),{status:'unanswered'});
+  await turn;
+  assert.match(requests[1].messages.find(m=>m.role==='tool').content,/unanswered/);
+});
+
+test('停止后同一轮次的旧题不再投递',async t=>{
+  const {app,row,requests,turn}=await fixture(t,{question:'请选一项',options:[{label:'继续'}]});
+  app.stop(row.chat);
+  assert.deepEqual(app.snapshot().questions,[]);
+  assert.deepEqual(await app.answerQuestion({chat:row.chat,id:row.id,answers:[{options:[0]}]}),{status:'expired'});
+  await assert.rejects(turn);
+  assert.equal(requests.length,1);
+});
+
+test('原生提问仅提供给用户主动发起的私聊',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'kbot-question-scope-')),seen=[];
+  const adapter={...engine,runTurn:async turn=>{
+    seen.push(turn.tools.some(tool=>tool.name==='ask_user_question'));
+    return '完成核对';
+  }};
+  const app=workbench({root,engine:adapter});
+  t.after(async()=>{await app.close();await rm(root,{recursive:true,force:true});});
+  const connection=app.saveConnection({name:'测试',protocol:'openai',model:'local',baseUrl:'http://127.0.0.1:1',apiKey:'local-fixture'});
+  app.saveBot({id:'kbot',name:'测试 Bot',connection});
+  const peer=app.saveBot({name:'核对员',connection});
+  await app.run({chat:peer,text:'请检查'});
+  const group=app.createGroup({title:'核对小组',members:['kbot',peer]});
+  await app.run({chat:group,actor:peer,text:'检查'});
+  const duty=await app.createDuty({chat:peer,bot:peer,goal:'例行核对',seconds:3600});
+  await app.runDuty(duty);
+  assert.deepEqual(seen,[true,false,false]);
 });

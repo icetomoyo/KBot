@@ -38,7 +38,9 @@ test('供应商实际收到主私聊九个领域工具，派单与职责只携�
   assert.ok(app.snapshot(peer).messages.some(m=>m.author===peer),'后台同事已完成派单');
   const duty=await app.createDuty({bot:peer,chat:peer,kind:'timer',seconds:3600,goal:'检查状态'});
   await app.runDuty(duty);
-  const native=new Set(engine.nativeTools().map(t=>t.name));
+  const native=new Set(engine.nativeTools({directUser:true}).map(t=>t.name));
+  const offersQuestions=request=>request.tools.some(tool=>tool.function.name==='ask_user_question');
+  assert.ok(offersQuestions(requests[0]));
   const custom=request=>request.tools.filter(tool=>!native.has(tool.function.name));
   const main=custom(requests[0]);
   assert.deepEqual(main.map(tool=>tool.function.name).sort(),
@@ -62,6 +64,7 @@ test('供应商实际收到主私聊九个领域工具，派单与职责只携�
   for(const [marker,names] of [['的后台派单',['inspect_work','bot_memory','request_assignment_input']],['执行长期职责',['inspect_work','bot_memory','duty_mark_quiet','duty_submit_suggestion']]]) {
     const request=requests.find(r=>String(r.messages.at(-1)?.content).includes(marker));
     assert.ok(request,marker);
+    assert.equal(offersQuestions(request),false);
     const fields=custom(request).map(t=>t.function);
     assert.deepEqual(fields.map(f=>f.name).sort(),names.sort());
     assert.deepEqual(fields.find(f=>f.name==='inspect_work').parameters.properties.scope.enum,['self']);
@@ -70,6 +73,7 @@ test('供应商实际收到主私聊九个领域工具，派单与职责只携�
   }
   t.diagnostic('主 Bot '+main.length+' 项，'+Buffer.byteLength(JSON.stringify(main))+' 字节');
   await app.run({chat:peer,text:'核对我可以管理的群'});
+  assert.ok(offersQuestions(requests.at(-1)));
   const specialist=custom(requests.at(-1)).map(t=>t.function);
   assert.deepEqual(specialist.find(t=>t.name==='manage_group').parameters.properties.action.enum,
     ['list','read_recent','create','update']);
