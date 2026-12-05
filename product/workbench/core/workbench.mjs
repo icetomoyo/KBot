@@ -832,7 +832,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           LEFT JOIN pinned_chats p ON p.chat=c.id
           LEFT JOIN visible_messages m ON m.seq=(SELECT seq FROM visible_messages WHERE chat=c.id ORDER BY stamp DESC,seq DESC LIMIT 1)
           WHERE c.id NOT IN (SELECT id FROM archived_bots)
-          ORDER BY m.stamp DESC,m.seq DESC,c.rowid DESC`)
+          ORDER BY pinned DESC,p.position ASC,CASE WHEN p.chat IS NOT NULL THEN c.rowid END DESC,m.stamp DESC,m.seq DESC,c.rowid DESC`)
         .map((c) => ({ ...c, pinned: Boolean(c.pinned), members: JSON.parse(c.members) })),
       messages: s.all('SELECT * FROM visible_messages WHERE chat=? ORDER BY seq', id),
       navigation:branches.navigation(id),

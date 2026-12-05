@@ -86,9 +86,10 @@
           <button id="add" class="icon-btn-sm" title="添加具名同事" aria-label="添加具名同事"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M2 20v-2a7 7 0 0 1 14 0v2m3-15v6m-3-3h6"/></svg></button>
           <button id="addGroup" class="icon-btn-sm" title="创建群聊" aria-label="创建群聊"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h13v10H8l-4 3v-3H3zm15 4h3v12l-4-3h-6"/></svg></button>
         </div>
-        <section id="pinnedSection" aria-label="置顶会话" hidden><h3>置顶</h3><div id="pinnedChats"></div></section>
+        <section id="pinnedSection" aria-label="置顶会话" hidden><h3>置顶</h3><div id="pinnedChats"></div><div id="pinDropHint" hidden>拖到此处置顶</div></section>
         <section aria-label="最近会话"><h3 id="recentHeading" hidden>最近会话</h3><div id="recentList"></div></section>
         <button id="restore" hidden>恢复已归档同事</button>
+        <div id="chatListMenu" popover="auto" role="menu" aria-label="会话操作"></div>
       </div>
       <footer>
         <button id="settings">

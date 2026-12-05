@@ -1,16 +1,24 @@
 import { $, action, byId, call, chart, selected, state, syncActivityAvatars } from './view-elements.js';
 import { resultLabel } from './team-search.mjs';
+import { chatListDrag } from './chat-list-drag.js';
+import { chatListMenu } from './chat-list-menu.js';
 
-export function chatList({switchChat,refresh}) {
+export function chatList({switchChat,refresh,openProfile,chatOperations}) {
   const rows=new Map();
   const pinned=$('pinnedChats'),recent=$('recentList');
+  const renderSections=chatListDrag(refresh);
+  chatListMenu({refresh,openProfile,chatOperations});
 
   function createRow(id) {
     const row=document.createElement('div');
     row.className='chat-row';
+    row.dataset.chat=id;
+    row.draggable=true;
     const button=document.createElement('button'),label=document.createElement('span');
     button.className='chat';
     button.id='chat-'+id;
+    button.setAttribute('aria-haspopup','menu');
+    button.setAttribute('aria-keyshortcuts','Shift+F10');
     button.onclick=()=>switchChat(id);
     button.append(label);
     const pin=document.createElement('button');
@@ -71,7 +79,6 @@ export function chatList({switchChat,refresh}) {
       if(entry.row.isConnected)list.moveBefore(entry.row,next);
       else list.insertBefore(entry.row,next);
     }
-    $('pinnedSection').hidden=pinnedCount===0;
-    $('recentHeading').hidden=pinnedCount===0 || recentCount===0;
+    renderSections();
   };
 }

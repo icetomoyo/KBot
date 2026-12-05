@@ -70,13 +70,34 @@ export function chatManagement(s, active, changed, reset, beforeClear, lifecycle
     changed();
     return id;
   }
+  const pinnedIds=()=>s.all('SELECT chat FROM pinned_chats ORDER BY position').map(row=>row.chat);
+  const writePositions=ids=>ids.forEach((id,index)=>s.run('UPDATE pinned_chats SET position=? WHERE chat=?',index,id));
   return {
     updateGroup,
-    setChatPinned({id,pinned}) {
-      if (id==='kbot' || !chat(id) || typeof pinned!=='boolean' || s.one('SELECT 1 FROM archived_bots WHERE id=?',id))
-        throw Error('请选择有效的同事私聊或群聊');
-      if (pinned) s.run('INSERT OR IGNORE INTO pinned_chats(chat) VALUES(?)',id);
-      else s.run('DELETE FROM pinned_chats WHERE chat=?',id);
+    setChatPinned({id,pinned,index}) {
+      s.atomic(()=>{
+        if (id==='kbot' || !chat(id) || typeof pinned!=='boolean' || s.one('SELECT 1 FROM archived_bots WHERE id=?',id))
+          throw Error('请选择有效的同事私聊或群聊');
+        const ids=pinnedIds(),current=ids.indexOf(id);
+        if(current>=0) ids.splice(current,1);
+        if(pinned) {
+          if(current>=0 && index===undefined)return;
+          if(index!==undefined && (!Number.isInteger(index) || index<0 || index>ids.length))
+            throw Error('请选择有效的置顶位置');
+          ids.splice(index ?? 0,0,id);
+          s.run('INSERT OR IGNORE INTO pinned_chats(chat) VALUES(?)',id);
+        } else s.run('DELETE FROM pinned_chats WHERE chat=?',id);
+        writePositions(ids);
+      });
+      changed();
+    },
+    reorderPinnedChats(ids) {
+      s.atomic(()=>{
+        const present=new Set(pinnedIds());
+        if(!Array.isArray(ids) || ids.length!==present.size || !ids.every(id=>present.delete(id)) || present.size)
+          throw Error('置顶列表已变化，请重新排序');
+        writePositions(ids);
+      });
       changed();
     },
     clearChat(id) {

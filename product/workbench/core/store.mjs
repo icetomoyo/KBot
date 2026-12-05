@@ -56,7 +56,7 @@ export function openStore(root) {
     CREATE INDEX IF NOT EXISTS usage_tools_day ON usage_tools(day);
     CREATE INDEX IF NOT EXISTS usage_ledger_day ON usage_ledger(day);
     CREATE INDEX IF NOT EXISTS usage_ledger_bot_day ON usage_ledger(bot,day);
-    CREATE TABLE IF NOT EXISTS pinned_chats(chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE);
+    CREATE TABLE IF NOT EXISTS pinned_chats(chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,position INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS delegations(id TEXT PRIMARY KEY,chat TEXT,owner TEXT,helper TEXT,goal TEXT,status TEXT,summary TEXT);
     CREATE TABLE IF NOT EXISTS duties(id TEXT PRIMARY KEY,chat TEXT,bot TEXT,goal TEXT,kind TEXT,period INTEGER,path TEXT,due INTEGER,marker TEXT,missed TEXT,enabled INTEGER,state TEXT,lastAdvice TEXT);
   `);
@@ -107,6 +107,14 @@ export function openStore(root) {
       db.exec('DELETE FROM pinned_chats WHERE chat IN (SELECT id FROM archived_bots)');
     }
     if(!archiveColumns.includes('previousGroups')) db.exec("ALTER TABLE archived_bots ADD COLUMN previousGroups TEXT NOT NULL DEFAULT '[]'");
+    if(!all('PRAGMA table_info(pinned_chats)').some(c=>c.name==='position')) {
+      db.exec('ALTER TABLE pinned_chats ADD COLUMN position INTEGER NOT NULL DEFAULT 0');
+      db.exec("DELETE FROM pinned_chats WHERE chat='kbot' OR chat IN (SELECT id FROM archived_bots)");
+      const legacy=all(`SELECT p.chat FROM pinned_chats p JOIN chats c ON c.id=p.chat
+        LEFT JOIN visible_messages m ON m.seq=(SELECT seq FROM visible_messages WHERE chat=c.id ORDER BY stamp DESC,seq DESC LIMIT 1)
+        ORDER BY m.stamp DESC,m.seq DESC,c.rowid DESC`);
+      legacy.forEach(({chat},position)=>run('UPDATE pinned_chats SET position=? WHERE chat=?',position,chat));
+    }
     const columns=all('PRAGMA table_info(chats)').map(c=>c.name);
     if(!columns.includes('owner')) db.exec('ALTER TABLE chats ADD COLUMN owner TEXT');
     if(!columns.includes('charter')) db.exec("ALTER TABLE chats ADD COLUMN charter TEXT NOT NULL DEFAULT ''");

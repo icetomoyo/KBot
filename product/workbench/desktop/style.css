@@ -491,6 +491,21 @@ header {
 .chat-list-header { display: flex; align-items: center; gap: 2px; margin: 10px 4px 5px; }
 .chat-list-header h3 { flex: 1; margin: 0; }
 .chat-row { position: relative; }
+#chatListMenu:popover-open {
+  position: fixed; inset: auto; margin: 0; display: grid; min-width: 148px; max-height: 95vh;
+  padding: 5px; background: var(--bg-elevated); color: var(--text);
+  border: 1px solid var(--border-strong); border-radius: 10px; box-shadow: var(--shadow-md);
+}
+#chatListMenu button { text-align: start; padding: 6px 12px; }
+#pinDropHint { padding: 12px; border: 1px dashed var(--border-strong); border-radius: 8px; color: var(--text-muted); font-size: 12px; }
+.dragging-chat #recentList { min-height: 40px; }
+.dragging-chat [data-drop-edge="inside"] { outline: 2px dashed var(--accent); outline-offset: -2px; }
+.dragging-chat [data-drop-edge="before"]::before, .dragging-chat [data-drop-edge="after"]::after {
+  content: ""; display: block; position: absolute; inset-inline: 4px; height: 2px; background: var(--accent); pointer-events: none;
+}
+.dragging-chat [data-drop-edge="before"]::before { top: 0; }
+.dragging-chat [data-drop-edge="after"]::after { bottom: 0; }
+.dragging-chat #pinnedSection { position: relative; }
 .chat-row .chat { padding: 3px 30px 3px 4px; min-height: 56px; }
 .chat-row .avatar { width: 54px; }
 .chat-row { --portrait-surface: var(--bg-sidebar); }

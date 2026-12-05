@@ -48,7 +48,7 @@ const allowed = new Set([
   'deleteBot','archivedWorkspaceBytes',
   'updateGroup',
   'deleteGroup',
-  'clearChat','setChatPinned','startNewTopic','compactChat',
+  'clearChat','setChatPinned','reorderPinnedChats','startNewTopic','compactChat',
   'deleteDuty',
   'runDuty','recoverDuty',
 ]);

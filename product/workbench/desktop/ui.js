@@ -23,7 +23,6 @@ observeAvatarLayout($('sidebar'),$('workspace'));
 let serial=0,timer,collapsed=false;
 const sending = new Set();
 let locate;
-const renderChatList=chatList({switchChat,refresh});
 function idleChatFace() {
   if (selected !== $('speaker').dataset.chat || $('workspace').hidden || state?.busyChats.includes(selected)) return;
   return $('avatarInteract').querySelector('kbot-avatar[data-avatar-state="idle"]');
@@ -75,6 +74,8 @@ const goalUI=goalPanel({refresh});
 const privateChat=privateConversation({refresh});
 const drawer=profilePanel({forms,refresh,switchChat,previewFile:(chat,path)=>showDelivery(chat,path),clearComposer:()=>editor.set(),openSettings:(page)=>settings.open(page),recommendCapabilities});
 const {panel,drawPanel,drawerFocus}=drawer;
+const renderChatList=chatList({switchChat,refresh,chatOperations:drawer.chatOperations,
+  openProfile:id=>{switchChat(id);panel('profile');}});
 const center=teamCenter({switchChat,hideInspector:()=>{theatre.close();panel('');},refresh,editDuty:row=>forms.dutyEditor(row.bot,row),
   previewFile:(chat,path)=>showDelivery(chat,path,()=>center.visible())});
 async function refresh() {

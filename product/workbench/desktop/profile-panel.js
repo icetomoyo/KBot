@@ -66,6 +66,21 @@ export function profilePanel({forms,refresh,switchChat,clearComposer,openSetting
     if(isConfig() && !dialog.open)dialog.showModal();
   }
   dialog.oncancel=e=>{e.preventDefault();panel('');};
+  function chatOperations(c) {
+    const ops=[['清空当前对话',()=>confirmAction('清空 '+c.title+' 的对话记录','清除聊天记录并保留磁盘文件与长期职责。',async()=>{
+      await call('clearChat',c.id);
+      drafts.delete(c.id);
+      if(selected===c.id)clearComposer();
+    })]];
+    const closeTarget=()=>{if(panelMode && selected===c.id)panel('');};
+    if(c.kind==='group') ops.push(['删除群聊',()=>confirmAction('删除 '+c.title,'删除群聊记录及群职责，保留磁盘文件。',async()=>{
+      await call('deleteGroup',c.id);closeTarget();
+    })]);
+    else if(c.id!=='kbot') ops.push(['归档同事',()=>confirmAction('归档 '+c.title,'保留私聊记录并暂停职责。',async()=>{
+      await call('archiveBot',c.id);closeTarget();
+    })]);
+    return ops;
+  }
   async function restore(id) {
     const receipt=await call('restoreBot',id);
     await refresh();
@@ -264,9 +279,7 @@ export function profilePanel({forms,refresh,switchChat,clearComposer,openSetting
       if(panelMode==='profile' && (!b || c.kind==='direct')){
         const ops=document.createElement('details');ops.className='config-card';ops.innerHTML='<summary>会话与归档操作</summary>';p.append(ops);
         const actions=controls(ops);
-        actions.button('清空当前对话',()=>confirmAction('清空 '+c.title+' 的对话记录','清除聊天记录并保留磁盘文件与长期职责。',async()=>{await call('clearChat',c.id);drafts.delete(c.id);clearComposer();}));
-        if(!b)actions.button('删除群聊',()=>confirmAction('删除 '+c.title,'删除群聊记录及群职责，保留磁盘文件。',async()=>{await call('deleteGroup',c.id);panel('');}));
-        else if(b.id!=='kbot')actions.button('归档同事',()=>confirmAction('归档 '+b.name,'保留私聊记录并暂停职责。',async()=>{await call('archiveBot',b.id);panel('');}));
+        for(const [label,run] of chatOperations(c))actions.button(label,run);
       }
     }
     if (panelMode === 'memories' && b) {
@@ -313,5 +326,5 @@ export function profilePanel({forms,refresh,switchChat,clearComposer,openSetting
       }
     }
   }
-  return { panel, drawPanel, drawerFocus,resume,restore, get mode(){return panelMode;} };
+  return { panel, drawPanel, drawerFocus,resume,restore,chatOperations, get mode(){return panelMode;} };
 }
