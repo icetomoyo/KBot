@@ -1,8 +1,6 @@
 import { createHash } from 'node:crypto';
 import { reportUsage } from './token-usage.mjs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, isAbsolute, relative, sep } from 'node:path';
+import { isAbsolute, relative, sep } from 'node:path';
 import { classifyBashCommand, isBashReadCommandAutoAllowed } from '@kodax-ai/kodax/coding';
 import { runHostTurn } from './host-turn.mjs';
 export { closeHost, resetSession } from './host-turn.mjs';
@@ -191,25 +189,10 @@ export function supportsImages(c) {
 }
 export const acceptsTurnContext = true;
 export async function runTurn(turn) {
-  if(!turn.messages.some(m=>Array.isArray(m.content) && m.content.some(b=>b.type==='image' && b.bytes)))return runSdk(turn);
-  if(!supportsImages(turn.connection)) throw Error('此模型未配置图片输入');
-  const dir=await mkdtemp(join(tmpdir(),'kbot-vision-'));
-  try {
-    let index=0;
-    const messages=[];
-    for(const message of turn.messages){
-      if(!Array.isArray(message.content)){messages.push(message);continue;}
-      const content=[];
-      for(const b of message.content){
-        if(b.type!=='image'||!b.bytes){content.push(b);continue;}
-        const path=join(dir,String(index++)+'.png');
-        await writeFile(path,b.bytes,{mode:0o600,signal:turn.signal});
-        content.push({type:'image',path,mediaType:'image/png'});
-      }
-      messages.push({...message,content});
-    }
-    return await runSdk({...turn,messages});
-  } finally {await rm(dir,{recursive:true,force:true});}
+  if (turn.messages.some(m => Array.isArray(m.content) && m.content.some(b => b?.type === 'image'))) {
+    if (!supportsImages(turn.connection)) throw Error('此模型未配置图片输入');
+  }
+  return runSdk(turn);
 }
 async function runSdk(turn) {
   const { bot, connection, messages, signal, singleRequest } = turn;

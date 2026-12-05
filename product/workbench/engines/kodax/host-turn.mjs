@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { containsToolEnvelope } from './reply-text.mjs';
 import { mkdir,mkdtemp,rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -43,9 +44,56 @@ export function closeHost(root) {
   return ending;
 }
 
-function inputFor(messages,resumed,guidedRetry,sessionId) {
+function imageBytes(part) {
+  if (Buffer.isBuffer(part?.bytes)) return part.bytes;
+  if (ArrayBuffer.isView(part?.bytes)) return Buffer.from(part.bytes.buffer, part.bytes.byteOffset, part.bytes.byteLength);
+  if (part?.bytes instanceof ArrayBuffer) return Buffer.from(part.bytes);
+  if (typeof part?.base64 === 'string') return Buffer.from(part.base64, 'base64');
+  if (typeof part?.data === 'string') return Buffer.from(part.data, 'base64');
+  throw Error('图片附件缺少有效数据');
+}
+
+async function uploadImages(parts, { client, command, sessionId, signal }) {
+  if (!parts.length) return [];
+  const limits = client.handshake?.limits;
+  const blobChunk = limits?.blobChunkBytes ?? 512 * 1024;
+  const frameLimit = limits?.maxFrameBytes ? Math.floor((limits.maxFrameBytes - 4096) * 3 / 4) : blobChunk;
+  const chunkSize = Math.max(1, Math.min(blobChunk, frameLimit));
+  const attachments = [];
+  for (const part of parts) {
+    signal?.throwIfAborted();
+    const bytes = imageBytes(part);
+    const mediaType = typeof part.mediaType === 'string' && part.mediaType.trim() ? part.mediaType.trim() : 'image/png';
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const { blobId, received } = await command('blob.begin', {
+      sessionId,
+      mediaType,
+      byteLength: bytes.length,
+      sha256,
+    });
+    let offset = received;
+    while (offset < bytes.length) {
+      signal?.throwIfAborted();
+      const end = Math.min(offset + chunkSize, bytes.length);
+      const { received: next } = await command('blob.write', {
+        sessionId,
+        blobId,
+        offset,
+        data: bytes.subarray(offset, end).toString('base64'),
+      });
+      if (next <= offset) throw Error('图片分块上传未推进');
+      offset = next;
+    }
+    await command('blob.commit', { sessionId, blobId });
+    const name = typeof part.name === 'string' && part.name.trim() ? part.name.trim().slice(0, 256) : undefined;
+    attachments.push({ blobId, ...(name && { name }) });
+  }
+  return attachments;
+}
+
+function inputFor(messages,resumed,guidedRetry,sessionId,carryImages=false) {
   // This Host session already has the original input, attachments and delivered guidance.
-  if(resumed && guidedRetry?.session===sessionId)return {text:'请按上一轮原始请求和已送达的补充引导重新完成回复。'};
+  if(resumed && guidedRetry?.session===sessionId)return {text:'请按上一轮原始请求和已送达的补充引导重新完成回复。',images:[]};
   const last=messages.at(-1).content;
   let text=typeof last==='string'?last:last.filter(part=>part.type==='text').map(part=>part.text).join('\n');
   // Group turns and conversations first opened after upgrading have no Host history.
@@ -54,11 +102,11 @@ function inputFor(messages,resumed,guidedRetry,sessionId) {
       ?content:content.filter(part=>part.type==='text').map(part=>part.text).join('\n')}));
     text='[工作台历史记录]\n'+JSON.stringify(history)+'\n\n'+text;
   }
-  const attachmentContent=guidedRetry?.hasImages ? messages.findLast(m=>Array.isArray(m.content) && m.content.some(p=>p.type==='image'))?.content : last;
-  const localAttachments=Array.isArray(attachmentContent)?attachmentContent.filter(part=>part.type==='image').map(part=>({
-    kind:'image',path:part.path,mediaType:part.mediaType,source:'user-inline',
-  })):[];
-  return {text,...(localAttachments.length && {localAttachments})};
+  const attachmentContent=guidedRetry?.hasImages || (!resumed && carryImages)
+    ? messages.findLast(m=>Array.isArray(m.content) && m.content.some(p=>p.type==='image'))?.content
+    : last;
+  const images=Array.isArray(attachmentContent)?attachmentContent.filter(part=>part.type==='image'):[];
+  return {text,images};
 }
 
 async function execute(host,turn,instructions) {
@@ -98,7 +146,10 @@ async function execute(host,turn,instructions) {
     const prompt=turn.turnContext && {context:[{key:'kbot.turn',kind:'reference',text:turn.turnContext}]};
     const track = turn.onHostTurn && turn.sessionBinding;
     const boundary = track && (await host.lineageGet({sessionId,limit:1})).activeEntryId;
-    const {input}=await command('input.submit',{sessionId,...inputFor(turn.messages,resumed,turn.guidedRetry,sessionId),
+    const {text,images}=inputFor(turn.messages,resumed,turn.guidedRetry,sessionId,turn.carryImages);
+    if(images.length)turn.hadImages=true;
+    const attachments=await uploadImages(images,{client,command,sessionId,signal:turn.signal});
+    const {input}=await command('input.submit',{sessionId,text,...(attachments.length && {attachments}),
       ...(prompt && {prompt}),...(leaseId && {leases:{hostTools:leaseId}})});
     const runId=input.runId;
     if (!runId) throw Error('Host 未启动本轮请求');
@@ -224,7 +275,7 @@ export async function runHostTurn(input,providerName,instructions,toolFailure) {
         properties:{...schema.properties,action:{...action,enum:tool.readonlyActions}}}}];
     }) : tools;
     const correction='上一次将工具调用写成了正文。请使用结构化工具调用，已有足够依据时直接回答。';
-    const retry={...turn,guidedRetry:undefined,entries:new Map(retryTools.map(t=>[t.name,t])),tools:retryTools,receipts:new Map(),
+    const retry={...turn,guidedRetry:undefined,carryImages:Boolean(turn.hadImages),entries:new Map(retryTools.map(t=>[t.name,t])),tools:retryTools,receipts:new Map(),
       messages:[...turn.messages,{role:'user',content:correction+(turn.readEvidence?.length?'\n本轮已取得的只读回执：'+JSON.stringify(turn.readEvidence):'')}],
       connection:turn.recovery?.connection ?? turn.connection,providerName:turn.recovery?.name ?? turn.providerName};
     result=await execute(host,retry,instructions);

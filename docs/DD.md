@@ -8,7 +8,7 @@
 
 | 对象 | 首版需要记住的内容 |
 |---|---|
-| Bot 与连接 | 稳定 ID、名字、职责、形象、engine、供应商连接引用、可选模型覆盖、权限模式。会话不保存供应商或模型覆盖。每个执行回合按发言 Bot 解析连接、模型及该连接的凭据。连接保存协议、目标地址、默认模型和凭据来源。桌面启动时将旧连接 Key 转入 Host 的 `kodax-host/auth.json`，核对成功后删除旧明文。连接由 `provider.custom.*` 和 `provider.key.*` 管理，按连接和目标地址绑定。显式选用环境变量时，只允许对应 SDK 内置供应商的标准地址和协议。 |
+| Bot 与连接 | 稳定 ID、名字、职责、形象、engine、供应商连接引用、可选模型覆盖、权限模式。会话不保存供应商或模型覆盖。每个执行回合按发言 Bot 解析连接、模型及该连接的凭据。连接保存协议、目标地址、默认模型和凭据来源。内置供应商目录直接读取本机 Host `provider.list` 的 `localResult`（含 `protocol`、`baseUrl`、`apiKeyEnv` 与模型列表）；连通性校验通过 Host `provider.verify` 无副作用完成（支持已保存连接及未保存草稿 + 一次性密钥）。桌面启动时将旧连接 Key 转入 Host 的 `kodax-host/auth.json`，核对成功后删除旧明文。自定义连接统一以 `kbot-connection-<hash>` 路由并由 `provider.custom.*`（省略虚假 `apiKeyEnv`）与 `provider.key.*` 管理。显式选用环境变量时，只允许对应 SDK 内置供应商的标准地址和协议。 |
 | 会话与消息 | 私聊对象或群成员、作者、引用、回复位置和可打开的文件。群会话有多个成员，每个成员执行时独立组装上下文。 |
 | 委托 | 接单人与协助者、原消息、目标、明确限制、当前等待的问题或决定、结果。补件唤回同一委托，独立分支各自归还反馈。 |
 | 长期职责 | 具名负责人、原会话、触发条件、错过策略、上次处理位置和未完成事项。一次到期或同一文件变化只受理一次。 |
@@ -17,11 +17,11 @@
 
 核心只需要一个执行入口，可记为 `runTurn({ bot, conversation, input, sessionRef, tools, signal, onEvent })`。工具来自 Host，适配器提供对 SDK 会话的不透明引用。最初只返回文本／文件引用、完成／中断／失败状态及后续所需的会话引用。取消走 signal。历史消息可读、业务工作可续办、进程被杀后外部操作能否确定完成，分别验收。保存会话记录本身不证明能安全重放工具。
 
-适配器通过 `createKodaXHost` 打开工作台专属的 `kodax-host/`。一对一私聊将 Bot 与 Session 的绑定存入 `kodax_sessions`，重开工作台后续接。群聊、派单和职责运行使用临时 Session，结束后释放。首次创建 Session 时补入已有工作台历史。Bot 的身份和职责进入稳定的 `agentProfile`，本机时间、长期记忆摘要和工具活动作为当轮 `prompt.context` 提交。
+适配器通过 `createKodaXHost` 打开工作台专属的 `kodax-host/`。一对一私聊将 Bot 与 Session 的绑定存入 `kodax_sessions`，重开工作台后续接。群聊、派单和职责运行使用临时 Session，结束后释放。首次创建 Session 时补入已有工作台历史。Bot 的身份和职责进入稳定的 `agentProfile`，本机时间、长期记忆摘要和工具活动作为当轮 `prompt.context` 提交。内联视觉图片经 Host v2 `blob.begin` / `blob.write`（按需分块）/ `blob.commit` 上传，并以 `attachments: [{ blobId }]` 随 `input.submit` 提交，不在系统临时目录落盘。流式视图遇到 `ViewItem.notice.code === 'output_limit'` 时触发 `run.stop`。
 
-适配器通过 `api.registerTool` 注册进程内工具，用 `policy.tools` 限定当轮可见工具。工作台记忆工具名为 `bot_memory`。排除 Host 的三个记忆工具后，Host 同时关闭记忆索引注入和回合结束后的后台整理。
+适配器不再通过 `api.registerTool` 覆写内置工具；工作台自定义工具（含记忆工具 `bot_memory` 及 DSML 只读重试时收窄后的 schema）按 Run 通过 `lease.register({ kind: 'host_tool' })` 租借、经 `client.answerToolCalls` 执行并在 `finally` 中 `lease.revoke`，不设全局工具注册串行锁，支持多 Bot 并发 Run。`session.policy` 原生下发 `tools`、`mcpServers`、`skills` 与 `skillExecution: { dynamicContext: false, hooks: false }`，排除 Host 的三个记忆工具后同时关闭记忆索引注入和回合结束后的后台整理。
 
-`tool:before` 对相对路径检查工作区边界，对文件工具检查工作台私有路径、递归扫描根和会话受众。外部绝对路径遵循 Bot 权限和 Host 审批；获准的外部编辑与撤销分别执行。Host 管理自身凭据文件的系统访问权限。审批卡根据 `grantSuggestions` 显示可用的授权期限；主动询问与高危删除仅提供单次批准和拒绝。
+扩展层注册 `path:read` 同步快路径守卫，在 `glob`/`grep`/`read` 目录展开与候选文件准入前拦截工作台私有路径、硬链接与跨受众文件。`tool:before` 校验工具白名单、运行期热撤权（复用 SDK 导出的 `parseMcpCapabilityId`）及工作区/外部路径边界，其中 `undo` 直接校验 SDK 透传的 `targetPath`。所有内置工具与 `host_tool` 返回后统一经过 fail-closed `tool:after`：执行凭据与私有路径脱敏（异常时阻断原文进入会话历史与模型），直接消费 `StructuredToolResult`（`isError` 与 `bash`/`web_fetch` 的结构化 `metadata`）更新回执，并对带 `outputPath` 的 Bash 溢出产物调用 `readBashCaptureArtifact` 规范化回读后脱敏落盘供本轮分段核查。外部绝对路径遵循 Bot 权限和 Host 审批；获准的外部编辑与撤销分别执行。Host 管理自身凭据文件的系统访问权限。审批卡根据 `grantSuggestions` 显示可用的授权期限；主动询问与高危删除仅提供单次批准和拒绝。
 
 ### 引擎、权限和回合生命周期
 
@@ -77,7 +77,7 @@ Bot 资料保存思考强度，默认继承模型配置。rc.7 用 `edit({edits}
 
 ### SDK 构建来源
 
-当前 vendor 包从 `KodaX-next-dev@ddf44fea8` 构建。此版本包含 ADR-097 的外部工作目标契约，并保留记忆白名单、Windows 工作区外撤销和 Host Auto 模型配置修复（Issues 459、463、469）。打包前执行 `npm run build:native`，随包提供支持 `%LOCALAPPDATA%` 和 `%APPDATA%` 下嵌套工作区的 Windows 沙箱与 SHA-256 manifest。SDK 调用集中于 `engines/kodax/`，Core 与桌面通过引擎接口调用。
+当前 vendor 包从 `KodaX-next-dev@32af71103` 构建（Host 协议 v2 rev 4）。此版本在 ADR-097 外部工作目标契约与既有修复基础上，提供 ADR-100 的正式宿主契约：扩展层 `path:read`、`tool:before(targetPath)` 与 fail-closed `tool:after`、`StructuredToolResult` 与 `readBashCaptureArtifact`、`session.policy` 的 `mcpServers`/`skills`/`skillExecution`、按 Run 租借的 `host_tool` 租约、`provider.verify` 与 `provider.list` 本机元数据、`ViewItem.notice.code` 以及 `blob.*` 附件协议。打包前执行 `npm run build:native`，随包提供支持 `%LOCALAPPDATA%` 和 `%APPDATA%` 下嵌套工作区的 Windows 沙箱与 SHA-256 manifest。SDK 调用严格集中于 `engines/kodax/`，Core 与桌面不直接导入 `@kodax-ai/kodax`，仅通过引擎接口调用。
 
 ## 工具执行前的一次策略检查
 
@@ -85,7 +85,7 @@ Bot 资料保存思考强度，默认继承模型配置。rc.7 用 `edit({edits}
 
 全局资源由「软件设置 → 工具与技能」维护。居中双栏的 Bot 配置页分别编辑资料、模型、能力、职责和记忆，形象工作室使用 BotUI 的 36 种几何体与 16 色，造型和模型可放弃或保存，能力开关即时生效。文件与旁聊继续使用侧栏。
 
-工作台安装的技能位于 `kodax-host/skills`；桌面补全读取 Host 目录，被当前 Bot 停用的技能在调用前拦截。MCP 配置迁入 Host 后，模型用 `mcp_search`、`mcp_describe`、`mcp_call` 查询并调用服务。软件设置的工具权限页可查看和撤销已保存的授权。
+工作台安装的技能位于 `kodax-host/skills`；目录发现与读取统一依赖 Host 原生 `skill.list`/`skill.get` 及默认 symlink 越界防护。逐 Bot 的 `skills` 与 `mcpServers` 白名单及 `skillExecution: { dynamicContext: false, hooks: false }` 经 `session.policy` 原生下发给 Host，`tool:before` 保留回合进行中热撤权的轻量复核。MCP 配置迁入 Host 后，模型用 `mcp_search`、`mcp_describe`、`mcp_call` 查询并调用服务。软件设置的工具权限页可查看和撤销已保存的授权。
 
 每个可执行工具进入同一个包装入口，输入为实际 Bot、工具、解析后的目标和参数、本次用户指令及当前权限，输出为放行、询问或拒绝。读与写由实际行为决定。命令及不明副作用的 MCP 工具按可能改变外部状态处理。技能可提供指令，其调用的文件、命令和 MCP 仍走同一入口。内部消息和委托不等同于用户文件写入；创建持续职责、改变配置、向外发布等使用其真实效果判定。
 

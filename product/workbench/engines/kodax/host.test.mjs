@@ -1,16 +1,20 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readdirSync } from 'node:fs';
 import { link, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { crc32, deflateSync } from 'node:zlib';
 import { openStore } from '../../core/store.mjs';
 import { readablePathGuard, workspacePathGuard, workbenchPrivatePaths } from '../../core/path-policy.mjs';
 import { getAvailableProviderNames } from '@kodax-ai/kodax/llm';
 import { openWorkbenchHost } from './host.mjs';
 import { profileAdapter } from './host-settings.mjs';
 import { closeHost, runHostTurn } from './host-turn.mjs';
+import { runTurn } from './index.mjs';
 import { nativeTools } from './native-tools.mjs';
 import { shellOutput } from './shell-output.mjs';
 
@@ -849,4 +853,198 @@ test('多 Bot 并发 Run 通过独立 host_tool 租约真正重叠执行，工�
     messages: [{ role: 'user', content: '触发失败以核验租约回收' }],
     signal: AbortSignal.timeout(15000),
   }, 'kbot-concurrent-alpha', '你是甲。', () => '失败'));
+});
+
+function makePng(width, height, level = 0) {
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body) >>> 0, 0);
+    return Buffer.concat([len, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  const row = 1 + width * 4;
+  const raw = Buffer.alloc(row * height);
+  for (let y = 0; y < height; y++) {
+    raw[y * row] = 0;
+    for (let x = 0; x < width; x++) {
+      const off = y * row + 1 + x * 4;
+      raw[off] = (x + y) & 0xff;
+      raw[off + 1] = (x * 3 + y) & 0xff;
+      raw[off + 2] = (y * 5 + x) & 0xff;
+      raw[off + 3] = 255;
+    }
+  }
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw, { level })), chunk('IEND', Buffer.alloc(0))]);
+}
+
+test('视觉图片经 Host v2 blob.* 分块上传并送达模型，不在系统临时目录生成 kbot-vision-*；纯文本不触发 blob，DSML 重试正常', { timeout: 30000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kbot-host-vision-blob-'));
+  const workspace = join(root, 'bots', 'vision', 'workspace');
+  await mkdir(workspace, { recursive: true });
+
+  const smallPng = makePng(2, 2, 9);
+  // > 512 KiB PNG forces multi-chunk blob.write against default 512 KiB blobChunkBytes limit.
+  const largePng = makePng(400, 400, 0);
+  assert.ok(largePng.length > 512 * 1024, `expected >512 KiB PNG, got ${largePng.length}`);
+
+  const baselineVisionDirs = new Set(readdirSync(tmpdir()).filter(n => n.startsWith('kbot-vision-')));
+  const inFlightVisionDirs = [];
+  const receivedBodies = [];
+  let dsmlOnce = false;
+
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks));
+    receivedBodies.push(body);
+    inFlightVisionDirs.push(readdirSync(tmpdir()).filter(n => n.startsWith('kbot-vision-') && !baselineVisionDirs.has(n)));
+
+    const frame = (delta, finish_reason = null) => 'data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + '\n\n';
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    if (dsmlOnce) {
+      dsmlOnce = false;
+      const raw = '<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="read">{}</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>';
+      res.end(frame({ content: raw }) + frame({}, 'stop') + 'data: [DONE]\n\n');
+      return;
+    }
+    res.end(frame({ content: '已看清图片内容' }) + frame({}, 'stop') + 'data: [DONE]\n\n');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(done => server.close(done));
+    await closeHost(root);
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  const baseUrl = `http://127.0.0.1:${server.address().port}/v1`;
+  const visionConn = {
+    id: 'vision-blob-conn', provider: 'custom', protocol: 'openai',
+    baseUrl, model: 'vision-fixture', apiKey: 'fixture-vision-key', imageInput: true,
+  };
+  const textOnlyConn = { ...visionConn, id: 'text-only-conn', imageInput: false };
+  const bot = { id: 'vision', name: '视觉专员', role: '核对图片', mode: 'full-access' };
+  const adapter = await profileAdapter(root, { id: 'kodax', name: 'KodaX', capabilities: { providerManaged: true }, runTurn });
+
+  // 1. Non-vision model still rejects image input upfront.
+  await assert.rejects(runTurn({
+    workbenchRoot: root, workspace, bot, connection: textOnlyConn,
+    messages: [{ role: 'user', content: [{ type: 'text', text: '看图' }, { type: 'image', bytes: smallPng }] }],
+    signal: AbortSignal.timeout(10000),
+  }), /未配置图片输入/);
+
+  // 2. Plain text turn succeeds without uploading any blob.
+  let textSessionId;
+  const textBinding = {
+    get: () => textSessionId,
+    save: id => { textSessionId = id; },
+    forget: () => { textSessionId = undefined; },
+  };
+  const textReply = await runTurn({
+    workbenchRoot: root, workspace, bot, connection: visionConn, sessionBinding: textBinding,
+    messages: [{ role: 'user', content: '纯文本测试' }],
+    signal: AbortSignal.timeout(10000),
+  });
+  assert.equal(textReply, '已看清图片内容');
+  const shaSmall = createHash('sha256').update(smallPng).digest('hex');
+  const shaLarge = createHash('sha256').update(largePng).digest('hex');
+  await assert.rejects(
+    adapter.hostSettings.query('blob.read', { sessionId: textSessionId, blobId: 'b_' + shaSmall }),
+    err => err.kodaxCode === 'not_found',
+    '纯文本消息不得创建 Host blob'
+  );
+
+  // 3. Persistent session with BOTH small Uint8Array PNG and >512 KiB multi-chunk PNG.
+  let persistentSessionId;
+  const sessionBinding = {
+    get: () => persistentSessionId,
+    save: id => { persistentSessionId = id; },
+    forget: () => { persistentSessionId = undefined; },
+  };
+  receivedBodies.length = 0;
+  const visionReply = await runTurn({
+    workbenchRoot: root, workspace, bot, connection: visionConn, sessionBinding,
+    messages: [{
+      role: 'user',
+      content: [
+        { type: 'text', text: '请检查两张图' },
+        { type: 'image', bytes: new Uint8Array(smallPng) },
+        { type: 'image', bytes: largePng },
+      ],
+    }],
+    signal: AbortSignal.timeout(20000),
+  });
+  assert.equal(visionReply, '已看清图片内容');
+  assert.equal(receivedBodies.length, 1);
+  const extractImageBuffers = body => body.messages
+    .flatMap(m => Array.isArray(m.content) ? m.content : [])
+    .filter(p => p?.type === 'image_url' && typeof p.image_url?.url === 'string')
+    .map(p => Buffer.from(p.image_url.url.replace(/^data:image\/[^;]+;base64,/, ''), 'base64'));
+  const delivered = extractImageBuffers(receivedBodies[0]);
+  assert.equal(delivered.length, 2, '模型应收到两张完整图片');
+  assert.deepEqual(delivered[0], smallPng, '小图应完整无损送达模型');
+  assert.deepEqual(delivered[1], largePng, '超过 512 KiB 的大图应经分块上传完整无损送达模型');
+
+  // Verify both images were uploaded and committed via Host v2 blob.* protocol using public blob.read RPC.
+  const readSmall = await adapter.hostSettings.query('blob.read', { sessionId: persistentSessionId, blobId: 'b_' + shaSmall });
+  assert.equal(readSmall.mediaType, 'image/png');
+  assert.equal(readSmall.byteLength, smallPng.length);
+  assert.equal(readSmall.sha256, shaSmall);
+  assert.deepEqual(Buffer.from(readSmall.data, 'base64'), smallPng);
+
+  const readLargeFirst = await adapter.hostSettings.query('blob.read', { sessionId: persistentSessionId, blobId: 'b_' + shaLarge });
+  assert.equal(readLargeFirst.mediaType, 'image/png');
+  assert.equal(readLargeFirst.byteLength, largePng.length);
+  assert.equal(readLargeFirst.sha256, shaLarge);
+  assert.ok(readLargeFirst.nextCursor, '超过 512 KiB 的大图在 Host blob store 中应按分块游标可读');
+  const readLargeSecond = await adapter.hostSettings.query('blob.read', {
+    sessionId: persistentSessionId, blobId: 'b_' + shaLarge, cursor: readLargeFirst.nextCursor,
+  });
+  assert.equal(readLargeSecond.nextCursor, undefined);
+  assert.deepEqual(
+    Buffer.concat([Buffer.from(readLargeFirst.data, 'base64'), Buffer.from(readLargeSecond.data, 'base64')]),
+    largePng,
+    '分块读回的 Host blob 应与原图逐字节一致'
+  );
+
+  // 4. DSML format retry on persistent session AND on temporary session with image.
+  for (const usePersistent of [true, false]) {
+    receivedBodies.length = 0;
+    dsmlOnce = true;
+    const retryReply = await runTurn({
+      workbenchRoot: root, workspace, bot, connection: visionConn,
+      ...(usePersistent ? { sessionBinding } : {}),
+      messages: [{
+        role: 'user',
+        content: [
+          { type: 'text', text: usePersistent ? '持久会话 DSML 重试' : '临时会话 DSML 重试' },
+          { type: 'image', data: smallPng.toString('base64'), mediaType: 'image/png' },
+        ],
+      }],
+      signal: AbortSignal.timeout(20000),
+    });
+    assert.equal(retryReply, '已看清图片内容');
+    assert.equal(receivedBodies.length, 2, `${usePersistent ? '持久' : '临时'}会话应执行 2 次请求完成 DSML 重试`);
+    assert.ok(extractImageBuffers(receivedBodies[1]).some(buf => buf.equals(smallPng)),
+      `${usePersistent ? '持久' : '临时'}会话 DSML 重试第 2 次请求仍应包含原图`);
+  }
+
+  // Never created any kbot-vision-* temp directory during any request or after completion.
+  for (const seen of inFlightVisionDirs) {
+    assert.deepEqual(seen, [], '发送视觉图片期间不得在系统临时目录产生 kbot-vision-*');
+  }
+  assert.deepEqual(
+    readdirSync(tmpdir()).filter(n => n.startsWith('kbot-vision-') && !baselineVisionDirs.has(n)),
+    [],
+    '回合结束后系统临时目录不得残留 kbot-vision-*'
+  );
 });
