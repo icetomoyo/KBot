@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chatFiles, replyFiles } from '../desktop/chat-files.mjs';
+import { panelFiles, replyFiles } from '../desktop/chat-files.mjs';
 
 const names = files => files.map(f=>f.name);
 
@@ -25,10 +25,12 @@ test('全是脚本时露出至多两项，保留剩余脚本的入口', () => {
   assert.deepEqual(names(hidden),['c.py']);
 });
 
-test('会话合并登记与回复引用，跨轮重复按最近一次出现计数，兼容 Windows 大小写', () => {
-  const links=[{seq:2,kind:'files',ref:'C:\\docs\\one.md'},{seq:9,kind:'progress',ref:'{}'},
-    {seq:5,kind:'files',ref:'two.pdf'},{seq:8,kind:'files',ref:'C:/docs/ONE.md'}];
-  const files=chatFiles([{path:'two.pdf'},{path:'orphan.txt'}],links);
-  assert.deepEqual(names(files),['ONE.md','two.pdf','orphan.txt']);
-  assert.equal(links[0].seq,2);
+test('工作区文件按实际相对位置分组，同时保留打开文件所需的绝对路径', () => {
+  const path='C:/profiles/.local/bots/writer/workspace/方案.docx';
+  const rows=panelFiles([{path,workspacePath:'方案.docx',modified:3},
+    {path:'C:/group/.agent/过程.md',modified:1}]);
+  assert.equal(rows[0].path,path);
+  assert.deepEqual(rows.map(r=>[r.name,r.group,r.folder]),[
+    ['方案.docx','documents','工作区'],['过程.md','supporting','group/.agent'],
+  ]);
 });

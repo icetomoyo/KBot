@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdir, mkdtemp, readFile, realpath, writeFile, stat, link, unlink, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, writeFile, stat, link, unlink, rm, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -2035,9 +2035,25 @@ async function verifyOffline(ev) {
     })()`),'文档预览在主题 '+theme+' 下显示异常');
   }
   await click('closeDelivery');
-  await invoke('saveBot',{name:'附件验收员',role:'整理交付',connection:textId,mode:'full-access'});
+  const fileBot=await invoke('saveBot',{name:'附件验收员',role:'整理交付',connection:textId,mode:'full-access'});
   await btn('#recentList .chat','附件验收员');
-  await until(()=>ev('document.querySelector("#head").innerText.includes("附件验收员") && document.querySelector("#chatFiles").hidden'),'空会话文件入口未隐藏');
+  await until(()=>ev('document.querySelector("#head").innerText.includes("附件验收员") && !document.querySelector("#chatFiles").hidden'),'空会话没有文件入口');
+  await click('chatFiles');
+  await until(()=>ev('document.querySelector("#panel .file-empty")?.textContent==="暂无文件"'),'空工作区未就绪');
+  const output=join(root,'bots',fileBot,'workspace','交付');
+  await mkdir(output,{recursive:true});
+  const draft=join(output,'方案.md'), final=join(output,'终稿.md');
+  await writeFile(draft,'# 独立落盘的方案');
+  const listed=name=>ev('[...document.querySelectorAll("#panel .file-name")].some(el=>el.textContent==='+JSON.stringify(name)+')');
+  await until(()=>listed('方案.md'),'无消息无登记时右栏没有自动出现磁盘文件');
+  await rename(draft,final);
+  await until(async()=>await listed('终稿.md') && !await listed('方案.md'),'右栏没有跟随文件改名');
+  await btn('#panel .panel-file .file-action','预览');
+  await until(()=>ev('document.querySelector("#deliveryBody h1")?.textContent==="独立落盘的方案"'),'磁盘文件无法预览');
+  await click('closeDelivery');
+  await unlink(final);
+  await until(()=>ev('document.querySelector("#panel .file-empty")?.textContent==="暂无文件" && !document.querySelector("#panel .panel-file")'),'右栏未移除已删除文件');
+  await click('dismiss');
   await send('整理附件展示样本');
   await until(()=>ev('document.querySelector("#thread .more-files")?.textContent.includes("另有 7 个过程文件")'),'交付与七份脚本没有正确分级');
   assert.equal(await ev('document.querySelectorAll("#thread .file-card").length'),1);
@@ -2045,10 +2061,10 @@ async function verifyOffline(ev) {
   assert.ok(await ev('!document.querySelector("#thread .older-files")'));
   await btn('#thread .more-files','在右侧栏查看');
   await until(()=>ev('document.querySelector("#chatFiles").ariaPressed==="true" && document.querySelectorAll("#panel .panel-file").length===8'),'右侧栏文件不齐全');
-  assert.ok(await ev('document.querySelectorAll("#panel .file-group")[1].open'));
+  assert.ok(await ev('document.querySelector("#panel .file-group:last-of-type").open'));
   await click('chatFiles'); await click('chatFiles');
-  assert.deepEqual(await ev('[...document.querySelectorAll("#panel .file-group")].map(d=>[d.firstChild.textContent,d.open])'),[['交付成果 · 1',true],['过程与脚本 · 7',false]]);
-  assert.equal(await ev('document.querySelector("#chatFiles").textContent'),'文件 · 8');
+  await until(()=>ev('document.querySelectorAll("#panel .panel-file").length===8'),'重新打开没有载入已有文件');
+  assert.deepEqual(await ev('[...document.querySelectorAll("#panel .file-group:not([hidden])")].map(d=>[d.firstChild.textContent,d.open])'),[['文档与成果 · 1',true],['过程与其他文件 · 7',false]]);
   for(const theme of ['paper','obsidian','porcelain']){
     assert.ok(await ev(`(() => {
       const select=document.querySelector('#themeSelect');select.value='${theme}';select.dispatchEvent(new Event('change'));
@@ -2076,6 +2092,7 @@ async function verifyOffline(ev) {
   await click('chatFiles');
   await btn('#panel .panel-file:first-child .file-action','预览');
   await until(()=>ev('document.querySelector("#imageViewer").open && document.querySelector("#fullImage").naturalWidth===16'),'图片未在图片查看器中预览');
+  assert.deepEqual(await ev('[...document.querySelectorAll("#panel .file-group")].map(d=>[d.firstChild.textContent,d.open])'),[['文档与成果 · 2',true],['过程与其他文件 · 7',false]]);
   await ev.escape();
   await until(()=>ev('!document.querySelector("#imageViewer").open && !document.querySelector("aside").hidden'),'关闭图片时文件面板也被关闭');
   await click('dismiss');

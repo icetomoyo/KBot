@@ -212,7 +212,7 @@ async function start() {
       return (await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'] }))
         .filePaths;
     if (op === 'openFile' || op === 'revealFile') {
-      const path = await invoke(op==='revealFile' ? 'validateDelivery' : 'validatedFile', args);
+      const path = await invoke('validatedFile', args);
       if (op === 'revealFile' || !opensWithSystemApp(path)) {
         shell.showItemInFolder(path);
         return;

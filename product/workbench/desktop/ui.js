@@ -1,6 +1,5 @@
 import {goalPanel} from './goal-panel.js';
 import {privateConversation} from './private-conversation.js';
-import {chatFiles} from './chat-files.mjs';
 import { softwareSettings } from './software-settings.js';
 import { composer } from './composer.js';
 import { renderQueue } from './message-queue.js';
@@ -21,8 +20,7 @@ const forms=teamForms({refresh,switchChat,recommendCapabilities,hideComposer:()=
 const {botEditor,groupEditor,directoryBots,providerOptions,bindBotModelFields,openDirectory,confirmAction,drawIntegrations}=forms;
 const goalUI=goalPanel({refresh});
 const privateChat=privateConversation({refresh});
-let currentFiles=[];
-const drawer=profilePanel({forms,refresh,listFiles:()=>currentFiles,previewFile:(chat,path)=>showDelivery(chat,path),clearComposer:()=>editor.set(),openSettings:(page)=>settings.open(page),recommendCapabilities});
+const drawer=profilePanel({forms,refresh,previewFile:(chat,path)=>showDelivery(chat,path),clearComposer:()=>editor.set(),openSettings:(page)=>settings.open(page),recommendCapabilities});
 const {panel,drawPanel,drawerFocus}=drawer;
 const center=teamCenter({switchChat,hideInspector:()=>panel(''),refresh,editDuty:row=>forms.dutyEditor(row.bot,row),
   previewFile:(chat,path)=>showDelivery(chat,path,()=>center.visible())});
@@ -45,7 +43,7 @@ function switchChat(id) {
   if(locate && locate.chat!==id) locate=null;
   center.close();
   if (settings.isOpen()) settings.close();
-  if (id !== selected) panel('');
+  if (id !== selected && drawer.mode) panel('');
   drafts.set(selected, editor.parts());
   selectChat(id);
   editor.set(drafts.get(id));
@@ -65,9 +63,7 @@ function render() {
     ? '常驻主 Bot · ' + mainBot.currentActivity : '常驻主 Bot';
   primary.classList.toggle('current', selected === 'kbot');
   $('restore').hidden = !state.archived.length;
-  currentFiles=chatFiles(state.files,state.replyLinks);
-  $('chatFiles').hidden=!currentFiles.length;
-  $('chatFiles').textContent='文件 · '+currentFiles.length;
+  $('chatFiles').hidden=false;
   $('profile').textContent = c.kind === 'group' ? '群聊资料与设置' : 'Bot 资料与设置';
   $('archivedChatHint').hidden=!c.archived;
   $('composer').hidden=$('profile').hidden=$('contextGauge').hidden=document.querySelector('.keyhint').hidden=!!c.archived;

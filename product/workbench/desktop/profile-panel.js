@@ -4,8 +4,8 @@ import {shapes,colors} from './bot-avatar/appearance.js';
 import { filePanel } from './file-views.js';
 import { dutyTrigger, nextDutyRun } from './duty-schedule.mjs';
 import { $, esc, call, state, selected, narrow, motion, drafts, action, notice, byId, current, avatar, chart, controls, field, area, select, option, botConnection, skillsOf } from "./view-elements.js";
-export function profilePanel({forms,refresh,clearComposer,openSettings,previewFile,listFiles,recommendCapabilities}) {
-  let panelMode='', inspecting, drawerOpener, refreshFiles, revealSupporting;
+export function profilePanel({forms,refresh,clearComposer,openSettings,previewFile,recommendCapabilities}) {
+  let panelMode='', inspecting, drawerOpener, stopFiles, revealPaths;
   const profileDrafts=new Map();
   const {modal,confirmAction,botModelFields,bindBotModelFields,groupEditor,dutyEditor}=forms;
   function drawerFocus() {
@@ -33,11 +33,11 @@ export function profilePanel({forms,refresh,clearComposer,openSettings,previewFi
     jobs:'管理触发时间、回报和执行状态。', memories:'查看或调整跨会话保留的工作偏好。',studio:'选择造型与配色，预览不同工作状态。'
   };
   function suspend(page){if(dialog.open)dialog.close();openSettings(page);}
-  function panel(mode,id,reveal=false){
+  function panel(mode,id,reveal=[]){
     if(!panelMode && mode) drawerOpener=document.activeElement;
     $('configFeedback').hidden=true;
     if(mode!=='capabilities' || id!==inspecting)capFilters={};
-    panelMode=mode;refreshFiles=undefined;signature='';revealSupporting=reveal;
+    panelMode=mode;stopFiles?.();stopFiles=undefined;signature='';revealPaths=reveal;
     inspecting=(mode!=='files' && id) || (current()?.kind==='direct'?selected:undefined);
     $('chatFiles').setAttribute('aria-pressed',String(mode==='files'));
     const host=isConfig()?dialog:aside;
@@ -64,7 +64,7 @@ export function profilePanel({forms,refresh,clearComposer,openSettings,previewFi
   dialog.onclick=e=>{if(e.target===dialog){const r=dialog.getBoundingClientRect();if(e.clientX<r.left || e.clientX>=r.right || e.clientY<r.top || e.clientY>=r.bottom)panel('');}};
   function drawPanel(){
     if(!panelMode)return;
-    if(panelMode==='files' && refreshFiles){refreshFiles(listFiles());return;}
+    if(panelMode==='files' && stopFiles)return;
     const shell=$('panel'),c=current(),b=byId(inspecting);
     if(!c)return;
     if(panelMode==='files' || panelMode==='restore'){
@@ -72,8 +72,8 @@ export function profilePanel({forms,refresh,clearComposer,openSettings,previewFi
     const scroll=priorBody?.scrollTop || 0;
     const focusSwitch=priorBody?.contains(priorFocus) && priorFocus.getAttribute('role')==='switch' && priorFocus.getAttribute('aria-label');
     shell.replaceChildren();$('profileActions').hidden=true;
-      $('panelTitle').textContent=panelMode==='files'?'会话文件':'已归档同事';
-      if(panelMode==='files'){refreshFiles=filePanel(shell,c.id,previewFile,revealSupporting);refreshFiles(listFiles());}
+      $('panelTitle').textContent=panelMode==='files'?(c.kind==='direct'?'工作区与会话文件':'群聊文件'):'已归档同事';
+      if(panelMode==='files'){stopFiles=filePanel(shell,c.id,previewFile,revealPaths);}
       else for(const peer of state.archived)controls(shell).button('恢复 '+peer.name,()=>call('restoreBot',peer.id));
       return;
     }

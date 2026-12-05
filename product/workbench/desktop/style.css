@@ -1356,10 +1356,19 @@ aside > header {
 .file-action:hover:enabled, .more-files:hover { background: var(--bg-hover); color: var(--text-active); }
 .more-files { min-width: 0; max-width: 100%; justify-self: start; text-align: left; }
 #chatFiles { white-space: nowrap; }
-.file-filter { width: 100%; margin: 8px 0; }
+.file-filter {
+  width: 100%; margin: 8px 0; padding: 7px 10px; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--bg-panel); color: var(--text); font: inherit;
+}
 .file-group { padding: 4px 0; }
 .file-group > summary { cursor: pointer; padding: 7px 0; font-weight: 600; }
-.panel-file { padding: 6px 2px; border-bottom: 1px solid var(--border); gap: 3px; background: transparent; }
+.panel-file {
+  display: grid; grid-template-columns: auto minmax(0,1fr) repeat(3,auto);
+  padding: 8px 2px; border-bottom: 1px solid var(--border); gap: 2px 4px; background: transparent;
+}
+.panel-file .file-info { grid-column: 2 / -1; }
+.panel-file .file-name { white-space: normal; overflow-wrap: anywhere; }
+.panel-file .file-folder { grid-column: 2; }
 .panel-file:hover { background: var(--bg-hover); }
 
 /* Back to Latest Floating Pill */

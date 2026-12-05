@@ -1,5 +1,6 @@
 import { action, call } from './view-elements.js';
 import { opensWithSystemApp } from './file-types.js';
+import { panelFiles } from './chat-files.mjs';
 
 const element = (tag, cls, text) => {
   const el = document.createElement(tag);
@@ -20,8 +21,11 @@ function fileRow(file, chat, preview, panel) {
   const info = element('span','file-info'), name = element('b','file-name',file.name);
   name.title = file.path;
   info.append(name);
-  if (panel && file.folder) info.append(element('small','file-folder',file.folder));
   row.append(icon,info);
+  if (panel) {
+    const location = /(?:^|\/)workspace$/i.test(file.folder) ? '工作区' : file.folder;
+    row.append(element('small','file-folder',[file.label,location].filter(Boolean).join(' · ')));
+  }
   if (!panel) row.onclick=action(e=>{
     if(!e.target.closest('button')) return file.kind ? preview(chat,file.path) : call('openFile',{chat,path:file.path});
   });
@@ -47,34 +51,51 @@ export function replyFileRows({visible,hidden},chat,preview,openFiles) {
     const names=hidden.slice(0,2).map(f=>f.name).join('、');
     const text=supporting ? '另有 '+hidden.length+' 个过程文件（'+names+(hidden.length>2?' 等':'')+'）' : '另有 '+hidden.length+' 个文件';
     const btn=element('button','more-files',text+' · 在右侧栏查看 ›');
-    btn.title=btn.textContent; btn.onclick=()=>openFiles(supporting);
+    btn.title=btn.textContent; btn.onclick=()=>openFiles(hidden.map(f=>f.path));
     group.append(btn);
   }
   return group;
 }
 
-export function filePanel(container,chat,preview,revealSupporting) {
+export function filePanel(container,chat,preview,revealPaths=[]) {
   const search=element('input','file-filter'); search.type='search'; search.placeholder='按文件名筛选';
   search.setAttribute('aria-label',search.placeholder);
-  const groups=['交付成果','过程与脚本'].map(title=>{
+  const groups=Object.entries({documents:'文档与成果',supporting:'过程与其他文件'}).map(([key,title])=>{
     const details=element('details','file-group'), summary=element('summary',''), rows=element('div','');
-    details.append(summary,rows);
-    return {details,summary,rows,title};
+    summary.title='按最近修改时间排序';
+    details.hidden=true; details.append(summary,rows);
+    return {details,summary,rows,title,key,byPath:new Map()};
   });
-  const empty=element('p','file-empty');
+  const empty=element('p','file-empty','正在读取文件…');
+  search.hidden=true;
   container.append(search,...groups.map(g=>g.details),empty);
   let all=[], signature;
   function paint() {
     const term=search.value.trim().toLowerCase();
     const matches=all.filter(f=>f.name.toLowerCase().includes(term));
-    for (const [i,g] of groups.entries()) {
-      const items=matches.filter(f=>f.primary===(i===0));
+    for (const g of groups) {
+      const items=matches.filter(f=>f.group===g.key);
       g.details.hidden=!items.length;
       g.summary.textContent=g.title+' · '+items.length;
-      g.rows.replaceChildren(...items.map(f=>fileRow(f,chat,preview,true)));
+      const visible=new Set(items.map(file=>file.path));
+      for (const [path,row] of g.byPath) {
+        if (!visible.has(path)) {row.remove(); g.byPath.delete(path);}
+      }
+      items.forEach((file,i)=>{
+        let row=g.byPath.get(file.path);
+        if (!row) {
+          row=fileRow(file,chat,preview,true);
+          g.byPath.set(file.path,row);
+        }
+        const next=g.rows.children[i] ?? null;
+        if (row!==next) {
+          if (row.isConnected) g.rows.moveBefore(row,next);
+          else g.rows.insertBefore(row,next);
+        }
+      });
     }
     empty.hidden=!!matches.length;
-    empty.textContent=all.length?'没有匹配的文件':'当前会话还没有交付文件';
+    empty.textContent=all.length?'没有匹配的文件':'暂无文件';
   }
   let beforeSearch;
   search.oninput=()=>{
@@ -83,13 +104,33 @@ export function filePanel(container,chat,preview,revealSupporting) {
     else if(beforeSearch) {groups.forEach((g,i)=>g.details.open=beforeSearch[i]);beforeSearch=null;}
     paint();
   };
-  return files=>{
-    const next=JSON.stringify(files.map(f=>f.path));
+  function update(files) {
+    const next=JSON.stringify(files.map(f=>[f.path,f.group]));
     if(signature===next) return;
-    if(signature===undefined) {groups[0].details.open=true; groups[1].details.open=revealSupporting || !files.some(f=>f.primary);}
+    if (!all.length) {
+      const first=groups.find(g=>files.some(f=>f.group===g.key));
+      for (const g of groups) g.details.open=g===first || files.some(f=>f.group===g.key && revealPaths.includes(f.path));
+    } else if (!all.some(f=>f.primary) && files.some(f=>f.primary)) groups[0].details.open=true;
     signature=next; all=files;
-    search.hidden=files.length<=5;
-    if(search.hidden) search.value='';
+    search.hidden=files.length<=5 && !search.value;
     paint();
-  };
+  }
+  let stopped=false, timer;
+  async function refresh() {
+    try {
+      if (!document.hidden) {
+        const rows=await call('listChatFiles',chat);
+        if (!stopped) update(panelFiles(rows));
+      }
+    } catch (error) {
+      if (!stopped) {
+        empty.hidden=false; empty.textContent=error.message;
+        signature=undefined;
+      }
+    } finally {
+      if (!stopped) timer=setTimeout(refresh,2000);
+    }
+  }
+  refresh();
+  return ()=>{stopped=true; clearTimeout(timer);};
 }

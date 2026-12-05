@@ -310,7 +310,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       if(paths.length) {
         const body=el.querySelector('.message-body').messageSource;
         const rows=replyFileRows(replyFiles(paths,body),c.id,showDelivery,
-          revealSupporting=>panel('files',undefined,revealSupporting));
+          paths=>panel('files',undefined,paths));
         el.insertBefore(rows,progress ? null : el.querySelector('.worklog'));
       }
     }

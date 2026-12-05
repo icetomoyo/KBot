@@ -1,10 +1,50 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, rm, unlink, link } from 'node:fs/promises';
+import { mkdtemp, writeFile, rm, unlink, link, mkdir, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { workbench } from '../core/workbench.mjs';
+
+test('右栏直接读取工作区，与回复内容及登记无关，外部会话不能预览', async t => {
+  const root = await mkdtemp(join(tmpdir(),'kbot-workspace-files-'));
+  const workspace = join(root,'bots','kbot','workspace'), folder = join(workspace,'修订稿');
+  const doc = join(folder,'技术方案.docx'), source = join(folder,'技术方案.md');
+  const engine = {
+    nativeTools: () => [{name:'run_command',effect:'exec',async execute() {
+      await writeFile(doc,'Word 稿'); await writeFile(source,'已核对正文');
+      return '已写出';
+    }}],
+    async runTurn(turn) {
+      await turn.tools.find(tool=>tool.name==='run_command').execute({command:'生成文档'});
+      return '已完成。';
+    },
+  };
+  let app = workbench({root,engine});
+  t.after(async()=>{await app.close(); await rm(root,{recursive:true,force:true});});
+  app.saveConnection({name:'fixture',protocol:'openai',model:'fixture',baseUrl:'http://127.0.0.1:1',apiKey:'fixture-doc'});
+  app.saveBot({id:'kbot',name:'作者',mode:'full-access'});
+  const other = app.saveBot({name:'审稿人'});
+  const group = app.createGroup({title:'协作',members:['kbot',other]});
+  await mkdir(folder,{recursive:true});
+  const paths = async chat=>(await app.listChatFiles(chat)).map(f=>f.path).sort();
+  await app.run({chat:'kbot',text:'生成修订稿'});
+  assert.deepEqual(await paths('kbot'),[doc,source].sort());
+  assert.equal((await app.previewDelivery({chat:'kbot',path:source})).text,'已核对正文');
+  assert.deepEqual(app.snapshot().replyLinks.filter(l=>l.kind==='files'),[]);
+  for(const chat of [other,group]) {
+    assert.deepEqual(await paths(chat),[]);
+    await assert.rejects(()=>app.previewDelivery({chat,path:source}));
+  }
+  const newPath=join(folder,'定稿.md');
+  await rename(source,newPath); await unlink(doc);
+  await writeFile(join(folder,'~$定稿.docx'),'Office lock');
+  await link(join(root,'auth.json'),join(folder,'配置.md'));
+  assert.deepEqual(await paths('kbot'),[newPath]);
+  await assert.rejects(()=>app.previewDelivery({chat:'kbot',path:join(folder,'配置.md')}));
+  await app.close(); app=workbench({root,engine});
+  assert.deepEqual(await paths('kbot'),[newPath]);
+});
 
 test('全局中文和英文检索支持字面通配符、原会话定位与凭据脱敏', async t => {
   const root = await mkdtemp(join(tmpdir(),'kbot-find-'));

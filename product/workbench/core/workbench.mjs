@@ -9,6 +9,7 @@ import { groupPlan } from './group-plan.mjs';
 import { basename, dirname, join } from 'node:path';
 import { turnRunner } from './turn-runner.mjs';
 import { botWork, deliveryInfo } from './bot-work.mjs';
+import { conversationFiles } from './conversation-files.mjs';
 import { teamAssignments } from './team-assignments.mjs';
 import { teamOperations as createTeamOperations } from './team-operations.mjs';
 import { engineRegistry } from '../engines/registry.mjs';
@@ -147,9 +148,12 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   }
   const hasSkillRef=v=>v.parts?.some(p=>p.kind==='skill');
   const work = botWork(s,clock,auth.redact,dataGuard);
+  const workspaceFiles = conversationFiles(s,root,dataGuard,auth.redact);
   const search = desktopSearch(s,dataGuard,auth.redact);
   const extractDocument = documentExtractor({guard:dataGuard,cacheDir:join(root,'doc-cache')});
   function validatedFile({chat,path}) {
+    const local = workspaceFiles.resolveFile(chat,path);
+    if (local) return local;
     if (isOfficeDocument(path) && chat && s.one(`SELECT 1 FROM message_parts p
       JOIN messages m ON m.seq=p.seq,json_each(p.layout) j
       WHERE m.chat=? AND m.author='user' AND j.type='object' AND j.value->>'kind'='file'
@@ -907,6 +911,7 @@ async function mcpTools({server,refresh}){
     ...backupData(root,dataGuard,integrations.backup),
     ...management,
     ...search,
+    listChatFiles: workspaceFiles.list,
     usageSummary:usage.summary,
     teamOverview:overview.read,
     startNewTopic:checkpoints.startNewTopic, compactChat:checkpoints.compactChat,
