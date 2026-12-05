@@ -78,6 +78,8 @@ if (packagedExe) {
 delete desktopEnv.ELECTRON_RUN_AS_NODE;
 let dutyChecks = 0;
 const finishDutyReport=Promise.withResolvers();
+const finishAcceptedSuggestion=Promise.withResolvers();
+const suggestionRuns=[];
 let receivedImage;
 const swapQuestion = '请独立核对本条附件里的版本。';
 const swappedImages = [];
@@ -150,7 +152,12 @@ const server = createServer(async (req, res) => {
     chunk('', 'stop'); res.end('data: [DONE]\n\n'); return;
   }
   const groupRequest = history.findLast(m=>m.role==='user')?.content;
-  if (history.some(m=>m.role==='user' && JSON.stringify(m.content).includes('桌面独立盲评'))) {
+  const accepted=typeof groupRequest==='string' && groupRequest.match(/同意继续办理这项建议：(核对清单甲|核对清单乙)$/);
+  if(accepted){
+    suggestionRuns.push(accepted[1]);
+    if(accepted[1]==='核对清单甲')await finishAcceptedSuggestion.promise;
+    out={content:'已完成'+accepted[1]};
+  } else if (history.some(m=>m.role==='user' && JSON.stringify(m.content).includes('桌面独立盲评'))) {
     if(history.some(m=>m.role==='system' && JSON.stringify(m.content).includes('为当前群'))) {
       out={content:JSON.stringify({members:[],discussion:true,execution:'parallel',synthesize:true})};
     } else if (body.model==='wave-owner') {
@@ -306,6 +313,10 @@ const server = createServer(async (req, res) => {
       String(latest.content).includes('缺负责人')
     ) {
       out = tool('duty_submit_suggestion',{topic:'missing-owner',body:'记录缺负责人，需要补查负责人吗？'});
+    } else if(dutyChecks===2 && history.at(-2)?.tool_calls?.[0]?.function.name==='duty_submit_suggestion' &&
+      !history.some(m=>m.tool_calls?.some(t=>t.function.arguments.includes('核对清单乙')))){
+      const topic=history.at(-2).tool_calls[0].function.arguments.includes('核对清单甲')?'核对清单乙':'核对清单甲';
+      out=tool('duty_submit_suggestion',{topic,body:topic});
     } else if(history.at(-2)?.tool_calls?.[0]?.function?.name!=='duty_mark_quiet') {
       out=tool('duty_mark_quiet',{reason:'没有其他变化'});
     } else out = {content:'已静默结束。'};
@@ -1650,6 +1661,26 @@ async function verifyOffline(ev) {
     () => ev('document.querySelector("#decisions").innerText.includes("需要补查负责人")'),
     '重开没有补查变更'
   );
+  const acceptCard=(body,label)=>ev(`(() => {
+    const card=[...document.querySelectorAll('#decisions .card, #thread .card')].find(c=>c.textContent.startsWith(${JSON.stringify(body)}));
+    const button=[...(card?.querySelectorAll('button') || [])].find(b=>b.textContent===${JSON.stringify(label)});
+    if(!button || button.disabled)return false;
+    button.click();return true;
+  })()`);
+  await until(()=>acceptCard('核对清单甲','接受'),'第一条建议不可接受');
+  try{
+    await until(()=>suggestionRuns.length===1,'第一条建议未开始执行');
+    await click('openTeamCenter');
+    await until(()=>ev('document.querySelector("#teamCenter [data-kind=suggestion]")'),'总控未显示剩余建议');
+    const centerCanAccept=await ev(`[...document.querySelectorAll('#teamCenter [data-kind=suggestion]')].find(row=>row.textContent.includes('核对清单乙'))?.querySelector('[data-action=accept]:enabled')?.textContent==='接受并排队'`);
+    await click('returnFromTeam');
+    assert.equal(await acceptCard('核对清单乙','接受并排队'),true,'第一条运行时，会话中应能接受第二条建议');
+    assert.equal(centerCanAccept,true,'第一条运行时，总控中应能接受第二条建议');
+    await until(()=>ev('window.kbot.call("snapshot",'+JSON.stringify(ids.publisher)+').then(s=>s.queue.some(q=>q.preview.includes("核对清单乙")) && !s.suggestions.some(p=>p.topic==="核对清单乙"))'),'第二条建议未进入队列');
+    assert.deepEqual(suggestionRuns,['核对清单甲']);
+  }finally{finishAcceptedSuggestion.resolve();}
+  await until(()=>ev('window.kbot.call("snapshot",'+JSON.stringify(ids.publisher)+').then(s=>s.messages.some(m=>m.body==="已完成核对清单乙") && !s.queue.length)'),'第二条建议未自动办理');
+  assert.deepEqual(suggestionRuns,['核对清单甲','核对清单乙']);
   await click('openTeamCenter');
   await centerAction('suggestion','ignore');
   await until(()=>ev('!document.querySelector("#teamCenter [data-kind=suggestion]")'), '建议已处理但仍然可见');

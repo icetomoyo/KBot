@@ -435,8 +435,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       el.textContent = p.body;
       for (const choice of ['接受', '忽略', '拒绝']) {
         const b = document.createElement('button');
-        b.textContent = choice;
-        b.disabled = choice === '接受' && !!live;
+        b.textContent = choice === '接受' && state.busyChats.includes(selected) ? '接受并排队' : choice;
         b.onclick = action(() => call('suggestion', { ...p, choice }));
         el.append(b);
       }

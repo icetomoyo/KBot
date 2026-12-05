@@ -181,7 +181,7 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile,editDut
     } else if(kind==='suggestion') {
       title=row.topic;extra=element('p',row.body);meta.push(row.dutyGoal);
       for(const [name,choice] of [['accept','接受'],['ignore','忽略'],['reject','拒绝']])
-        cmd(name,choice,'suggestion',{duty:row.duty,topic:row.topic,choice},choice==='接受' && workingChats.has(chat));
+        cmd(name,choice==='接受' && workingChats.has(chat)?'接受并排队':choice,'suggestion',{duty:row.duty,topic:row.topic,choice});
     } else if(kind==='queued' || kind==='input') {
       title=row.preview || row.goal || '待办派单';
       meta.push(row.paused?'已暂停':row.state);
