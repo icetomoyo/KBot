@@ -74,11 +74,21 @@ test('导出分享隐藏含空格的本机路径与凭据，保留周围文字�
   const app=workbench({root,sharedSkillsDir:join(root,'skills'),engine:{listProviders:()=>[],runTurn:()=>'完成'}});
   t.after(async()=>{await app.close();await rm(root,{recursive:true,force:true});});
   app.saveConnection({name:'测试',model:'stub',protocol:'openai',baseUrl:'http://localhost',apiKey:'fixture-api-key'});
+  const paths=[
+    ['签核 C:\\Teams\\Legal [项目红杉]\\NDA.pdf，留存。','签核 [本机路径]，留存。'],
+    ['交付 C:\\Teams\\Legal; 内部\\披露;草案 [终版].pdf，留存。','交付 [本机路径]，留存。'],
+    ['附件 C:\\Teams\\legal.pdf;restricted.txt，留存。','附件 [本机路径]，留存。'],
+    ['附件 C:\\Teams\\draft.v2 [项目红杉].md，留存。','附件 [本机路径]，留存。'],
+    ['目录 C:\\Teams\\Legal [项目红杉]，留存。','目录 [本机路径]，留存。'],
+    ['See C:\\Docs and then send the approval.md comment tomorrow.','See [本机路径] and then send the approval.md comment tomorrow.'],
+  ];
   const text=[
     '查看 "C:\\Users\\Private Person\\客户 会议\\notes.txt" 后请保留结论。',
     '附件 C:\\Users\\First Last\\内部项目\\本周 进度.pdf 后保留文字。',
     '见/home/alice/private.txt，收到后回复。',
     '签核 C:\\Review (internal)\\Draft (v2).pdf 已完成。',
+    ...paths.map(([line])=>line),
+    '打开 "C:\\Teams\\Minutes and then follow up.md" 待确认。',
     'See C:\\Docs and then send the approval tomorrow.',
     '路径 file:///Users/Test%20One/private-team/chart.png，完成。',
     '凭据目录 '+join(root,'mcp-cache','sensitive-cache-name')+'，后续意见。',
@@ -86,12 +96,19 @@ test('导出分享隐藏含空格的本机路径与凭据，保留周围文字�
     '请求头 Authorization: Bearer headersecret',
     '旧密钥 sk-unregisteredFixture123 与 password="not a public password"',
   ].join('\n');
+  for(const [line,expected] of paths){
+    app.saveDraft({chat:'kbot',parts:[line]});
+    const preview=app.snapshot().chats.find(c=>c.id==='kbot').draftPreview;
+    assert.equal(preview,expected);
+  }
   await app.run({chat:'kbot',text});
   const {markdown}=app.exportChat({chat:'kbot'});
   for(const secret of ['客户','Private Person','内部项目','进度.pdf','private-team','sensitive-cache-name','privatepass','privatequery','headersecret','unregisteredFixture','public password','/home/alice','private.txt','internal','Draft (v2)',root])
     assert.ok(!markdown.includes(secret),secret);
   for(const expected of ['后请保留结论。','后保留文字。','后续意见。','见[本机路径]，收到后回复。','签核 [本机路径] 已完成。','See [本机路径] and then send the approval tomorrow.','[网页](https://example.org/wiki/Guide)','view=ok'])
     assert.ok(markdown.includes(expected),expected);
+  assert.doesNotMatch(markdown,/项目红杉|NDA\.pdf|披露;草案|终版|Minutes|restricted\.txt/);
+  for(const [,expected] of paths)assert.ok(markdown.includes(expected),expected);
 });
 
 test('草稿预览与分享 Markdown 对临时签名和行内 token 使用同一脱敏规则',async t=>{
@@ -102,7 +119,21 @@ test('草稿预览与分享 Markdown 对临时签名和行内 token 使用同一
   const chat=app.createGroup({title:'资料 token=title-private',members:['kbot']});
   const signed='https://s.test/f?X-Amz-Signature=signed-private&view=ok';
   const ordinary='https://example.org/guide?q=hello';
-  const parts=[signed+' token=body-private '+ordinary,{kind:'file',value:join(root,'token=chip-private')}];
+  const ordinaryMarkup='[指南](https://example.org/guide?q=hello&amp;view=2)';
+  const links=[
+    '<a href="https://s.test/f?v=1&amp;X-Amz-Signature=html-private&amp;view=2">文件</a>',
+    '[附件](https://s.test/f?v=1&#38;X-Amz-Signature=decimal-private)',
+    '<a href="https://s.test/f?v=1&#38X-Amz-Signature=html-private">附件</a>',
+    'https://s.test/f?v=1&#x26;X-Amz-%53ignature=hex%2Fprivate',
+    'https://s.test/f?v=1&amp;X-Amz-Signat&#117;re&#61;entity-private',
+  ];
+  const parts=[signed+' token=body-private '+ordinary+' '+ordinaryMarkup+' '+links.join(' '),{kind:'file',value:join(root,'token=chip-private')}];
+  for(const link of links){
+    app.saveDraft({chat,parts:[link]});
+    const state=app.snapshot(chat);
+    assert.doesNotMatch(state.drafts[chat].parts[0],/html-private|decimal-private|hex%2Fprivate|entity-private/);
+    assert.match(state.chats.find(c=>c.id===chat).draftPreview,/\[已隐藏\]/);
+  }
   app.saveDraft({chat,parts});
   const preview=app.snapshot(chat).chats.find(c=>c.id===chat).draftPreview;
   assert.ok(preview.includes('X-Amz-Signature=[已隐藏]') && !preview.includes('signed-private'),preview);
@@ -111,4 +142,7 @@ test('草稿预览与分享 Markdown 对临时签名和行内 token 使用同一
   const {markdown,suggestedName}=app.exportChat({chat});
   assert.doesNotMatch(markdown+suggestedName,/signed-private|title-private|body-private|chip-private/);
   assert.ok(markdown.includes(ordinary) && markdown.includes('view=ok'));
+  assert.doesNotMatch(markdown,/html-private|decimal-private|hex%2Fprivate|entity-private/);
+  assert.ok(markdown.includes(ordinaryMarkup));
+  assert.match(markdown,/X-Amz-Signature=\[已隐藏\]&amp;view=2/);
 });
