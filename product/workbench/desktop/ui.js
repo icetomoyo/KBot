@@ -60,7 +60,7 @@ function bindPresence(){
 document.addEventListener('visibilitychange',bindPresence);
 document.addEventListener('toggle',bindPresence,true);
 new MutationObserver(bindPresence).observe(document.body,{subtree:true,attributes:true,attributeFilter:['open','hidden']});
-const theatre = avatarTheatre($('avatarInteract'), $('avatarTheatre'), idleChatFace, state=>{bindPresence();presence.react(state);});
+const theatre = avatarTheatre($('avatarInteract'), $('avatarTheatre'), idleChatFace, state=>{bindPresence();presence.attention(state);});
 motion.addEventListener('change',bindPresence);
 const forms=teamForms({refresh,switchChat,recommendCapabilities,hideComposer:()=>editor.hide(),
   openMessage:(chat,seq)=>{locate=seq?{chat,seq,until:0}:null;switchChat(chat);},
@@ -234,7 +234,11 @@ function render() {
 }
 window.kbot.on((e) => {
   if(e.type==='bot_lifecycle'){lifecycle.set(e.id,e);return;}
-  if(e.type==='work_outcome'){reactions.record(e);return;}
+  if(e.type==='work_outcome'){
+    reactions.record(e);
+    if(e.chat===selected){++serial;schedule();} // Ignore snapshots requested before this commit.
+    return;
+  }
   if(e.type?.startsWith('side_')) {privateChat.event(e);return;}
   if (e.type === 'open_team') {
     action(center.open)();

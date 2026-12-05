@@ -6,6 +6,8 @@ export function requestedAct(text) {
   if (/^(?:请)?表演一下[！!。]?$/.test(request)) return 'showcase';
   if(request==='看看头像背面') return 'turntable';
   const name=/^\/表演\s+(\S+)$/.exec(request)?.[1];
+  if(name==='待机')return 'idle';
+  if(name==='工作中')return 'working';
   return avatarCatalog.states.find(key=>key===name || avatarCatalog.stateLabels[key]===name) ?? null;
 }
 

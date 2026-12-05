@@ -31,11 +31,14 @@ test('并行检索只计算同一执行者，已有计划可投影完成进度',
   const search={tool:'web_search',actorId:'a',status:'执行中'};
   assert.equal(avatarState('tool','',[search,{...search,actorId:'b'}],'a'),'searching');
   assert.equal(avatarState('tool','',[search,{...search}],'a'),'radar');
+  assert.equal(avatarState('tool','',[{...search,tool:'search_files',status:'已完成'},{...search,tool:'web_search'}],'a'),'radar');
   assert.equal(avatarState('connecting','',[],'a',{items:[{status:'completed'},{status:'in_progress'}]}),'progress');
 });
 test('只有用户明确要求头像表演才启动本地演出',async()=>{
   const {requestedAct}=await import('../desktop/avatar-theatre.js');
   assert.equal(requestedAct('表演一下'),'showcase');
   assert.equal(requestedAct('/表演 生气'),'angry');
+  assert.equal(requestedAct('/表演 待机'),'idle');
+  assert.equal(requestedAct('/表演 工作中'),'working');
   assert.equal(requestedAct('请把“表演一下”的引文改成生气'),null);
 });

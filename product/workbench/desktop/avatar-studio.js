@@ -13,7 +13,7 @@ export function randomLook(bot,team){
 }
 export function avatarStudio(body,bot,look,team,change,back){
   const others=team.filter(b=>b.id!==bot.id);
-  const commonStates={idle:'待机',thinking:'思考',working:'工作中'};
+  const commonStates=['idle','thinking','working'];
   let filter='',query='';
   body.innerHTML='<div class="studio-stage"><div class="stage-face"></div><div><strong></strong><small data-state-note aria-live="polite"></small><small data-team-look></small></div></div>'+
     '<div class="studio-tools"><div class="segments" aria-label="常用状态"></div><label class="studio-states">全部动效 <select aria-label="预览全部动效"></select></label><button type="button" data-random>🎲 避重随机</button></div>'+
@@ -34,13 +34,13 @@ export function avatarStudio(body,bot,look,team,change,back){
   for(const group of avatarCatalog.stateGroups){
     const options=document.createElement('optgroup');
     options.label=group.zh;
-    for(const key of group.states) options.append(new Option(commonStates[key] ?? avatarCatalog.stateLabels[key],key));
+    for(const key of group.states) options.append(new Option(avatarCatalog.stateLabels[key],key));
     states.append(options);
   }
   states.onchange=()=>preview(states.value);
   const button=(parent,label,fn)=>{const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=fn;parent.append(b);return b;};
-  for(const [key,label] of Object.entries(commonStates)){
-    const b=button(body.querySelector('.studio-tools .segments'),label,()=>preview(key));b.dataset.pose=key;
+  for(const key of commonStates){
+    const b=button(body.querySelector('.studio-tools .segments'),avatarCatalog.stateLabels[key],()=>preview(key));b.dataset.pose=key;
   }
   button(body.querySelector('.studio-tools'),'转台看造型',()=>preview('turntable'));
   for(const row of [BIRTH_COLORS,Object.keys(colors).filter(c=>!BIRTH_COLORS.includes(c))]){

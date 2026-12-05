@@ -73,5 +73,8 @@ export function avatarPresence({random=Math.random}={}) {
     if (inside) react('uploading',Infinity);
     else if (pose==='uploading') rest();
   }
-  return {bind,input,drag,react,received(){react('receiving');},reset:rest};
+  function attention(state) {
+    if (!pose || ['curious','humming','drowsy','sleeping'].includes(pose)) react(state);
+  }
+  return {bind,input,drag,react,attention,received(){react('receiving');},reset:rest};
 }

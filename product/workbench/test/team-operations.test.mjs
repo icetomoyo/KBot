@@ -7,9 +7,9 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {workbench} from '../core/workbench.mjs';
 import {fixtureTools} from './fixture-tools.mjs';
 
-async function setup(t,runTurn) {
+async function setup(t,runTurn,emit) {
   const root=await mkdtemp(join(tmpdir(),'kbot-team-operations-'));
-  const app=workbench({root,engine:{listProviders:()=>[],nativeTools:fixtureTools,runTurn}});
+  const app=workbench({root,emit,engine:{listProviders:()=>[],nativeTools:fixtureTools,runTurn}});
   t.after(()=>app.close());
   app.saveConnection({name:'本地测试',model:'text',protocol:'openai',baseUrl:'http://localhost:19000',apiKey:'fixture-key'});
   app.saveBot({id:'kbot',name:'KBot',mode:'full-access'});
@@ -137,7 +137,9 @@ test('等待补件的派单可以撤回，之后不会继续列为待处理',asy
   owner=app.saveBot({name:'收货员',mode:'full-access'});
   assigned=JSON.parse(await app.run({chat:'kbot',text:'交给收货员'})).id;
   await until(()=>app.snapshot().messages.some(m=>m.body.includes('请提供收货单')));
+  assert.deepEqual(app.snapshot('kbot').waitingInput,['kbot']);
   phase='cancel';await app.run({chat:'kbot',text:'不必补件，撤回'});
+  assert.deepEqual(app.snapshot('kbot').waitingInput,[]);
   phase='list';await app.run({chat:'kbot',text:'核对待处理清单'});
 });
 
@@ -174,4 +176,16 @@ test('私聊查看群引用只带文件名，保留消息文字',async t=>{
   assert.deepEqual(user.attachments,['材料.md']);
   assert.match(user.body,/请核对.*材料.md/);
   assert.ok(!JSON.stringify(result).includes('仅本机'));
+});
+
+test('普通派单回报在原会话提交后通知实际接收者',async t=>{
+  let owner;
+  const events=[];
+  const {app}=await setup(t,turn=>turn.bot.id===owner?'检查完毕':call(turn,'manage_task',{action:'assign',botId:owner,goal:'检查文稿'}),e=>events.push(e));
+  owner=app.saveBot({name:'核对员',mode:'full-access'});
+  await app.run({chat:'kbot',text:'派发核对工作'});
+  await until(()=>app.snapshot('kbot').replyLinks.some(row=>row.kind==='assignment'));
+  const receipt=app.snapshot('kbot').replyLinks.find(row=>row.kind==='assignment');
+  const results=events.filter(e=>e.type==='work_outcome' && e.result==='receiving');
+  assert.deepEqual(results.map(e=>[e.chat,e.bot,e.seq]),[['kbot','kbot',receipt.seq]]);
 });

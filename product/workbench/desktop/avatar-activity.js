@@ -42,7 +42,12 @@ export function avatarState(phase, label = '', steps = [], actorId, plan) {
   // The Host can announce a tool before its structured step arrives.
   const tool = step?.tool ?? /^正在调用 (\w+)$/.exec(label)?.[1];
   const state = toolStates.get(tool);
-  if (state==='searching' && steps.filter(s=>s.actorId===actorId && s.status==='执行中' && toolStates.get(s.tool)==='searching').length>1) return 'radar';
+  if (state==='searching' && step) {
+    const actorSteps=steps.filter(s=>s.actorId===actorId);
+    const previous=actorSteps[actorSteps.lastIndexOf(step)-1];
+    const crossSource=previous?.status==='已完成' && previous.tool!==tool && toolStates.get(previous.tool)==='searching';
+    if (crossSource || actorSteps.some(s=>s!==step && s.status==='执行中' && toolStates.get(s.tool)==='searching')) return 'radar';
+  }
   if (state === 'writing' && sourceFile.test(step?.target ?? '')) return 'coding';
   if (!tool) {
     if (/^读取/.test(label)) return 'reading';

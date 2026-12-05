@@ -34,3 +34,18 @@ test('静置、犯困、睡眠可复现，输入唤醒，离开后停止调度',
   tick(350);assert.equal(face.pose,'listening');
   presence.bind(null);tick(600000);assert.equal(face.pose,'idle');assert.equal(face.playing,true);
 });
+
+test('悬停反馈让位给中文合成和文件拖入',t=>{
+  const {presence,face}=scene(t);
+  presence.input(true);
+  presence.attention('curious');
+  assert.equal(face.pose,'listening');
+  presence.drag(true);
+  presence.attention('happy');
+  assert.equal(face.pose,'uploading');
+  presence.drag(false);
+  presence.input(false);
+  presence.reset();
+  presence.attention('happy');
+  assert.equal(face.pose,'happy');
+});

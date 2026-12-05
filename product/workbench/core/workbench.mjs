@@ -417,7 +417,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     }
     let userSeq, currentWork, assignedImages, turnFailed = false;
     const outcomes=[];
-    function outcome(bot,seq,result){outcomes.push({type:'work_outcome',chat:id,bot,seq:Number(seq),turnId,result});}
+    function outcome(bot,seq,result,chat=id){outcomes.push({type:'work_outcome',chat,bot,seq:Number(seq),turnId,result});}
     try {
       lastCompleted.delete(id);
       if (!scheduled)
@@ -558,6 +558,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           throw Error('专员自主目标尚未完成，请核对预算或阻塞原因');
         if (!scheduled || reply!==null) {
           const needsInput=!!assignment?.question;
+          let reportSeq;
           const committedSeq=s.atomic(() => {
             const seq = s.append(id, member.id, reply).lastInsertRowid;
             if(ctx.hostTurn) branches.record(id,userSeq,seq,ctx.hostTurn);
@@ -569,7 +570,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
               assignments.pause(assignment,question,seq);
             } else {
               work.finish(currentWork,'已回复',seq,reply);
-              if(assignment) assignments.report(assignment,'已回复',reply,links.files);
+              if(assignment) reportSeq=assignments.report(assignment,'已回复',reply,links.files);
             }
             assignments.queueSummary(currentWork);
             saveActivity(seq);
@@ -579,6 +580,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
             return seq;
           });
           outcome(member.id,committedSeq,needsInput?'asking':'finished');
+          if(reportSeq) outcome(assignment.returnBot,reportSeq,'receiving',assignment.origin);
         } else s.atomic(()=>{
           work.finish(currentWork,'静默结束',null,ctx.quietReason);
           assignments.queueSummary(currentWork);
@@ -600,6 +602,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       turnFailed = true;
       queue.pause(id,controller.signal.aborted ? '本轮已停止' : '上一轮未完成');
       if (!scheduled) {
+        let reportSeq;
         const seq=s.atomic(() => {
           for (const step of live.get(id)?.steps || []) {
             if (['准备', '待确认', '执行中'].includes(step.status)) step.status = '已中断，请核对';
@@ -613,10 +616,13 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           );
           saveActivity(message.lastInsertRowid,e);
           if (currentWork) work.finish(currentWork,controller.signal.aborted?'已取消':'未完成',message.lastInsertRowid);
-          if (currentWork && assignment) assignments.report(assignment,controller.signal.aborted?'已取消':'未完成','请在接单同事的私聊核对');
+          if (currentWork && assignment) reportSeq=assignments.report(assignment,controller.signal.aborted?'已取消':'未完成','请在接单同事的私聊核对');
           return message.lastInsertRowid;
         });
-        if(!controller.signal.aborted) outcome(live.get(id)?.bot || actor,seq,'error');
+        if(!controller.signal.aborted) {
+          outcome(live.get(id)?.bot || actor,seq,'error');
+          if(reportSeq) outcome(assignment.returnBot,reportSeq,'receiving',assignment.origin);
+        }
       } else if (currentWork) work.finish(currentWork,controller.signal.aborted?'已取消':'未完成',null,auth.redact(e.message));
       throw e;
     } finally {
@@ -732,7 +738,10 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         .map(({ settle, chain, ...p }) => p),
       waitingChats: [...new Set([...pending.values()].map((p) => p.chat))],
       live: [...live.values()].filter((l) => l.chat === id),
-      waitingInput:s.all("SELECT DISTINCT bot FROM bot_work WHERE chat=? AND state='待补件'",id).map(row=>row.bot),
+      waitingInput:s.all(`SELECT DISTINCT m.author AS bot FROM visible_messages m
+        JOIN reply_links l ON l.seq=m.seq AND l.kind='assignment_input'
+        JOIN bot_work w ON w.id=l.ref AND w.state='待补件'
+        WHERE m.chat=? UNION SELECT w.bot FROM bot_work w JOIN visible_messages m ON m.seq=w.replySeq WHERE w.chat=? AND w.state='待补件'`,id,id).map(row=>row.bot),
       duties: s.all('SELECT * FROM duties WHERE chat=?', id).map(reviewSummary),
       suggestions: s.all("SELECT * FROM suggestions WHERE chat=? AND state='待决定'", id),
       files: s.all('SELECT path FROM files WHERE chat=? ORDER BY rowid DESC', id),

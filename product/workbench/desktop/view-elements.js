@@ -102,17 +102,18 @@ function currentAvatarState(id) {
   if (id===selected && state.longGoal?.status==='waiting_team') return 'orbit';
   return bot?.busy ? 'working' : 'idle';
 }
-function avatar(id, size, slot, status = currentAvatarState(id)) {
-  const progress=status==='progress'?planFraction(state.live.find(l=>l.bot===id)?.progress?.plan):null;
-  const a = botFace(id, size, {state: status, progress, animated: true, slot});
+function activityAppearance(id, status=currentAvatarState(id)) {
+  return {state:status,progress:status==='progress' ? planFraction(state.live.find(l=>l.bot===id)?.progress?.plan) : null};
+}
+function avatar(id, size, slot, status) {
+  const a = botFace(id, size, {...activityAppearance(id,status), animated: true, slot});
   a.dataset.activityAvatar = '';
   return a;
 }
 function syncActivityAvatars(root = document) {
   for (const face of root.querySelectorAll('kbot-avatar[data-activity-avatar]')) {
-    const status = currentAvatarState(face.dataset.bot);
-    if (status==='progress') face.update({state:status,progress:planFraction(state.live.find(l=>l.bot===face.dataset.bot)?.progress?.plan)});
-    else if (face.dataset.avatarState !== status) face.update({state: status});
+    const appearance=activityAppearance(face.dataset.bot);
+    if(appearance.state==='progress' || face.dataset.avatarState!==appearance.state)face.update(appearance);
   }
 }
 // Member centres and face sizes in the sidebar's 54 px portrait frame.
