@@ -106,7 +106,7 @@ $('exportChat').onclick=()=>{
 };
 const renderChatList=chatList({switchChat,refresh,chatOperations:drawer.chatOperations,exportChat,
   openProfile:id=>{switchChat(id);panel('profile');}});
-const center=teamCenter({switchChat,hideInspector:()=>{theatre.close();panel('');},refresh,editDuty:row=>forms.dutyEditor(row.bot,row),
+const center=teamCenter({switchChat,openQuestion:(chat,key)=>{locateQuestion(chat,key);switchChat(chat);},hideInspector:()=>{theatre.close();panel('');},refresh,editDuty:row=>forms.dutyEditor(row.bot,row),
   previewFile:(chat,path)=>showDelivery(chat,path,()=>center.visible())});
 async function refresh() {
   const token = ++serial;
@@ -481,7 +481,7 @@ const editor = composer({
 });
 
 const renderContext=contextControls({editor,refresh});
-const {renderChat, liveEvent, showActivity, streamContents, openImage,showDelivery}=conversationView({
+const {renderChat, liveEvent, showActivity, streamContents, openImage,showDelivery,locateQuestion}=conversationView({
   editor,panel,openSettings:(...args)=>settings.open(...args),schedule,checkImageInput
 });
 function updateModelChip() {

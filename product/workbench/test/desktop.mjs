@@ -12,6 +12,7 @@ import { sourceRuntime } from '../scripts/source-runtime.mjs';
 import JSZip from 'jszip';
 import {handoffFixture} from './desktop-handoffs.mjs';
 import {debateFixture} from './desktop-debate.mjs';
+import {questionReply,verifyQuestions} from './desktop-questions.mjs';
 import {reportRequest,report,verifyLayout} from './desktop-layout.mjs';
 
 const liveTeam = process.argv.includes('--live-team');
@@ -28,7 +29,7 @@ const ids = {},
 const handoffs=handoffFixture(root);
 const debate=debateFixture();
 const chatExport=process.argv.includes('--chat-export') && await import('./desktop-chat-export.mjs');
-const packagedExe = process.argv.slice(2).find(a=>!['--handoffs','--debate','--live-team','--room-owner','--room-mentions','--group-waves','--layout','--clipboard','--saved-grants','--archive','--sidebar','--chat-state','--retry-turn','--chat-export'].includes(a));
+const packagedExe = process.argv.slice(2).find(a=>!['--questions','--handoffs','--debate','--live-team','--room-owner','--room-mentions','--group-waves','--layout','--clipboard','--saved-grants','--archive','--sidebar','--chat-state','--retry-turn','--chat-export'].includes(a));
 const executable = packagedExe || await sourceRuntime();
 const appArgs = packagedExe ? [] : [fileURLToPath(new URL('..', import.meta.url))];
 if(chatExport)appArgs[0]=await chatExport.dialogFixture(root);
@@ -194,7 +195,7 @@ const server = createServer(async (req, res) => {
   } else if (typeof groupRequest==='string' && groupRequest.includes('核对表内的入库数量')) {
     out=latest.role==='tool' ? {content:latest.content.includes('734')?'清单实际入库 734。':'未读到入库数量。'} :
       tool('read_document',{path:join(root,'核对清单.csv')});
-  } else if ((out=debate.reply(body,history) ?? handoffs.reply(body,history,tool))) {
+  } else if ((out=questionReply(latest,groupRequest,tool) ?? debate.reply(body,history) ?? handoffs.reply(body,history,tool))) {
     // Focused desktop cases use the same streaming endpoint and Host.
   } else if(history.some(m=>m.role==='system' && JSON.stringify(m.content).includes('为当前群'))) {
     const {fixed,messages}=JSON.parse(latest.content);
@@ -2414,6 +2415,7 @@ async function verifyOffline(ev) {
   await ev.escape();
   await until(()=>ev('!document.querySelector("#imageViewer").open && !document.querySelector("aside").hidden'),'关闭图片时文件面板也被关闭');
   await click('dismiss');
+  await verifyQuestions(ev,until,baseUrl);
   await click('primaryBot');
   await click('settings');
   await click('usagePage');
@@ -2493,7 +2495,8 @@ try {
   } else if (process.env.KBOT_MANAGED_LIVE === '1') {
     const { verifyManagedDesktop } = await import('./managed-live.mjs');
     await verifyManagedDesktop(ev,root);
-  } else if (process.argv.includes('--debate')) await debate.verify(ev,until,baseUrl);
+  } else if (process.argv.includes('--questions')) await verifyQuestions(ev,until,baseUrl);
+  else if (process.argv.includes('--debate')) await debate.verify(ev,until,baseUrl);
   else if (process.argv.includes('--group-waves')) await verifyGroupWaves(ev);
   else if (process.argv.includes('--layout')) await verifyLayout(ev,until,baseUrl);
   else if (process.argv.includes('--clipboard')) await verifyClipboard(ev);

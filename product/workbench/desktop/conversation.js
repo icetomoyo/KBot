@@ -1,4 +1,5 @@
 import { grantChoices } from './grant-choices.mjs';
+import {questionDock} from './questions.js';
 import { formatElapsed } from './elapsed.mjs';
 import { replyFiles, previewKind } from './chat-files.mjs';
 import { replyFileRows } from './file-views.js';
@@ -25,6 +26,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
   const renderMarkdown = createRichRenderer(window);
   const reader = transcriptReader($('thread'),action(value=>call('setReadingSize',value)));
   const syncTables = chatTables($('thread'));
+  const dock=questionDock($('userQuestions'),{call,notice,schedule,botName:id=>byId(id)?.name || '同事'});
   function showActivity(label, phase = '', started, steps, helper, helperState = 'working') {
     const el = $('activity');
     if (!el) return;
@@ -46,10 +48,11 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
   }
   function showLiveActivity(live) {
     const approval = state.pending[0];
-    const waiting = approval || live.phase === 'waiting';
+    const question=state.questions?.[0];
+    const waiting = approval || question || live.phase === 'waiting';
     const actor = approval ? approval.bot : live.helper;
     const helper = actor !== live.bot ? actor : null;
-    const label = waiting ? (helper ? (byId(helper)?.name || '同事') + ' 等你确认' : '等你确认') : live.label;
+    const label = question && !approval ? '等你回答' : waiting ? (helper ? (byId(helper)?.name || '同事') + ' 等你确认' : '等你确认') : live.label;
     const heading = live.stopping ? '正在停止本轮' : !waiting && ['tool','delegating'].includes(live.phase)
       ? parallelHeading(live.steps) || label : label;
     showActivity(heading, waiting ? 'waiting' : live.phase, live.started, live.steps, helper,
@@ -106,6 +109,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
   }
   function renderChat(c) {
     groupRefreshPending=false;
+    dock.update(c.id,state.questions || [],state.suggestions);
     const live = state.live.find((l) => l.chat === selected);
     const progressByReply = progressForReplies(c, state.messages, state.replyLinks);
     const folded = foldedNoteIds([live?.progress,...progressByReply.values()]);
@@ -430,6 +434,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       d.append(el);
     }
     for (const p of state.suggestions) {
+      if(p.form)continue;
       const el = document.createElement('div');
       el.className = 'card';
       el.textContent = p.body;
@@ -600,7 +605,8 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       }
       el.dataset.author = byId(e.bot)?.name || '';
       if (el.dataset.actor !== e.bot) streamContents(el, e.bot, '', 'streaming');
-      if (!state.pending.length) showActivity('正在回复', 'streaming');
+      const waiting=state.pending.length || state.questions?.length;
+      if (!waiting) showActivity('正在回复', 'streaming');
       const body = el.querySelector('.stream-text');
       body.streamSource += e.text;
       if (!body.paintTimer) body.paintTimer = setTimeout(() => {
@@ -611,8 +617,8 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         reader.search(); reader.restore(position);
       }, 80);
       const face = el.querySelector('[data-bot]');
-      if(face && !state.pending.length && body.streamSource.length>240 && /\n\s*\n/.test(body.streamSource.slice(-e.text.length-1)) && Date.now()-Number(el.dataset.lastNod||0)>10000){face.play('nod');el.dataset.lastNod=Date.now();}
-      if (face && !state.pending.length && face.dataset.avatarState !== 'streaming') {
+      if(face && !waiting && body.streamSource.length>240 && /\n\s*\n/.test(body.streamSource.slice(-e.text.length-1)) && Date.now()-Number(el.dataset.lastNod||0)>10000){face.play('nod');el.dataset.lastNod=Date.now();}
+      if (face && !waiting && face.dataset.avatarState !== 'streaming') {
         face.update({ state: 'streaming' });
       }
     }
@@ -668,5 +674,5 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     $('fullImage').removeAttribute('src');
     $('imageAsPath').onclick = null;
   };
-  return { renderChat, liveEvent, showActivity, streamContents, openImage, showDelivery };
+  return { renderChat, liveEvent, showActivity, streamContents, openImage, showDelivery,locateQuestion:dock.locate };
 }

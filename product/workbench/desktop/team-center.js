@@ -24,7 +24,7 @@ function shortGoal(goal) {
   const first=goal?.trim().split(/[。\n]/,1)[0] || '';
   return first.length>62 ? first.slice(0,61)+'…' : first;
 }
-export function teamCenter({switchChat,hideInspector,refresh,previewFile,editDuty}) {
+export function teamCenter({switchChat,openQuestion,hideInspector,refresh,previewFile,editDuty}) {
   const center=$('teamCenter'), content=$('teamCenterContent'), launcher=$('openTeamCenter');
   let revision=0, fileRevision=0, timer, ticker, day, showCompleted=false, filesDirty=false;
   const busy=new Set(), sections=new Map(), counts=new Map(), choices=new Map();
@@ -178,9 +178,14 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile,editDut
         cmd('grant',text,'decide',{chat,id:row.id,allow:true,suggestionId});
       cmd('allow','允许一次','decide',{chat,id:row.id,allow:true});
       cmd('deny','拒绝','decide',{chat,id:row.id,allow:false});
+    } else if(kind==='question') {
+      title=row.questions[0]?.question || '待答问题';
+      meta.push('等待回答',time(row.createdAt));
+      button('answer','回答',()=>openQuestion(chat,row.id));
     } else if(kind==='suggestion') {
       title=row.topic;extra=element('p',row.body);meta.push(row.dutyGoal);
-      for(const [name,choice] of [['accept','接受'],['ignore','忽略'],['reject','拒绝']])
+      if(row.form)button('answer','填写决定',()=>openQuestion(chat,JSON.stringify([row.duty,row.topic])));
+      else for(const [name,choice] of [['accept','接受'],['ignore','忽略'],['reject','拒绝']])
         cmd(name,choice==='接受' && workingChats.has(chat)?'接受并排队':choice,'suggestion',{duty:row.duty,topic:row.topic,choice});
     } else if(kind==='queued' || kind==='input') {
       title=row.preview || row.goal || '待办派单';
@@ -206,7 +211,7 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile,editDut
       if(row.summary && title!==row.summary) extra=element('p',row.summary);
       meta.push(row.state,time(row.ended),row.durationMs!=null && '耗时 '+formatElapsed(row.durationMs));
     }
-    if(chat) button('open','打开会话',()=>switchChat(chat));
+    if(chat && kind!=='question' && !row.form) button('open','打开会话',()=>switchChat(chat));
     const owner=kind==='pending' ? [row.chatTitle!==row.botName && row.chatTitle] : [row.botName,row.chatTitle];
     body.append(element('strong',title),element('small',[...new Set([...owner,...meta].filter(Boolean))].join(' · ')));
     if(kind==='duty') {
@@ -268,13 +273,14 @@ export function teamCenter({switchChat,hideInspector,refresh,previewFile,editDut
     const input=data.queued.filter(row=>row.state==='待补件');
     const queue=data.queued.filter(row=>row.state!=='待补件');
     const reviews=data.duties.filter(d=>d.state==='待核对');
-    const pending=data.pending.length+data.suggestions.length+input.length+reviews.length;
+    const questions=data.questions || [];
+    const pending=data.pending.length+questions.length+data.suggestions.length+input.length+reviews.length;
     for(const [id,n] of Object.entries({pending,active:data.running.length,queued:queue.length,completed:data.completedCount})) {
       const number=counts.get(id);
       number.textContent=n;
       number.closest('button').disabled=n===0 && !(id==='completed' && showCompleted);
     }
-    renderGroup('pending',[['pending',data.pending],['input',input],['suggestion',data.suggestions],['duty',reviews]],workingChats);
+    renderGroup('pending',[['pending',data.pending],['question',questions],['input',input],['suggestion',data.suggestions],['duty',reviews]],workingChats);
     renderGroup('active',[['running',data.running]]);
     renderGroup('queued',[['queued',queue]]);
     renderGroup('duties',[['duty',data.duties]],workingChats);

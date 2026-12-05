@@ -10,6 +10,7 @@
     <title>KBot · 数字同事工作台</title>
     <link rel="stylesheet" href="style.css" />
     <link rel="stylesheet" href="team-center.css" />
+    <link rel="stylesheet" href="questions.css" />
     <link rel="stylesheet" href="vendor/katex/katex.min.css" />
   </head>
   <body>
@@ -171,6 +172,7 @@
       <div id="archivedChatHint" hidden>已归档会话 · 只读 <button id="restoreCurrentBot" class="soft">恢复同事</button></div>
       <div class="latest-slot"><button id="goLatest" hidden>↓ 回到最新</button></div>
       <section id="decisions"></section>
+      <section id="userQuestions" aria-label="待答问题" hidden></section>
       <section id="composer">
         <section id="messageQueue" aria-label="待发送消息" hidden></section>
         <div id="imageHint" role="status" hidden></div>

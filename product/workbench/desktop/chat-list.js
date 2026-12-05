@@ -66,7 +66,7 @@ export function chatList({switchChat,refresh,openProfile,chatOperations,exportCh
     updateMeta(entry.meta,chat);
     const colleague=chat.kind==='direct' && byId(chat.id);
     const waiting=state.waitingChats.includes(chat.id) || colleague?.waitingForApproval;
-    const name=chat.title+(waiting?' · 等你确认':colleague?.busy?' · 工作中':'');
+    const name=chat.title+(state.questionChats?.includes(chat.id)?' · 等你回答':waiting?' · 等你确认':colleague?.busy?' · 工作中':'');
     const duplicate=colleague && state.bots.some(b=>b.id!==chat.id && b.name===chat.title);
     const detail=duplicate?(colleague.role || '同事 · '+chat.id.slice(-6)):'';
     if(entry.name!==name || entry.detail!==detail){
