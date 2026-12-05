@@ -17,10 +17,95 @@ async function setup(t,runTurn,emit) {
   return {app,root};
 }
 const call=(turn,name,args)=>turn.tools.find(t=>t.name===name).execute(args);
+
+test('工具在同一职责上创建、列出和替换规则，保留原规则进度并脱敏监听路径',async t=>{
+  let args;
+  const {app,root}=await setup(t,turn=>turn.tools.some(tool=>tool.name==='manage_duty')?call(turn,'manage_duty',args):'[静默]');
+  const invoke=input=>{args=input;return app.run({chat:'kbot',text:'管理巡查规则'});};
+  const at=Date.now()+86400000;
+  const path=join(root,'fixture-key','收件箱');
+  const id=await invoke({action:'create',goal:'更新消息简报',triggers:[
+    {kind:'schedule',frequency:'weekly',weekdays:[3,1],times:['14:00','10:00']},
+    {kind:'watch',path,marker:'伪造指纹'},{kind:'once',at,firedAt:1,due:1}
+  ]});
+  const [listed]=JSON.parse(await invoke({action:'list'}));
+  assert.equal(listed.id,id);
+  assert.deepEqual(listed.triggers[0].times,['10:00','14:00']);
+  assert.deepEqual(listed.triggers[0].weekdays,[1,3]);
+  assert.ok(!listed.triggers[1].path.includes('fixture-key'));
+  assert.notEqual(listed.triggers[1].marker,'伪造指纹');
+  assert.equal(listed.triggers[2].due,at);
+  assert.equal(listed.triggers[2].firedAt,undefined);
+  await invoke({action:'update',id,triggers:[
+    listed.triggers[0],{kind:'timer',seconds:7200,window:{start:'10:00',end:'18:00',weekdays:[1,3]}},listed.triggers[1]
+  ]});
+  const [updated]=app.snapshot().duties;
+  assert.equal(updated.id,id);
+  assert.deepEqual(updated.triggers[0],listed.triggers[0]);
+  assert.deepEqual(updated.triggers[1].window,{start:'10:00',end:'18:00',weekdays:[1,3]});
+  // The redacted list can be reused for editing without redirecting a retained watch.
+  await mkdir(join(root,'fixture-key'));
+  await writeFile(path,'新消息');
+  await app.tick();
+  assert.notEqual(app.snapshot().duties[0].triggers[2].marker,listed.triggers[1].marker);
+  await invoke({action:'update',id,kind:'once',at});
+  assert.deepEqual(app.snapshot().duties[0].triggers.map(t=>[t.kind,t.due]),[['once',at]]);
+  await assert.rejects(invoke({action:'create',goal:'还没指定规则'}),/kind.*triggers/);
+});
 async function until(check) {
   for(let i=0;i<200;i++) {if(check()) return;await delay(10);}
   assert.fail('超时未达到预期状态');
 }
+
+test('工具新建核对启用职责的目标与任一重叠日历规则，用户可明确要求另建',async t=>{
+  let args;
+  const {app}=await setup(t,turn=>call(turn,'manage_duty',args));
+  const invoke=input=>{args=input;return app.run({chat:'kbot',text:'设置定期汇报'});};
+  const base={action:'create',goal:'库存 Ａ  简报',triggers:[{kind:'timer',seconds:7200},
+    {kind:'schedule',frequency:'weekdays',times:['10:00','14:00']}]};
+  const first=await invoke(base);
+  const conflicting={action:'create',goal:'检查消息',kind:'schedule',frequency:'weekly',weekdays:[2,6],times:['14:00','18:00']};
+  const collision={code:'E_DUTY_ACTION',message:/manage_duty.*list.*update.*separate/};
+  await assert.rejects(invoke(conflicting),collision);
+  await assert.rejects(invoke({...conflicting,goal:'库存 a 简报',times:['07:30']}),collision);
+  await assert.rejects(invoke(base),collision);
+  const weekend=await invoke({...conflicting,weekdays:[6]});
+  assert.notEqual(first,weekend);
+  assert.notEqual(await invoke({...base,separate:true}),first);
+  for(const row of app.snapshot().duties) await invoke({action:'pause',id:row.id});
+  assert.notEqual(await invoke(base),first);
+});
+
+test('新建多触发职责时，审批同时呈现负责人、目标与每条规则',async t=>{
+  let owner;
+  const firstAt=+new Date(2099,10,5,12,0);
+  const {app}=await setup(t,turn=>call(turn,'manage_duty',{action:'create',botId:owner,goal:'值班汇报',triggers:[
+    {kind:'schedule',frequency:'weekdays',times:['10:00','16:00']},
+    {kind:'timer',seconds:3600,firstAt,window:{start:'10:00',end:'18:00'}}
+  ]}));
+  app.saveBot({id:'kbot',name:'KBot',mode:'ask-on-write'});
+  owner=app.saveBot({name:'值班员',mode:'ask-on-write'});
+  const creating=app.run({chat:'kbot',text:'为值班员新增职责'});
+  await until(()=>app.snapshot().pending.length);
+  const pending=app.snapshot().pending[0];
+  app.decide({chat:'kbot',id:pending.id,allow:true});
+  await creating;
+  assert.match(pending.detail.target,/值班员.*值班汇报.*工作日 10:00、16:00.*10:00–18:00 每 1 小时/);
+  assert.match(pending.detail.target,/2099.*11.*05.*12:00/);
+});
+
+test('周期时段共用槽位时提示原地修改，跨夜时段以开始日计，错开相位可共存',async t=>{
+  let args;
+  const {app}=await setup(t,turn=>call(turn,'manage_duty',args));
+  const create=(goal,start,end,weekdays)=>{
+    args={action:'create',goal,kind:'timer',seconds:7200,window:{start,end,weekdays}};
+    return app.run({chat:'kbot',text:'安排 '+goal});
+  };
+  await create('夜班交接','22:00','06:00',[6]);
+  await assert.rejects(create('周日清晨','04:00','08:00',[0]),{code:'E_DUTY_ACTION'});
+  await create('错开一小时','05:00','09:00',[0]);
+  assert.equal(app.snapshot().duties.length,2);
+});
 
 test('私聊查群、转发交付、群内点名回应，回看附件并限制非成员和递归通知',async t=>{
   let reviewer, outsider, group, other, file, phase='write', shared='';
@@ -246,6 +331,34 @@ test('职责忙时试跑只执行获准的版本，改完再试跑可以重新�
   assert.equal(runs.length,1);
   assert.match(runs[0],/检查新版装箱单/);
   assert.ok(app.snapshot().messages.some(m=>m.body.includes('原试跑已取消')));
+});
+
+test('职责编辑审批列明多条规则，副规则变更使待批准编辑与排队试跑失效',async t=>{
+  let id,phase='edit',runs=0;
+  const primary={kind:'timer',seconds:3600};
+  const secondary=time=>({kind:'schedule',frequency:'daily',times:[time]});
+  const {app}=await setup(t,async turn=>{
+    if(String(turn.messages.at(-1).content).startsWith('执行长期职责。')) {runs++;return '核对完成';}
+    if(phase==='edit') return call(turn,'manage_duty',{action:'update',id,triggers:[primary,secondary('14:00')]});
+    await call(turn,'manage_duty',{action:'run_now',id});
+    await app.updateDuty({id,triggers:[primary,secondary('18:00')]});
+    return '试跑已排队';
+  });
+  id=await app.createDuty({bot:'kbot',chat:'kbot',goal:'定期简报',triggers:[primary,secondary('10:00')]});
+  app.saveBot({id:'kbot',name:'KBot',mode:'ask-on-write'});
+  const editing=app.run({chat:'kbot',text:'修改简报时间'});
+  await until(()=>app.snapshot().pending.length);
+  const pending=app.snapshot().pending[0];
+  await app.updateDuty({id,triggers:[primary,secondary('16:00')]});
+  app.decide({chat:'kbot',id:pending.id,allow:true});
+  await assert.rejects(editing,/确认期间已变化/);
+  assert.match(pending.detail.target,/每 1 小时.*每日 14:00/);
+  assert.deepEqual(app.snapshot().duties[0].triggers[1].times,['16:00']);
+  phase='run';
+  app.saveBot({id:'kbot',name:'KBot',mode:'full-access'});
+  await app.run({chat:'kbot',text:'试跑简报'});
+  await until(()=>app.snapshot().messages.some(m=>m.body.includes('原试跑已取消')));
+  assert.equal(runs,0);
 });
 
 test('私聊查看群引用只带文件名，保留消息文字',async t=>{

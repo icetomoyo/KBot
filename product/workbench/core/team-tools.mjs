@@ -31,7 +31,8 @@ const invalid = message => Object.assign(Error(message),{code:'E_TEAM_ACTION'});
 // action once in the tool description instead of repeating a JSON description per field.
 const fieldHints={
   manage_group:{scope:'默认 joined',includeSelf:'默认 true'},
-  manage_duty:{time:'本机 HH:MM',weekday:'0=周日',separate:'另建同时间职责',choice:'决定'},
+  manage_duty:{triggers:'完整规则数组，编辑时沿用原规则 id',time:'本机 HH:MM',at:'epoch ms',firstAt:'epoch ms 或 ISO 日期时间',
+    weekday:'0=周日',separate:'同名或规则重叠时仍另建',choice:'决定'},
   manage_task:{files:'随单只读文件路径',summarize:'收齐后汇总'},
 };
 

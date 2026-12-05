@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { conflictsWithDuty } from './duty-collision.mjs';
 import { allConsumed, dutyDue, fingerprint, primaryProjection, triggerDefinition } from './duty-triggers.mjs';
 import { nextDue, withinWindow } from './duty-time.mjs';
 
@@ -9,6 +10,14 @@ const triggerFields={
   watch:['path']
 };
 const flatFields=['kind',...Object.values(triggerFields).flat()];
+export const changesDutyTriggers=patch=>patch.triggers!==undefined || flatFields.some(f=>f in patch);
+
+export function inputRules(input,previous=[]) {
+  const rules=input.triggers!==undefined ? input.triggers :
+    [previous.length ? flatUpdate(input,previous[0]) : {...input,kind:input.kind ?? 'timer'}];
+  if(!Array.isArray(rules) || !rules.length || rules.length>10) throw Error('每条职责须有 1 至 10 条触发规则');
+  return rules;
+}
 function sameRule(a,b) {
   return JSON.stringify(triggerDefinition(a))===JSON.stringify(triggerDefinition(b));
 }
@@ -39,21 +48,23 @@ export function duties(
   busy = () => false,
   closing = () => false,
   guard = path => path,
-  validateOwner = () => {}
+  validateOwner = () => {},
+  redact = text => text
 ) {
   let ticking = false;
   store.run("UPDATE duties SET state='待核对', enabled=0 WHERE state='执行中'");
   store.run("UPDATE duties SET state='待补查' WHERE enabled=1 AND state='巡查中'");
   store.run("UPDATE duties SET state='已暂停' WHERE enabled=0 AND state='巡查中'");
   async function rulesFor(input,previous=[]) {
-    const rules=input.triggers!==undefined ? input.triggers :
-      [previous.length ? flatUpdate(input,previous[0]) : {...input,kind:input.kind ?? 'timer'}];
-    if(!Array.isArray(rules) || !rules.length || rules.length>10) throw Error('每条职责须有 1 至 10 条触发规则');
+    const rules=inputRules(input,previous);
     const now=clock(), result=[], ids=new Set();
     for(const raw of rules) {
       const definition=triggerDefinition(raw);
       const prior=raw.id ? previous.find(t=>t.id===raw.id) :
         previous.find(t=>!ids.has(t.id) && sameRule(t,definition));
+      // A caller editing a listed or displayed rule only sees the redacted path.
+      if(prior?.kind==='watch' && definition.kind==='watch' && definition.path===redact(prior.path))
+        definition.path=prior.path;
       const id=raw.id ?? prior?.id ?? randomUUID();
       if(typeof id!=='string' || !id.trim() || ids.has(id)) throw Error('触发规则标识无效或重复');
       ids.add(id);
@@ -71,21 +82,15 @@ export function duties(
     if(typeof goal!=='string' || !goal.trim() || !['merge','skip'].includes(missed))
       throw Error('请说明职责目标和触发条件');
   }
-  const collision=()=>Object.assign(Error('该同事在此会话已有相同触发条件的职责。先用 manage_duty.list 核对，修改原职责用 update。确需并行新建独立职责才传 separate=true。'),{code:'E_DUTY_ACTION'});
+  const collision=()=>Object.assign(Error('该同事在此会话已有同名或含相同触发条件的启用职责。先用 manage_duty(list) 核对，再用 manage_duty(update) 增改原职责的规则。确需并行新建独立职责才传 separate=true。'),{code:'E_DUTY_ACTION'});
   async function create(input, fromTool=false) {
     const {chat,bot,goal,missed='merge'}=input;
     validate(goal,missed);
     const triggers=await rulesFor(input);
     const {kind,period,path,marker,calendar}=primaryProjection(triggers);
-    if(fromTool) {
-      const matches=store.all('SELECT * FROM duties WHERE chat=? AND bot=? AND kind=?',chat,bot,kind)
-        .filter(row=>{
-          const prior=JSON.parse(row.triggers);
-          return prior.length===triggers.length && triggers.every((t,i)=>sameRule(t,prior[i]));
-        });
-      const same=matches.find(row=>row.goal===goal.trim() && row.missed===missed && row.enabled);
-      if(same) return same.id;
-      if(matches.length && input.separate!==true) throw collision();
+    if(fromTool && input.separate!==true) {
+      const enabled=store.all('SELECT goal,triggers FROM duties WHERE chat=? AND bot=? AND enabled=1',chat,bot);
+      if(conflictsWithDuty(enabled,goal,triggers)) throw collision();
     }
     const id=randomUUID();
     store.run(
@@ -103,7 +108,7 @@ export function duties(
     const {goal=old.goal,missed=old.missed}=patch;
     validate(goal,missed);
     const previous=JSON.parse(old.triggers);
-    const triggers=patch.triggers!==undefined || flatFields.some(f=>f in patch) ? await rulesFor(patch,previous) : previous;
+    const triggers=changesDutyTriggers(patch) ? await rulesFor(patch,previous) : previous;
     if(JSON.stringify(get())!==JSON.stringify(old)) throw Error('职责已变化，请重新核对');
     const {kind,period,path,marker,calendar}=primaryProjection(triggers);
     let {state,enabled}=old;

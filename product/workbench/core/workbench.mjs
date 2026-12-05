@@ -791,7 +791,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     changed,
     clock,
     (id) => active.has(id),
-    () => closed, dataGuard, validateDutyOwner
+    () => closed, dataGuard, validateDutyOwner, auth.redact
   );
   function deleteDuty(id) {
       const d = s.one('SELECT chat FROM duties WHERE id=?', id);

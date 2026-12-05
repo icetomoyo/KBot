@@ -52,6 +52,32 @@ test('旧档案重开后保留日历、定时相位、观察指纹与中断核�
   assert.equal(rows().interval.due,+new Date(2026,11,4,9,1,15));
   assert.equal(rows().interval.triggers[0].due,rows().interval.due);
 });
+
+test('用户审批期间调度只推进时间和指纹，原编辑仍能生效并保留最新进度',async t=>{
+  let id;
+  const s=await setup(t,undefined,turn=>turn.bot.id==='kbot'
+    ?turn.tools.find(tool=>tool.name==='manage_duty').execute({action:'update',id,goal:'修订后的核查要求'})
+    :'[静默]');
+  s.app.saveBot({id:'kbot',name:'KBot',mode:'ask-on-write'});
+  const owner=s.app.saveBot({name:'值班同事',mode:'full-access'});
+  const path=join(s.root,'arrival');
+  id=await s.app.createDuty({bot:owner,chat:owner,goal:'核查到货',triggers:[
+    {kind:'timer',seconds:60},{kind:'watch',path}
+  ]});
+  const editing=s.app.run({chat:'kbot',text:'更新值班要求'});
+  for(let i=0;i<100 && !s.app.snapshot().pending.length;i++) await new Promise(resolve=>setTimeout(resolve,10));
+  const [pending]=s.app.snapshot().pending;
+  assert.ok(pending);
+  s.at(4,9,2);await writeFile(path,'收货');await s.app.tick();
+  const advanced=s.app.snapshot(owner).duties[0].triggers;
+  assert.equal(advanced[0].due,+new Date(2026,11,4,9,3));
+  assert.notEqual(advanced[1].marker,'missing');
+  s.app.decide({chat:'kbot',id:pending.id,allow:true});
+  await editing;
+  const updated=s.app.snapshot(owner).duties[0];
+  assert.equal(updated.goal,'修订后的核查要求');
+  assert.deepEqual(updated.triggers,advanced);
+});
 test('local calendar rolls over midnight and weekends, merging or skipping missed runs once',async t=>{
   const s=await setup(t), specs=[['daily',5],['weekdays',7],['weekly',8]];
   for(const [frequency,first] of specs){
@@ -94,7 +120,7 @@ test('活跃时段按起点对齐，含两端和跨夜星期，窗口外唤醒�
     window:{start:'10:00',end:'18:00'},firstAt:local(4,11)});
   const duty=()=>s.app.snapshot().duties[0];
   assert.equal(duty().due,local(4,12));
-  assert.equal(dutyTrigger(duty()),'每日 10:00–18:00 每 2 小时');
+  assert.equal(dutyTrigger(duty()),'每日 10:00–18:00 每 2 小时（首次不早于 2026/12/04 11:00）');
   for(const hour of [12,14,16,18]) {s.at(4,hour,0);await s.app.tick();}
   assert.equal(s.log.length,4);
   assert.equal(duty().due,local(5,10));

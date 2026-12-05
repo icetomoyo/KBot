@@ -331,10 +331,8 @@ export function turnRunner({ root, s, auth, active, liveSpeaker, speakerEvent, g
           web_fetch: '读取网页',
         };
         if (groupPlan?.noChange && t.name.includes('group')) titles[t.name] = '核对已有群';
-        const receiver = ['assign_task','schedule_task'].includes(t.name) && args.botId && assignments.target(args.botId);
-        const trigger = t.name!=='schedule_task' ? '' : args.kind==='watch' ? '观察 '+args.path :
-          args.kind==='schedule' ? [args.frequency,args.weekday,args.time].filter(v=>v!==undefined).join(' ') : '每 '+(args.seconds??3600)+' 秒';
-        const target = receiver ? [receiver.name,args.goal,trigger,t.name==='assign_task' && args.summarize && '完成后由接单人汇总'].filter(Boolean).join(' · ') :
+        const receiver = t.name==='assign_task' && args.botId && assignments.target(args.botId);
+        const target = receiver ? [receiver.name,args.goal,args.summarize && '完成后由接单人汇总'].filter(Boolean).join(' · ') :
           ['read_file', 'write_file', 'edit_file', 'multi_edit', 'insert_after_anchor', 'list_files', 'search_files'].includes(t.name) &&
           typeof args.path === 'string'
             ? resolve(workspace, args.path)

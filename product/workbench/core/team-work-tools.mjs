@@ -1,3 +1,9 @@
+import { dutyTrigger } from './duty-description.mjs';
+import { changesDutyTriggers, inputRules } from './duties.mjs';
+import { triggerDefinition } from './duty-triggers.mjs';
+
+const describeRules=(input,previous)=>dutyTrigger({triggers:inputRules(input,previous).map(triggerDefinition)});
+
 export function dutyListProgress(result,previous) {
   const rows=JSON.parse(result);
   const snapshot=new Map(rows.map(row=>[row.id,JSON.stringify(row)]));
@@ -15,18 +21,25 @@ export function dutyListProgress(result,previous) {
 
 export function teamWorkTools({mk,s,work,ctx,b,bot,assignments,waiting,dutyActions,teamOperations}) {
   const files={type:'array',items:{type:'string'},description:'随单只读的绝对路径：用户在本条消息选择的文件，或指定的原会话交付文件'};
-  const triggerFields={
-    kind:{type:'string',enum:['timer','watch','schedule']},seconds:{type:'integer'},
-    firstAt:'可选首次执行时间',frequency:{type:'string',enum:['daily','weekdays','weekly']},
-    time:'本机时间 HH:MM',weekday:{type:'integer',minimum:0,maximum:6,description:'0 周日'},
-    path:'观察文件或目录的绝对路径',missed:{type:'string',enum:['merge','skip']},
+  const text={type:'string'}, weekday={type:'integer',minimum:0,maximum:6};
+  const weekdays={type:'array',items:weekday};
+  const ruleFields={
+    kind:{type:'string',enum:['timer','watch','schedule','once']},seconds:{type:'number'},
+    firstAt:{anyOf:[{type:'number'},text],description:'epoch ms 或 ISO 日期时间'},frequency:{type:'string',enum:['daily','weekdays','weekly']},
+    time:text,times:{type:'array',items:text,description:'本机 HH:MM'},weekday,weekdays,path:text,at:{type:'number',description:'epoch ms'},
+    window:{type:'object',properties:{start:text,end:text,weekdays},required:['start','end'],description:'本机 HH:MM 起止'},
+  };
+  const triggerFields={...ruleFields,
+    triggers:{type:'array',minItems:1,maxItems:10,items:{type:'object',properties:{id:text,...ruleFields},required:['kind']}},
+    missed:{type:'string',enum:['merge','skip']},
   };
   function visibleDuties() {
     const personal=ctx.chat===b.id && !ctx.nested && !ctx.assignment && !ctx.duty && !ctx.synthesis && ctx.userInitiated!==false;
     const limited=ctx.nested || ctx.assignment || ctx.duty;
     const where=personal ? (b.id==='kbot'?'1=1':'bot=? AND chat=?') : limited?'chat=? AND bot=?':'chat=?';
     const params=personal ? (b.id==='kbot'?[]:[b.id,b.id]) : limited?[work.audience(ctx).chat,b.id]:[ctx.chat];
-    return s.all('SELECT id,bot,chat,goal,kind,period,calendar,path,missed,enabled,state,due FROM duties WHERE '+where,...params);
+    return s.all('SELECT id,bot,chat,goal,kind,period,calendar,path,triggers,missed,enabled,state,due FROM duties WHERE '+where,...params)
+      .map(row=>({...row,triggers:JSON.parse(row.triggers)}));
   }
   const dutyError=message=>Object.assign(Error(message),{code:'E_DUTY_ACTION'});
   function ownedDuty(id) {
@@ -44,13 +57,14 @@ export function teamWorkTools({mk,s,work,ctx,b,bot,assignments,waiting,dutyActio
     const {id,action,...changes}=a;
     if((action==='update')!==!!Object.keys(changes).length) throw dutyError('编辑时只传需要变更的字段；暂停、恢复、删除只需 ID。');
     const name=({update:'编辑',pause:'暂停',resume:'恢复',delete:'删除'})[action];
-    const changeText=action==='update'?' → '+Object.values(changes).join(' · '):'';
-    const fields=[changes.goal!=null && '职责说明',changes.path!=null && '观察路径',
-      ['kind','frequency','time','weekday','seconds','firstAt'].some(key=>key in changes) && '触发条件',
-      changes.missed!=null && '错过策略'].filter(Boolean);
+    const ruleChange=changesDutyTriggers(changes);
+    const descriptions=[changes.goal,ruleChange && describeRules(changes,row.triggers),
+      changes.missed && (changes.missed==='skip'?'错过跳过':'错过合并')].filter(Boolean);
+    const changeText=descriptions.length?' → '+descriptions.join(' · '):'';
+    const fields=[changes.goal!=null && '职责说明',ruleChange && '触发条件',changes.missed!=null && '错过策略'].filter(Boolean);
     return {label:name+' · '+(bot(row.bot)?.name||'原负责人')+' · '+row.goal+changeText+'（'+id+'）',
       progressLabel:name+'长期职责'+(fields.length?'（'+fields.join('、')+'）':''), owner:bot(row.bot)?.name||'原负责人', goal:row.goal,
-      expected:JSON.stringify([row.bot,row.chat,row.goal,row.enabled,row.kind,row.period,row.calendar,row.path,row.missed]),
+      expected:teamOperations.dutyVersion(row),
       noChange:action==='pause'&&!row.enabled || action==='resume'&&!!row.enabled};
   }
   return [
@@ -112,7 +126,7 @@ export function teamWorkTools({mk,s,work,ctx,b,bot,assignments,waiting,dutyActio
       if (!target) throw Error('找不到这位同事，请先核对同事名册');
       return JSON.stringify(work.inspect(ctx,b.id,target));
     }),
-    mk(
+    {...mk(
       'schedule_task',
       'write',
       '新增独立职责。修改原有目标、频率或简报要求请用 manage_duty。可给同事指派。',
@@ -122,8 +136,12 @@ export function teamWorkTools({mk,s,work,ctx,b,bot,assignments,waiting,dutyActio
         const target=a.botId && a.botId!==b.id ? assignments.target(a.botId) : null;
         return dutyActions.create({...a,chat:target?.id || (ctx.nested?b.id:ctx.chat),bot:target?.id||b.id,createdBy:b.id});
       },
-      ['goal', 'kind']
-    ),
+      ['goal']
+    ),prepare:a=>{
+      if(!a.kind && a.triggers===undefined) throw dutyError('请指定单条规则的 kind 或完整 triggers 数组。');
+      const owner=a.botId && a.botId!==b.id?assignments.target(a.botId):b;
+      return {label:[owner.name,a.goal,describeRules(a)].join(' · ')};
+    }},
     mk('list_duties','read','核对可管理的职责与待决定建议。',{},()=>JSON.stringify(visibleDuties().map(row=>({...row,
       suggestions:s.all("SELECT topic,body FROM suggestions WHERE duty=? AND state='待决定' ORDER BY topic",row.id)})))),
     {...mk('manage_duty','write','就地编辑、暂停、恢复或删除指定 ID 的职责。更新 goal 时保留仍然适用的原要求，未传的字段保持原值。删除永久移除；仅停止执行请用暂停。',

@@ -7,8 +7,11 @@ export function teamOperations({s,bot,active,queue,assignments,stop,drain,change
     setImmediate(()=>drain(chat));
     return {chat,status:'已排队'};
   }
-  function dutyVersion({id,bot,chat,goal,kind,period,calendar,path,missed,enabled}) {
-    return JSON.stringify([id,bot,chat,goal,kind,period,calendar,path,missed,enabled]);
+  function dutyVersion({id,bot,chat,goal,triggers,missed,enabled}) {
+    const rules=typeof triggers==='string'?JSON.parse(triggers):triggers;
+    // A tick advances due dates and fingerprints without changing the approved settings.
+    const definitions=rules.map(({due,marker,firedAt,...definition})=>definition);
+    return JSON.stringify([id,bot,chat,goal,definitions,missed,enabled]);
   }
   function runDuty(id,expected) {
     const duty=s.one('SELECT * FROM duties WHERE id=?',id);

@@ -45,11 +45,20 @@ test('供应商实际收到主私聊九个领域工具，派单与职责只携�
   const main=custom(requests[0]);
   assert.deepEqual(main.map(tool=>tool.function.name).sort(),
     ['team_roster','manage_bot','manage_group','group_post','manage_duty','delegate_to_bot','manage_task','inspect_work','bot_memory'].sort());
-  // Baseline captured from the same empty-profile SDK HTTP request before aggregation.
-  const bytes=Buffer.byteLength(JSON.stringify(main));
-  assert.ok(bytes<=8980*0.65,'工具报文 '+bytes+' 字节');
   const tool=name=>main.find(t=>t.function.name===name).function;
   const hints=name=>tool(name).parameters.properties;
+  // Preserve the original empty-profile budget; account for the new rule schema separately.
+  const bytes=Buffer.byteLength(JSON.stringify(main));
+  const dutyFields=hints('manage_duty');
+  const ruleBytes=['triggers','times','weekdays','at','window'].reduce((sum,key)=>
+    sum+Buffer.byteLength(JSON.stringify({[key]:dutyFields[key]}))-1,0);
+  assert.ok(bytes-ruleBytes<=8980*0.65,'原工具报文 '+(bytes-ruleBytes)+' 字节');
+  assert.ok(ruleBytes<=1500,'多规则字段 '+ruleBytes+' 字节');
+  const rule=dutyFields.triggers.items.properties;
+  assert.deepEqual(rule.kind.enum.toSorted(),['once','schedule','timer','watch']);
+  assert.match(rule.at.description,/epoch ms/);
+  assert.match(rule.times.description,/HH:MM/);
+  assert.deepEqual(rule.window.required,['start','end']);
   assert.match(hints('manage_duty').time.description,/\(create\/update\).*HH:MM/);
   assert.match(hints('manage_duty').weekday.description,/0=周日/);
   assert.match(hints('manage_duty').separate.description,/\(create\)/);

@@ -289,7 +289,7 @@ test('跨同事定时职责在来源对话确认负责人和触发条件，到�
   const run=app.run({chat:'kbot',text:'交给巡查员，每分钟看一次指标'});
   await until(()=>app.snapshot().pending.length);
   const card=app.snapshot().pending[0];
-  assert.match(card.detail.target,/巡查员/); assert.match(card.detail.target,/60/);
+  assert.match(card.detail.target,/巡查员/); assert.match(card.detail.target,/每 1 分钟/);
   app.decide({chat:'kbot',id:card.id,allow:true});await run;
   const duty=app.snapshot(helper).duties[0];
   assert.equal(duty.bot,helper);
@@ -701,7 +701,7 @@ test('职责在原 ID 编辑，同时间的新建不会隐式复制，授权变�
   const rule={botId:colleague,kind:'schedule',frequency:'daily',time:'10:00',goal:'核对入库量',missed:'merge'};
   handle=turn=>call(turn,'manage_duty',{action:'create',...rule});
   const id=await app.run({chat:owner,text:'为专员创建入库核对职责'});
-  assert.equal(await app.run({chat:owner,text:'重复投递'}),id);
+  await assert.rejects(app.run({chat:owner,text:'重复投递'}),{code:'E_DUTY_ACTION'});
   const original=app.snapshot(colleague).duties[0];
   handle=async turn=>{
     for(let i=0;i<2;i++) await call(turn,'manage_duty',{action:'list'});
