@@ -202,8 +202,8 @@ export function teamCenter({switchChat,openQuestion,hideInspector,refresh,previe
       if(row.state==='待核对'){
         for(const [mode,label] of recoveryModes)cmd(mode,label,'recoverDuty',{id:row.id,mode},workingChats.has(chat));
       }else{
-        cmd('run','立即试跑','runDuty',row.id,workingChats.has(chat) || !['就绪','已暂停','待补查'].includes(row.state));
-        cmd('toggle',row.enabled?'暂停':'启用','toggleDuty',{id:row.id,enabled:!row.enabled});
+        cmd('run','立即试跑','runDuty',row.id,workingChats.has(chat) || !['就绪','已暂停','待补查','已完成'].includes(row.state));
+        if(row.state!=='已完成')cmd('toggle',row.enabled?'暂停':'启用','toggleDuty',{id:row.id,enabled:!row.enabled});
       }
     } else {
       title=row.topic || row.summary || '后台任务';

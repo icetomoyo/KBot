@@ -1,4 +1,4 @@
-import {dutyInterval} from './duty-schedule.mjs';
+import {bindDutyRules} from './duty-rules.js';
 import {shapes,colors} from './bot-avatar/appearance.js';
 import {createBotAvatar} from './bot-avatar/index.js';
 import { directory, findTeam, resultLabel } from './team-search.mjs';
@@ -244,91 +244,19 @@ export function teamForms({refresh,switchChat,recommendCapabilities,hideComposer
           'bot',
           (duty?[duty.bot]:c.members).map(id=>option(id,byId(id)?.name || '已归档同事',duty?.bot||inspecting)).join('')
         ) +
-        select('触发方式', 'kind', option('timer', '定时执行') + option('schedule','日历定时') + option('watch', '文件或目录变化时')) +
-        '<div id="timerFields"><div class="pair">' +
-        field('每隔', 'interval', 1, 'number') +
-        select(
-          '单位',
-          'unit',
-          option('60', '分钟') +
-            option('3600', '小时', '3600') +
-            option('86400', '天') +
-            option('1', '秒')
-        ) +
-        '</div>' +
-        field(duty?'重新指定下次执行时间（可选）':'首次执行（可选）', 'firstAt', '', 'datetime-local') +
-        '</div><div id="calendarFields">' +
-        select('重复','frequency',option('daily','每日')+option('weekdays','工作日')+option('weekly','每周')) +
-        select('星期','weekday',Array.from('日一二三四五六',(day,i)=>option(String(i),'星期'+day)).join('')) +
-        field('本机时间','time','09:00','time') + '</div>' +
-        select('错过时', 'missed', option('merge', '合并补查一次') + option('skip', '跳过')) +
-        '<div id="watchFields">' +
-        field('观察文件或目录（目录内最多 4 层、2048 项）', 'path') +
-        '<button type="button" id="pick-duty">选择文件</button><button type="button" id="pick-duty-folder">选择目录</button></div>' +
-        '<p id="dutySummary" role="status"></p>',
+        '<div id="dutyRules"></div><button type="button" id="addDutyRule">＋ 添加触发规则</button>' +
+        select('错过时', 'missed', option('merge', '合并补查一次',duty?.missed) + option('skip', '跳过',duty?.missed)) +
+        '<div id="dutySummary" role="status"></div>',
       (v) => {
         const input=duty?{id:duty.id}:{chat:selected,bot:v.bot};
-        input.kind=v.kind;
+        input.triggers=readRules();
         input.missed=v.missed;
-        // The overview masks sensitive text. Preserve stored values when the user only edits the schedule.
         if(!duty || v.goal!==duty.goal) input.goal=v.goal;
-        if(v.kind==='watch') {
-          if(!duty || v.path!==duty.path) input.path=v.path;
-        } else if(v.kind==='timer') {
-          input.seconds=Number(v.interval)*Number(v.unit);
-          input.firstAt=v.firstAt;
-        } else {
-          input.frequency=v.frequency;
-          input.time=v.time;
-          if(v.frequency==='weekly') input.weekday=Number(v.weekday);
-        }
         return call(duty?'updateDuty':'createDuty',input);
       }
     );
-    const f = $('form').elements;
-    f.interval.step='any';
-    if (duty) {
-      f.bot.value=duty.bot; f.bot.disabled=true;
-      f.kind.value=duty.kind; f.missed.value=duty.missed; f.path.value=duty.path;
-      const interval=dutyInterval(duty.period);
-      f.unit.value=String(interval.unit); f.interval.value=interval.value;
-      const rule=JSON.parse(duty.calendar || '{}');
-      if(rule.time) {f.frequency.value=rule.frequency; f.time.value=rule.time; f.weekday.value=rule.weekday??0;}
-    }
-    function summarize() {
-      const timer = f.kind.value === 'timer';
-      $('timerFields').hidden = !timer;
-      const calendar = f.kind.value === 'schedule';
-      $('watchFields').hidden = f.kind.value !== 'watch';
-      $('calendarFields').hidden = !calendar;
-      f.weekday.closest('label').hidden=f.frequency.value!=='weekly';
-      $('dutySummary').textContent =
-        f.bot.selectedOptions[0].textContent +
-        ' 将' +
-        (timer
-          ? '每 ' +
-            f.interval.value +
-            ' ' +
-            f.unit.selectedOptions[0].textContent +
-            ' 执行一次，错过时' +
-            f.missed.selectedOptions[0].textContent
-          : calendar ? f.frequency.selectedOptions[0].textContent + (f.frequency.value==='weekly'?f.weekday.selectedOptions[0].textContent:'') + ' ' + f.time.value + ' 执行' : '在 ' + (f.path.value || '所选文件或目录') + ' 发生变化时检查') +
-        '。';
-    }
-    $('fields').oninput = summarize;
-    $('fields').onchange = summarize;
-    $('pick-duty-folder').onclick = action(async () => {
-      const [path] = await call('pickFolder');
-      if(path) { f.path.value=path; summarize(); }
-    });
-    $('pick-duty').onclick = action(async () => {
-      const path = await call('pickFile');
-      if (path) {
-        f.path.value = path;
-        summarize();
-      }
-    });
-    summarize();
+    $('form').elements.bot.disabled=Boolean(duty);
+    const readRules=bindDutyRules(duty?.triggers);
   }
   function confirmAction(title, explain, fn) {
     modal(title, '<p>' + esc(explain) + '</p>', fn, '确认');

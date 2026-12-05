@@ -29,7 +29,7 @@ const ids = {},
 const handoffs=handoffFixture(root);
 const debate=debateFixture();
 const chatExport=process.argv.includes('--chat-export') && await import('./desktop-chat-export.mjs');
-const packagedExe = process.argv.slice(2).find(a=>!['--questions','--handoffs','--debate','--live-team','--room-owner','--room-mentions','--group-waves','--layout','--clipboard','--saved-grants','--archive','--sidebar','--chat-state','--retry-turn','--chat-export'].includes(a));
+const packagedExe = process.argv.slice(2).find(a=>!['--questions','--handoffs','--debate','--live-team','--room-owner','--room-mentions','--group-waves','--layout','--clipboard','--saved-grants','--archive','--sidebar','--chat-state','--retry-turn','--chat-export','--duty-rules'].includes(a));
 const executable = packagedExe || await sourceRuntime();
 const appArgs = packagedExe ? [] : [fileURLToPath(new URL('..', import.meta.url))];
 if(chatExport)appArgs[0]=await chatExport.dialogFixture(root);
@@ -154,7 +154,9 @@ const server = createServer(async (req, res) => {
   }
   const groupRequest = history.findLast(m=>m.role==='user')?.content;
   const accepted=typeof groupRequest==='string' && groupRequest.match(/同意继续办理这项建议：(核对清单甲|核对清单乙)$/);
-  if(accepted){
+  if(body.model==='duty-preview') {
+    out={content:'桌面提醒已处理'};
+  } else if(accepted){
     suggestionRuns.push(accepted[1]);
     if(accepted[1]==='核对清单甲')await finishAcceptedSuggestion.promise;
     out={content:'已完成'+accepted[1]};
@@ -1620,11 +1622,11 @@ async function verifyOffline(ev) {
   await click('profile');
   await btn('#panel button', '长期职责');
   await btn('#panel button', '新增职责');
-  assert.equal(await ev('document.querySelector("#watchFields").hidden'), true);
+  assert.equal(await ev('!!document.querySelector("#form [name=path]")'), false);
   await ev(
     'const kind=document.querySelector("#form").elements.kind;kind.value="watch";kind.dispatchEvent(new Event("change",{bubbles:true}))'
   );
-  assert.equal(await ev('document.querySelector("#timerFields").hidden'), true);
+  assert.equal(await ev('!!document.querySelector("#form [name=interval]")'), false);
   await save({ goal: '跟进发布记录', kind: 'watch', path: notes });
   await click('configClose');
   await click('settings');
@@ -2142,11 +2144,16 @@ async function verifyOffline(ev) {
   await btn('#panel button','删除 复核口径'); await save({});
   await btn('#panel button','长期职责'); await btn('#panel button','新增职责');
   await ev("const f=document.querySelector('#form').elements;f.kind.value='schedule';f.kind.dispatchEvent(new Event('change',{bubbles:true}));");
-  await save({goal:'工作日检查',frequency:'weekdays',time:'09:00'});
+  await save({goal:'工作日检查',frequency:'weekdays'});
   await until(()=>ev("document.querySelector('#panel').textContent.includes('工作日 09:00')"),'日历职责未显示');
   await btn('#panel button','编辑职责');
-  assert.equal(await ev("document.querySelector('#form').elements.time.value"),'09:00');
-  await save({goal:'核对当期清单',time:'09:15'});
+  async function replaceTime(previous,next) {
+    await btn('#form .duty-times button',previous);
+    await ev(`{const input=document.querySelector('#form [name=time]');input.value=${JSON.stringify(next)};input.dispatchEvent(new Event('input',{bubbles:true}));}`);
+    await btn('#form button','添加时间');
+  }
+  await replaceTime('09:00','09:15');
+  await save({goal:'核对当期清单'});
   await until(()=>ev("document.querySelector('#panel').textContent.includes('核对当期清单') && document.querySelector('#panel').textContent.includes('工作日 09:15')"),'原职责没有更新');
   await click('primaryBot');
   await until(()=>ev('document.querySelector("#speaker").dataset.chat==="kbot"'),'主 Bot 私聊未打开');
@@ -2155,11 +2162,12 @@ async function verifyOffline(ev) {
   await until(()=>ev(`document.querySelector('${dutyCard}')?.innerText.includes('工作日 09:15（本机时间）')`),'总控未显示实际日历规则');
   assert.ok((await ev(`document.querySelector('${dutyCard}').innerText`)).includes('下次执行'));
   await ev(`document.querySelector('${dutyCard} [data-action=edit]').click()`);
-  assert.equal(await ev('document.querySelector("#form").elements.time.value'),'09:15');
-  await save({frequency:'weekly',weekday:'2',time:'10:30'});
+  await replaceTime('09:15','10:30');
+  await ev(`{const f=document.querySelector('#form');f.elements.frequency.value='weekly';f.elements.frequency.dispatchEvent(new Event('change',{bubbles:true}));f.querySelector('[name=weekday][value="2"]').click();}`);
+  await save({});
   await until(()=>ev(`document.querySelector('${dutyCard}').innerText.includes('每周二 10:30')`),'跨会话编辑后未刷新职责规则');
   await ev(`document.querySelector('${dutyCard} [data-action=edit]').click()`);
-  assert.equal(await ev('document.querySelector("#form").elements.weekday.value'),'2');
+  assert.equal(await ev('document.querySelector("#form [name=weekday]:checked").value'),'2');
   await click('closeDialog');
   await click('returnFromTeam');
   await send('保存路径验收报告');
@@ -2509,6 +2517,10 @@ try {
   else if (process.argv.includes('--debate')) await debate.verify(ev,until,baseUrl);
   else if (process.argv.includes('--group-waves')) await verifyGroupWaves(ev);
   else if (process.argv.includes('--layout')) await verifyLayout(ev,until,baseUrl);
+  else if (process.argv.includes('--duty-rules')) {
+    const {verify}=await import('./desktop-duty-rules.mjs');
+    await verify(ev,until,{baseUrl,notes,restart:async()=>{await close();return open();}});
+  }
   else if (process.argv.includes('--clipboard')) await verifyClipboard(ev);
   else if (savedGrants) await savedGrants.verify(ev,until,grantFixture);
   else if (archive) await archive.verify(ev,until,archiveFixture);
@@ -2535,6 +2547,8 @@ try {
     await verifyClipboard(ev);
     await ev('document.querySelector("#input").replaceChildren()');
     await verifyOffline(ev);
+    // The duty editor verifies first-run and cold-restart behavior in its own profile.
+    await promisify(execFile)(process.execPath,[fileURLToPath(import.meta.url),'--duty-rules',...(packagedExe?[packagedExe]:[])]);
   }
 } catch (e) {
   console.error(logs);

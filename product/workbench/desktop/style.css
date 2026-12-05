@@ -1581,6 +1581,52 @@ aside > header {
 #decisions summary {
   cursor: pointer;
 }
+#dutyRules fieldset {
+  min-width: 0;
+  margin: 12px 0;
+  padding: 0 12px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+#dutyRules legend {
+  padding: 0 4px;
+  font-weight: 600;
+}
+.duty-weekdays,
+.duty-times,
+.duty-time-add,
+#dutySummary > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.duty-weekdays label {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: 4px 0;
+}
+.duty-times button {
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.duty-time-add {
+  align-items: end;
+  margin: 6px 0;
+}
+.duty-time-add label {
+  margin: 0;
+}
+#dutySummary {
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+#dutySummary time {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
 #decisions pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

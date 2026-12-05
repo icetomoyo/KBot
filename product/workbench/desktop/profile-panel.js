@@ -313,7 +313,7 @@ export function profilePanel({forms,refresh,switchChat,clearComposer,openSetting
           badge.className='duty-review-badge';
           controls(card).line(reviewDescription(d));
           recoveryActions(card,d,state.busyChats.includes(d.chat),refresh);
-        }else{
+        }else if(d.state!=='已完成'){
           const toggle=controls(header).button(d.enabled?'暂停':'恢复',async()=>{await call('toggleDuty',{id:d.id,enabled:!d.enabled});notice('职责状态已更新');await refresh();});
           toggle.setAttribute('role','switch');toggle.setAttribute('aria-checked',String(!!d.enabled));
         }
