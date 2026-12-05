@@ -595,11 +595,21 @@ async function verifyClipboard(ev) {
   await writeFile(clipboardFixture, [notes, root].map(p => pathToFileURL(p).href).join('\n'));
   await paste('notes.txt', true);
   await until(() => ev('!!document.querySelector("#input .ref-file") && !!document.querySelector("#input .ref-folder")'), '原生文件列表未生成文件和目录芯片');
-  await writeFile(clipboardFixture, '');
+  // Leave unrelated native file data available while pasting an event-owned image and path.
+  await ev(`(() => {
+    const data = new DataTransfer();
+    const png = document.createElement('canvas').toDataURL('image/png').split(',')[1];
+    data.items.add(new File([Uint8Array.from(atob(png), c => c.charCodeAt(0))], 'image.png', {type:'image/png'}));
+    const input = document.querySelector('#input');
+    input.replaceChildren();
+    input.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true}));
+  })()`);
+  await until(() => ev('!!document.querySelector("#input .ref-image img") && !document.querySelector("#input .ref-file")'), '事件截图被系统剪贴板中的文件替换');
   const local = join(root, '中文 空格.txt');
   await writeFile(local, 'fixture');
   await paste(pathToFileURL(local).href);
   await until(() => ev('document.querySelector("#input .ref-file")?.dataset.reference === '+JSON.stringify(local)), '本地 URI 未转换为路径');
+  await writeFile(clipboardFixture, '');
   for (const value of ['普通文本','decrypted/wechat/keys.json', pathToFileURL(join(root, '不存在.txt')).href]) {
     await paste(value);
     await until(() => ev('document.querySelector("#input").textContent === '+JSON.stringify(value)), '粘贴原文未保留');

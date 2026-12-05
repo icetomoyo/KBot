@@ -3,6 +3,13 @@ import { pathReference } from './path-reference.js';
 const textNode = (text) => document.createTextNode(text);
 const isPath = (path) => /^(?:[a-z]:[\\/]|\\\\|\/)/i.test(path);
 
+function pastePathCandidates(text, uriList) {
+  const lines = uriList.trim()
+    ? uriList.trim().split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'))
+    : text.trim().split(/\r?\n/).map(line => line.trim().replace(/^"(.*)"$/, '$1'));
+  return lines.every(line => isPath(line) || /^file:\/\//i.test(line)) ? lines : [];
+}
+
 async function imageRef(source, label) {
   const blob =
     source instanceof Blob
@@ -120,7 +127,7 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
     sel.addRange(r);
     anchor = r.cloneRange();
   }
-  function put(items, r = range()) {
+  function put(items, r = range(), focus = true) {
     const fragment = document.createDocumentFragment();
     for (const item of items)
       fragment.append(typeof item === 'string' ? textNode(item) : chip(item));
@@ -130,7 +137,7 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
     r.insertNode(fragment);
     r.setStartAfter(last);
     r.collapse(true);
-    focusRange(r);
+    if (focus) focusRange(r);
     changed();
     if (items.some(item => ['file','folder','image'].includes(item?.kind))) onAttachment?.();
   }
@@ -301,7 +308,7 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
     }
     return items;
   }
-  async function insertAsync(work, insertion = trigger?.range || range()) {
+  async function insertAsync(work, insertion = trigger?.range || range(), marker) {
     const id = chat(),
       epoch = generation,
       version = discarded.get(id),
@@ -313,12 +320,17 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
       const items = await work();
       if (!items.length || discarded.get(id)!==version) return;
       if (id !== chat()) keepDraft(id, items);
-      else if (epoch === generation)
+      else if (marker && input.contains(marker)) {
+        if (insertion.collapsed) r.setStartBefore(marker);
+        r.setEndBefore(marker);
+        put(items, r, false);
+      } else if (epoch === generation && !marker)
         put(items, input.contains(r.commonAncestorContainer) ? r : range());
-      else put(items);
+      else if (epoch !== generation) put(items);
     } catch (e) {
       notice(e.message);
     } finally {
+      marker?.remove();
       pending--;
       changed();
     }
@@ -326,10 +338,13 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
   function pick(op, insertion) {
     return insertAsync(async () => loadPaths(await call(op)), insertion);
   }
-  async function files(items) {
+  function filePaths(items) {
+    return items.map(file => window.kbot.droppedPaths([file])[0]);
+  }
+  async function files(items, paths = filePaths(items)) {
     const result = [];
-    for (const f of items) {
-      const [path] = window.kbot.droppedPaths([f]);
+    for (const [index, f] of items.entries()) {
+      const path = paths[index];
       if (path) result.push(...(await loadPaths([path])));
       else if (f.type.startsWith('image/'))
         result.push(
@@ -340,32 +355,66 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
     return result;
   }
   input.onpaste = (e) => {
+    const data = e.clipboardData;
+    if (!data) return;
     e.preventDefault();
-    const data = e.clipboardData,
-      items = Array.from(data.files),
-      text = data.getData('text/plain');
+    const items = Array.from(data.files);
+    let text = data.getData('text/plain');
     const uriList = data.getData('text/uri-list');
-    const pathCandidate=text.trimStart().replace(/^"/,'');
-    const plainText=text && !items.length && !Array.from(data.types || []).includes('Files') &&
-      !uriList && !isPath(pathCandidate) && !/^file:\/\//i.test(pathCandidate);
+    const hasFiles = items.length || Array.from(data.types || []).includes('Files');
+    if (!text && !uriList && !hasFiles) {
+      const html = data.getData('text/html');
+      if (html) {
+        const template = document.createElement('template');
+        template.innerHTML = html;
+        template.content.querySelectorAll('script,style,template,head,noscript,[hidden]').forEach(el => el.remove());
+        text = parts(template.content).join('');
+        if (!text) return;
+      }
+    }
+    const literal = text || uriList;
+    const candidates = pastePathCandidates(text, uriList);
+    const insertion = range();
+    if (literal && !hasFiles && !candidates.length) {
+      hide();
+      put([literal], insertion);
+      complete();
+      return;
+    }
+    // Subsequent pastes and typing go after this one, even if file I/O finishes later.
+    const marker = document.createComment('paste');
+    const caret = insertion.cloneRange();
+    caret.collapse(false);
+    caret.insertNode(marker);
+    caret.setStartAfter(marker);
+    caret.collapse(true);
+    focusRange(caret);
     void insertAsync(async () => {
-      if (plainText) return [text];
-      const direct = window.kbot.droppedPaths(items);
-      if (direct.length && direct.length === items.length) return loadPaths(direct);
-      const c = await call('clipboardRefs', {text, uriList, readImage: !items.length && !text});
-      if (c.paths?.length) {
+      const direct = filePaths(items);
+      if (items.length && items.every((file, index) => direct[index] || file.type.startsWith('image/')))
+        return files(items, direct);
+      if (candidates.length) {
         try {
-          return await loadPaths(c.paths);
-        } catch (error) {
-          if (!(text || uriList) || !/ENOENT|ENOTDIR/.test(error.message)) throw error;
-          return [text || uriList];
+          const paths = await call('pastedPaths', candidates);
+          return paths.length ? await loadPaths(paths) : [literal];
+        } catch {
+          // Turning selected text into a file reference is optional.
+          return [literal];
         }
       }
-      if (items.length && (direct.length || items.some(f => f.type.startsWith('image/')) || !text))
-        return files(items);
-      if (c.source) return [await imageRef(c.source, '粘贴的图片')];
-      return text || uriList ? [text || uriList] : [];
-    }).then(() => { if (input === document.activeElement) complete(); });
+      try {
+        const c = await call('clipboardRefs', {readImage: !items.length && !literal});
+        if (c.paths?.length) {
+          const names = c.paths.map(path => path.split(/[\\/]/).at(-1));
+          if (items.every(file => names.includes(file.name))) return await loadPaths(c.paths);
+        }
+        if (c.source) return [await imageRef(c.source, '粘贴的图片')];
+      } catch (error) {
+        if (!literal) throw error;
+      }
+      if (literal) return [literal];
+      return items.length ? files(items) : [];
+    }, insertion, marker).then(() => { if (input === document.activeElement) complete(); });
   };
   input.addEventListener('copy', (e) => {
     const r = range();

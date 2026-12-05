@@ -60,10 +60,8 @@ function uriPaths(bytes, platform) {
   return [...new Set(bytes.toString('utf8').split(/\r?\n/).map(line => localPath(line.trim(), platform)).filter(Boolean))];
 }
 
-export function pastedPaths(text = '', uriList = '', platform = process.platform) {
-  const uris = uriPaths(uriList, platform);
-  if (uris.length) return uris;
-  const paths = text.trim().split(/\r?\n/).map(line => localPath(line.trim().replace(/^"(.*)"$/, '$1'), platform));
+export function pastedPaths(candidates, platform = process.platform) {
+  const paths = candidates.map(line => localPath(line, platform));
   return paths.every(Boolean) ? [...new Set(paths)] : [];
 }
 

@@ -199,6 +199,7 @@ async function start() {
       return invoke('exportBackup',{destination:file.filePath,includeCredentials});
     }
     if (op === 'describePath') return describePath(args);
+    if (op === 'pastedPaths') return pastedPaths(args);
     if (op === 'openWebLink') {
       const href = webLink(args);
       if (!href) throw Error('此链接无法在浏览器打开');
@@ -217,8 +218,6 @@ async function start() {
         ? (await import('./windows-file-drop.mjs')).readFileDropList : undefined;
       const paths = await clipboardPaths(items,process.platform,nativeFiles);
       if (paths.length) return { paths };
-      const textPaths = pastedPaths(args?.text, args?.uriList);
-      if (textPaths.length) return { paths: textPaths };
       if (fixture || args?.readImage === false) return {};
       for (const type of ['image/png','image/jpeg','image/webp','image/gif']) {
         const image=await clipboardBytes(items,type);
