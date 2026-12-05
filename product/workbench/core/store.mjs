@@ -101,6 +101,16 @@ export function openStore(root) {
     }
   };
   atomic(() => {
+    if(!one("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='chat_read_state'")){
+      db.exec(`CREATE TABLE chat_read_state(chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+        lastReadSeq INTEGER NOT NULL DEFAULT 0, markedUnread INTEGER NOT NULL DEFAULT 0);
+        INSERT INTO chat_read_state(chat,lastReadSeq) SELECT c.id,COALESCE(MAX(m.seq),0)
+        FROM chats c LEFT JOIN visible_messages m ON m.chat=c.id GROUP BY c.id`);
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS messages_chat_seq ON messages(chat,seq)');
+    db.exec(`CREATE TABLE IF NOT EXISTS chat_drafts(chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+      parts TEXT NOT NULL,speaker TEXT NOT NULL DEFAULT '',updatedAt INTEGER NOT NULL,
+      preview TEXT NOT NULL,omittedImages INTEGER NOT NULL DEFAULT 0)`);
     const archiveColumns=all('PRAGMA table_info(archived_bots)').map(c=>c.name);
     if(!archiveColumns.includes('archivedAt')) {
       db.exec('ALTER TABLE archived_bots ADD COLUMN archivedAt INTEGER');
@@ -116,6 +126,7 @@ export function openStore(root) {
       legacy.forEach(({chat},position)=>run('UPDATE pinned_chats SET position=? WHERE chat=?',position,chat));
     }
     const columns=all('PRAGMA table_info(chats)').map(c=>c.name);
+    if(!columns.includes('draftEpoch')) db.exec('ALTER TABLE chats ADD COLUMN draftEpoch INTEGER NOT NULL DEFAULT 0');
     if(!columns.includes('owner')) db.exec('ALTER TABLE chats ADD COLUMN owner TEXT');
     if(!columns.includes('charter')) db.exec("ALTER TABLE chats ADD COLUMN charter TEXT NOT NULL DEFAULT ''");
     db.exec(`UPDATE chats SET owner=CASE WHEN EXISTS(SELECT 1 FROM json_each(members) WHERE value='kbot')

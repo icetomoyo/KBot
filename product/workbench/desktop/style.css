@@ -508,6 +508,14 @@ header {
 .dragging-chat #pinnedSection { position: relative; }
 .chat-row .chat { padding: 3px 30px 3px 4px; min-height: 56px; }
 .chat-row .avatar { width: 54px; }
+.chat-summary { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0,1fr) auto auto; align-items: center; gap: 2px 4px; }
+.chat-summary > :first-child, .chat-preview { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-preview { grid-column: 1 / -1; font-size: 12px; color: var(--text-muted); }
+.chat-preview.is-draft { color: var(--text-active); font-weight: 600; }
+.chat-time { font-size: 10px; color: var(--text-muted); }
+.chat-unread { background: #b7353d; color: white; border-radius: 20px; font: 600 10px/16px system-ui; padding: 0 4px; min-width: 8px; text-align: center; }
+.chat-unread:empty { height: 8px; padding: 0; }
+#primaryBot .chat-preview { width: 100%; }
 .chat-row { --portrait-surface: var(--bg-sidebar); }
 .chat-row .chat:hover, #directoryRows button:hover { --portrait-surface: var(--bg-hover); }
 .chat-row .chat.current, #directoryRows button[aria-selected='true'] { --portrait-surface: var(--bg-active); }

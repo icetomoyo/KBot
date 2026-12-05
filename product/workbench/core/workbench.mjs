@@ -26,6 +26,7 @@ import { previewFile } from './file-preview.mjs';
 import { completeNames } from './local-tools.mjs';
 import { duties } from './duties.mjs';
 import { chatManagement } from './chat-management.mjs';
+import { chatState } from './chat-state.mjs';
 import { chatCheckpoints } from './chat-checkpoints.mjs';
 import { tokenUsage } from './token-usage.mjs';
 import { teamOverview } from './team-overview.mjs';
@@ -129,6 +130,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   const chat = (id) => s.one('SELECT * FROM chats WHERE id=?', id);
   const usage = tokenUsage(s,clock,auth.redact);
   const modelSettings = modelConnections({ s, auth, engines, root, changed, usageEvents:usage.events });
+  const chatStatus=chatState(s,changed,modelSettings.publicText,auth.redact,privatePaths,clock);
   const dataGuard = readablePathGuard(root,privatePaths);
   const {dataSummary,exportBackup,workspaceSize}=backupData(root,dataGuard,integrations.backup);
   const discovery=engines.list().find(e=>e.discoverSkillCatalog);
@@ -419,7 +421,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       }) || bot(members[0])
     );
   }
-  async function run({ chat: id, actor, text, scheduled, prepared, queuedId, assignment, synthesis, groupReply, fromSuggestion,goalWake,first,receipts }) {
+  async function run({ chat: id, actor, text, scheduled, prepared, queuedId, assignment, synthesis, groupReply, fromSuggestion,fromComposer,goalWake,first,receipts }) {
     const c = chat(id);
     if (!c) throw Error('找不到对话');
     const members = JSON.parse(c.members),
@@ -471,6 +473,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           if (groupReply) userSeq=groupReply.seq;
           else if (!synthesis) userSeq = s.append(id, assignment?.issuer || (fromSuggestion || goalWake && !first?'system':'user'), text).lastInsertRowid;
           if (prepared) parts.save(userSeq, prepared);
+          if(fromComposer)chatStatus.sent(id);
           s.run('INSERT INTO inflight VALUES(?,?,?)', id, actor, '');
         });
       if(assignment) openWork.add(assignment.id);
@@ -813,7 +816,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       );
       changed();
   }
-  function snapshot(id = 'kbot') {
+  function snapshot(id = 'kbot',knownDraftEpoch) {
     const archivedChat=s.one('SELECT c.* FROM chats c JOIN archived_bots a ON a.id=c.id WHERE c.id=?',id);
     return {
       checkpoints:checkpoints.list(id), contextUsage:contextUsage.get(id) ?? null,
@@ -827,13 +830,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         .map(row=>({...row,previousGroups:JSON.parse(row.previousGroups)})),
       archivedChat:archivedChat ? {...archivedChat,members:JSON.parse(archivedChat.members),archived:true} : null,
       deletedBotNames:Object.fromEntries(s.all('SELECT id,name FROM deleted_bots').map(({id,name})=>[id,name])),
-      chats: s
-        .all(`SELECT c.*, p.chat IS NOT NULL AS pinned, m.stamp AS lastMessageAt FROM chats c
-          LEFT JOIN pinned_chats p ON p.chat=c.id
-          LEFT JOIN visible_messages m ON m.seq=(SELECT seq FROM visible_messages WHERE chat=c.id ORDER BY stamp DESC,seq DESC LIMIT 1)
-          WHERE c.id NOT IN (SELECT id FROM archived_bots)
-          ORDER BY pinned DESC,p.position ASC,CASE WHEN p.chat IS NOT NULL THEN c.rowid END DESC,m.stamp DESC,m.seq DESC,c.rowid DESC`)
-        .map((c) => ({ ...c, pinned: Boolean(c.pinned), members: JSON.parse(c.members) })),
+      chats: chatStatus.rows(),
+      drafts: chatStatus.draft(id,knownDraftEpoch),
       messages: s.all('SELECT * FROM visible_messages WHERE chat=? ORDER BY seq', id),
       navigation:branches.navigation(id),
       messageParts: parts.list(id),
@@ -956,9 +954,12 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     if (task || staleTurn || (first && (!first.paused || v.afterTurn))) {
       const payload = v.parts ? {parts:v.parts} : {text:input.text};
       const reason = first?.paused || (staleTurn ? '原轮次已结束，待继续' : task?.controller.signal.aborted ? '本轮已停止' : '');
-      queue.add(input.chat,{...payload,actor:input.actor,fromSuggestion},auth.redact(input.text).replace(/\s+/g,' '),reason);
+      s.atomic(()=>{
+        queue.add(input.chat,{...payload,actor:input.actor,fromSuggestion},auth.redact(input.text).replace(/\s+/g,' '),reason);
+        if(!fromSuggestion)chatStatus.sent(input.chat);
+      });
       changed();
-    } else void run({...input,fromSuggestion}).catch(() => {});
+    } else void run({...input,fromSuggestion,fromComposer:!fromSuggestion}).catch(() => {});
     return true;
   }
   function imageInputIssue({ chat: id, actor, address='', mentions = [], everyone=false }) {
@@ -1063,6 +1064,8 @@ async function mcpTools({server,refresh}){
       return directory ? workspaceSize(directory) : 0;
     },
     ...management,
+    markChatRead:chatStatus.markChatRead,
+    saveDraft:chatStatus.saveDraft,
     ...search,
     listChatFiles: workspaceFiles.list,
     usageSummary:usage.summary,
@@ -1105,7 +1108,7 @@ async function mcpTools({server,refresh}){
       const projects=Object.fromEntries(botCatalogs.map(([id,list])=>[id,list.filter(s=>s.source==='project')]));
       const globalSkills=[...new Map([...shared,...Object.values(projects).flat()].map(skill=>[skill.entryPath,skill])).values()];
       const memoryStats=s.all('SELECT bot,count(*) AS count,max(updatedAt) AS updated FROM bot_memories GROUP BY bot');
-      return {...snapshot(chat),...maps,globalSkills,projectSkills:projects,
+      return {...snapshot(chat,request.knownDraftEpoch),...maps,globalSkills,projectSkills:projects,
         profileDuties:s.all('SELECT * FROM duties').map(reviewSummary),memoryStats:Object.fromEntries(memoryStats.map(row=>[row.bot,row])),
         longGoal:await goals.view(chat),skillBot,skills:catalog.skills,
         sharedSkillsDir:catalog.sharedDir,sharedSkillsExist:catalog.sharedExists};
@@ -1137,7 +1140,7 @@ async function mcpTools({server,refresh}){
     ...modelSettings.api,
     saveBot, setDefaultNewBotMode,
     submit,
-    run: ({chat,actor,text,prepared})=>run({chat,actor,text,prepared}),
+    run: ({chat,actor,text,prepared})=>run({chat,actor,text,prepared,fromComposer:true}),
     tick: scheduler.tick,
     createGroup(v) {
       const id = s.createGroup(v.title, v.members, v);

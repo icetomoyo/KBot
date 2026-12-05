@@ -8,6 +8,30 @@ export function chatList({switchChat,refresh,openProfile,chatOperations}) {
   const pinned=$('pinnedChats'),recent=$('recentList');
   const renderSections=chatListDrag(refresh);
   chatListMenu({refresh,openProfile,chatOperations});
+  function metadata(parent) {
+    const preview=document.createElement('span'),badge=document.createElement('span'),time=document.createElement('time');
+    preview.className='chat-preview';
+    badge.className='chat-unread';
+    time.className='chat-time';
+    parent.append(time,badge,preview);
+    return {preview,badge,time};
+  }
+  function updateMeta({preview,badge,time},chat) {
+    preview.textContent=chat.hasDraft?'[草稿] '+chat.draftPreview:chat.lastMessagePreview;
+    preview.classList.toggle('is-draft',chat.hasDraft);
+    preview.hidden=!preview.textContent;
+    badge.hidden=!chat.unreadCount && !chat.markedUnread;
+    badge.textContent=chat.unreadCount?String(chat.unreadCount):'';
+    badge.ariaLabel=chat.unreadCount?chat.unreadCount+' 条未读消息':'未读';
+    time.hidden=chat.lastMessageAt==null;
+    if(!time.hidden){
+      const at=new Date(chat.lastMessageAt);
+      time.dateTime=at.toISOString();
+      time.textContent=at.toDateString()===new Date().toDateString()
+        ?at.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):at.toLocaleDateString([],{month:'numeric',day:'numeric'});
+    }
+  }
+  const primaryMeta=metadata($('primaryBot').querySelector('.primary-meta'));
 
   function createRow(id) {
     const row=document.createElement('div');
@@ -20,7 +44,11 @@ export function chatList({switchChat,refresh,openProfile,chatOperations}) {
     button.setAttribute('aria-haspopup','menu');
     button.setAttribute('aria-keyshortcuts','Shift+F10');
     button.onclick=()=>switchChat(id);
-    button.append(label);
+    const body=document.createElement('span');
+    body.className='chat-summary';
+    body.append(label);
+    button.append(body);
+    const meta=metadata(body);
     const pin=document.createElement('button');
     pin.id='pin-'+id;
     pin.className='pin-chat icon-btn-sm';
@@ -30,11 +58,12 @@ export function chatList({switchChat,refresh,openProfile,chatOperations}) {
       await refresh();
     });
     row.append(button,pin);
-    return {row,button,label,pin};
+    return {row,button,label,pin,meta};
   }
 
   function update(entry,chat) {
     const {button,label,pin}=entry;
+    updateMeta(entry.meta,chat);
     const colleague=chat.kind==='direct' && byId(chat.id);
     const waiting=state.waitingChats.includes(chat.id) || colleague?.waitingForApproval;
     const name=chat.title+(waiting?' · 等你确认':colleague?.busy?' · 工作中':'');
@@ -63,6 +92,7 @@ export function chatList({switchChat,refresh,openProfile,chatOperations}) {
   }
 
   return function render() {
+    updateMeta(primaryMeta,state.chats.find(chat=>chat.id==='kbot'));
     const chats=state.chats.filter(chat=>chat.id!=='kbot');
     const present=new Set(chats.map(chat=>chat.id));
     for(const [id,entry] of rows){

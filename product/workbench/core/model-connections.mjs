@@ -325,5 +325,5 @@ export function modelConnections({ s, auth, engines, root, changed, usageEvents 
     }
     for(const engine of engines.list())await engine.hostSettings?.retireRunProviders();
   }
-  return { judge, choices, connection, usable, publicBot, availableModels, snapshot, api, ready:engines.list().some(e=>e.hostSettings)?serialize(migrate):Promise.resolve() };
+  return { judge, choices, connection, usable, publicBot, publicText, availableModels, snapshot, api, ready:engines.list().some(e=>e.hostSettings)?serialize(migrate):Promise.resolve() };
 }

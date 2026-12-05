@@ -7,7 +7,7 @@ import {shapes,colors} from './bot-avatar/appearance.js';
 import { filePanel } from './file-views.js';
 import {recoveryActions,reviewDescription} from './duty-recovery.js';
 import { dutyTrigger, nextDutyRun } from './duty-schedule.mjs';
-import { $, esc, call, state, selected, narrow, motion, drafts, action, notice, byId, current, avatar, chart, controls, field, area, select, option, botConnection, skillsOf } from "./view-elements.js";
+import { $, esc, call, state, selected, narrow, motion, action, notice, byId, current, avatar, chart, controls, field, area, select, option, botConnection, skillsOf } from "./view-elements.js";
 export function profilePanel({forms,refresh,switchChat,clearComposer,openSettings,previewFile,recommendCapabilities}) {
   let panelMode='', inspecting, drawerOpener, stopFiles, revealPaths;
   const profileDrafts=new Map();
@@ -69,8 +69,7 @@ export function profilePanel({forms,refresh,switchChat,clearComposer,openSetting
   function chatOperations(c) {
     const ops=[['清空当前对话',()=>confirmAction('清空 '+c.title+' 的对话记录','清除聊天记录并保留磁盘文件与长期职责。',async()=>{
       await call('clearChat',c.id);
-      drafts.delete(c.id);
-      if(selected===c.id)clearComposer();
+      clearComposer(c.id);
     })]];
     const closeTarget=()=>{if(panelMode && selected===c.id)panel('');};
     if(c.kind==='group') ops.push(['删除群聊',()=>confirmAction('删除 '+c.title,'删除群聊记录及群职责，保留磁盘文件。',async()=>{
@@ -114,7 +113,7 @@ export function profilePanel({forms,refresh,switchChat,clearComposer,openSetting
         '<label><input type="checkbox" name="deleteWorkspace"> 同时删除本机工作区目录（bots/'+esc(peer.id)+'/）</label>',
         async values=>{
           const result=await call('deleteBot',{id:peer.id,deleteWorkspace:values.deleteWorkspace==='on'});
-          drafts.delete(peer.id);
+          clearComposer(peer.id);
           notice(result.warning || '已永久删除 '+result.name);
         },'确认永久删除'));
       shell.append(card);

@@ -16,6 +16,9 @@ export function chatManagement(s, active, changed, reset, beforeClear, lifecycle
   }
   function clear(id) {
     beforeClear(id);
+    s.run('DELETE FROM chat_read_state WHERE chat=?',id);
+    s.run('DELETE FROM chat_drafts WHERE chat=?',id);
+    s.run('UPDATE chats SET draftEpoch=draftEpoch+1 WHERE id=?',id);
     s.run('DELETE FROM assignment_usage WHERE work IN (SELECT id FROM bot_work WHERE chat=?)',id);
     for (const table of ['bot_work','messages','chat_checkpoints', 'tool_notes', 'delegations', 'files', 'inflight','queued_inputs'])
       s.run('DELETE FROM ' + table + ' WHERE chat=?', id);

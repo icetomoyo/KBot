@@ -33,7 +33,6 @@ darkQuery.addEventListener('change', () => { if (themePreference === 'system') a
 applyTheme();
 
 let state, selected='kbot', noticeTimer;
-const drafts=new Map();
 function setSnapshot(value) {
   state=value;
   setBotAppearances([...value.bots,...value.archived].map(b=>({
@@ -204,4 +203,4 @@ function controls(p) {
   };
 }
 
-export { $, esc, call, state, selected, setSnapshot, selectChat, recentChats, drafts, narrow, motion, modeLabels, avatarState, currentAvatarState, syncActivityAvatars, notice, action, byId, current, botFace, avatar, chart, option, field, select, area, botEngine, botConnection, connectionReady, controls, getTheme, setTheme };
+export { $, esc, call, state, selected, setSnapshot, selectChat, recentChats, narrow, motion, modeLabels, avatarState, currentAvatarState, syncActivityAvatars, notice, action, byId, current, botFace, avatar, chart, option, field, select, area, botEngine, botConnection, connectionReady, controls, getTheme, setTheme };

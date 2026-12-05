@@ -311,7 +311,21 @@ async function start() {
   }
   tray.on('click', show);
   powerMonitor.on('resume', () => host?.connected && host.send({ op: 'wake' }));
-  app.on('before-quit', () => {
+  let flushing=false,flushed=false;
+  app.on('before-quit', (event) => {
+    if(!flushed && host?.connected && win?.webContents.getURL() && !win.webContents.isCrashed()){
+      event.preventDefault();
+      if(!flushing){
+        flushing=true;
+        win.webContents.executeJavaScript("import('./ui.js').then(ui=>ui.flushDrafts())").then(()=>{
+          flushed=true;app.quit();
+        },error=>{
+          flushing=false;
+          dialog.showErrorBox('草稿保存失败',error.message);
+        });
+      }
+      return;
+    }
     quitting = true;
     inbox.clear();
     tray.destroy();

@@ -31,6 +31,7 @@ async function imageRef(source, label) {
 
 export function composer({ input, menu, call, skills, servers, colleagues, memberRow, group, manageMembers, recentFiles, actor, manage, chat, notice, inspect, changed, keepDraft, onAttachment, onTyping, onDrag }) {
   const refs = new WeakMap();
+  const discarded=new Map();
   const paths = pathReference({call, loadPaths});
   const keyHint = document.querySelector('.keyhint');
   const sendHint = () => keyHint.dataset.sendHint || 'Enter 发送 · Shift + Enter 换行';
@@ -153,13 +154,14 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
     walk(node);
     return out;
   }
-  function set(items = []) {
+  function set(items = [],notify=true) {
     container.classList.remove('drag-target');
     paths.close();
     generation++;
     input.replaceChildren(...items.map((p) => (typeof p === 'string' ? textNode(p) : chip(p))));
     anchor = null;
     hide();
+    if(notify)changed();
   }
   function hide() {
     menu.hidden = true;
@@ -302,13 +304,14 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
   async function insertAsync(work, insertion = trigger?.range || range()) {
     const id = chat(),
       epoch = generation,
+      version = discarded.get(id),
       r = insertion;
     hide();
     pending++;
     changed();
     try {
       const items = await work();
-      if (!items.length) return;
+      if (!items.length || discarded.get(id)!==version) return;
       if (id !== chat()) keepDraft(id, items);
       else if (epoch === generation)
         put(items, input.contains(r.commonAncestorContainer) ? r : range());
@@ -479,6 +482,7 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
   document.getElementById('attachments').onclick = () => (menu.hidden ? show() : hide());
   return {
     parts,
+    discardPending(id){if(pending)discarded.set(id,(discarded.get(id) || 0)+1);},
     set,
     chip,
     hide,

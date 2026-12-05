@@ -8,9 +8,10 @@ import {goalPanel} from './goal-panel.js';
 import {privateConversation} from './private-conversation.js';
 import { softwareSettings } from './software-settings.js';
 import { composer } from './composer.js';
+import { composerDrafts } from './composer-drafts.js';
 import { renderQueue } from './message-queue.js';
 import { findTeam, resultLabel } from './team-search.mjs';
-import { $, esc, call, state, selected, setSnapshot, selectChat, recentChats, drafts, narrow, motion, notice, action, byId, current, avatar, currentAvatarState, syncActivityAvatars, chart, botFace, option, field, select, botEngine, botConnection, controls, getTheme, setTheme, skillsOf } from "./view-elements.js";
+import { $, esc, call, state, selected, setSnapshot, selectChat, recentChats, narrow, motion, notice, action, byId, current, avatar, currentAvatarState, syncActivityAvatars, chart, botFace, option, field, select, botEngine, botConnection, controls, getTheme, setTheme, skillsOf } from "./view-elements.js";
 
 import {teamForms} from './team-forms.js';
 import {profilePanel} from './profile-panel.js';
@@ -22,6 +23,22 @@ bindHeaderActions($('head').parentElement);
 observeAvatarLayout($('sidebar'),$('workspace'));
 let serial=0,timer,collapsed=false;
 const sending = new Set();
+const drafts=composerDrafts(call,notice);
+let visibleSeq=-1,readOnEntry=true;
+function captureDraft(){
+  if(!state || !drafts.get(selected) || $('input').inert)return;
+  const speaker=$('speaker');
+  drafts.update(selected,editor.parts(),speaker.dataset.chat===selected && !speaker.hidden?speaker.value:'');
+}
+export function flushDrafts(){
+  captureDraft();
+  return drafts.flush();
+}
+function clearComposer(id){
+  editor.discardPending(id);
+  drafts.forget(id);
+  if(selected===id){editor.set([],false);$('speaker').value='';}
+}
 let locate;
 function idleChatFace() {
   if (selected !== $('speaker').dataset.chat || $('workspace').hidden || state?.busyChats.includes(selected)) return;
@@ -72,7 +89,7 @@ const forms=teamForms({refresh,switchChat,recommendCapabilities,hideComposer:()=
 const {botEditor,groupEditor,directoryBots,providerOptions,bindBotModelFields,openDirectory,confirmAction,drawIntegrations}=forms;
 const goalUI=goalPanel({refresh});
 const privateChat=privateConversation({refresh});
-const drawer=profilePanel({forms,refresh,switchChat,previewFile:(chat,path)=>showDelivery(chat,path),clearComposer:()=>editor.set(),openSettings:(page)=>settings.open(page),recommendCapabilities});
+const drawer=profilePanel({forms,refresh,switchChat,previewFile:(chat,path)=>showDelivery(chat,path),clearComposer,openSettings:(page)=>settings.open(page),recommendCapabilities});
 const {panel,drawPanel,drawerFocus}=drawer;
 const renderChatList=chatList({switchChat,refresh,chatOperations:drawer.chatOperations,
   openProfile:id=>{switchChat(id);panel('profile');}});
@@ -80,7 +97,7 @@ const center=teamCenter({switchChat,hideInspector:()=>{theatre.close();panel('')
   previewFile:(chat,path)=>showDelivery(chat,path,()=>center.visible())});
 async function refresh() {
   const token = ++serial;
-  const v = await call('snapshot', {chat:selected,actor:$('speaker').dataset.chat===selected ? $('speaker').value : undefined});
+  const v = await call('snapshot', {chat:selected,knownDraftEpoch:drafts.get(selected)?.epoch,actor:$('speaker').dataset.chat===selected ? $('speaker').value : undefined});
   if (token !== serial) return;
   const previous=renderedChat===selected ? state : null;
   setSnapshot(v);
@@ -98,19 +115,38 @@ const schedule = () => {
   timer = setTimeout(() => refresh().catch((e) => notice(e.message)), 35);
 };
 function switchChat(id) {
+  readOnEntry=true;
+  if(id!==selected){
+    flushDrafts().catch(e=>notice(e.message));
+    visibleSeq=-1;
+  }
   if (id !== selected) {presence.bind(null);theatre.close();renderedChat=null;reactions.switchTo(id);}
   if(locate && locate.chat!==id) locate=null;
   center.close();
   if (settings.isOpen()) settings.close();
   if (id !== selected && drawer.mode) panel('');
-  drafts.set(selected, editor.parts());
+  const previous=selected;
   selectChat(id);
-  editor.set(drafts.get(id));
+  if(previous!==id){
+    $('input').inert=true;
+    editor.set(drafts.get(id)?.parts,false);
+  }
   refresh().catch((e) => notice(e.message));
 }
 function render() {
   const c = current();
   if (!c) return;
+  const cached=drafts.get(c.id);
+  const draft=sending.has(c.id) && cached?cached:drafts.restore(c,state.drafts[c.id]);
+  if($('input').inert || cached!==draft)editor.set(draft.parts,false);
+  $('input').inert=false;
+  if(!c.archived && !$('workspace').hidden && !document.hidden && document.hasFocus()){
+    const seq=state.messages.at(-1)?.seq ?? 0;
+    if((readOnEntry && c.markedUnread) || (c.unreadCount && (readOnEntry || visibleSeq!==seq)))
+      call('markChatRead',{chat:c.id,seq}).catch(e=>notice(e.message));
+    visibleSeq=seq;
+    readOnEntry=false;
+  }
   const primary = $('primaryBot');
   const face = primary.querySelector('kbot-avatar');
   const status = currentAvatarState('kbot');
@@ -181,7 +217,8 @@ function render() {
     c.members
       .map((id) => '<option value="' + esc(id) + '">' + esc(byId(id)?.name) + '</option>')
       .join('');
-  if (same && c.members.includes(speaker)) $('speaker').value = speaker;
+  const preferred=same && cached===draft?speaker:draft.speaker;
+  if(c.members.includes(preferred))$('speaker').value=preferred;
   updateModelChip();
   $('input').dataset.placeholder =
     (c.kind === 'group' ? '发到' + c.title : '给' + c.title + '发消息') + '，@ 同事 · $ 文件、目录或 MCP · / 技能';
@@ -259,7 +296,9 @@ const send = action(async () => {
   const chat = selected;
   if (sending.has(chat) || $('speaker').dataset.chat !== chat) return;
   const act=current().kind==='direct' && parts.every(p=>typeof p==='string') && requestedAct(parts.join(''));
-  if(act){theatre.perform(act);editor.set();drafts.delete(chat);return;}
+  if(act){theatre.perform(act);editor.set();return;}
+  captureDraft();
+  const submitted=drafts.get(chat);
   sending.add(chat);
   $('send').disabled = true;
   if (!$('delta')) {
@@ -277,9 +316,12 @@ const send = action(async () => {
       ? { text: parts.join('').trim() }
       : { parts };
     await call('submit', { chat, afterTurn: state.live.find(l => l.chat === chat)?.turnId, actor: $('speaker').value || undefined, ...payload });
-    if (selected === chat && JSON.stringify(editor.parts()) === JSON.stringify(parts)) editor.set();
-    if (selected === chat || JSON.stringify(drafts.get(chat)) === JSON.stringify(parts))
-      drafts.delete(chat);
+    drafts.sent(chat,submitted);
+    if(selected===chat){
+      const remaining=drafts.get(chat);
+      editor.set(remaining.parts,false);
+      if(current()?.kind==='group')$('speaker').value=remaining.speaker;
+    }
   } finally {
     sending.delete(chat);
     schedule();
@@ -387,7 +429,8 @@ const editor = composer({
   call,
   chat: () => selected,
   keepDraft: (id, items) => {
-    if (state.chats.some((c) => c.id === id)) drafts.set(id, [...(drafts.get(id) || []), ...items]);
+    const draft=drafts.get(id);
+    if(draft && state.chats.some(c=>c.id===id))drafts.update(id,[...draft.parts,...items],draft.speaker);
   },
   skills: () => {
     const owner=composerOwner();
@@ -412,6 +455,7 @@ const editor = composer({
   notice,
   inspect: (ref, convert) => openImage(ref.label, ref.data, ref.sourcePath, convert),
   changed: () => {
+    captureDraft();
     updateSendActions();
     checkImageInput();
     const busy = !!editor.pending;
@@ -483,7 +527,7 @@ $('restore').onclick = () => {center.close();panel('restore');};
 $('chatFiles').onclick=()=>panel(drawer.mode==='files'?'':'files');
 $('profile').onclick = () => panel('profile');
 $('dismiss').onclick = () => panel('');
-$('speaker').onchange = () => {render(); refresh().catch(e=>notice(e.message));};
+$('speaker').onchange = () => {captureDraft();render(); refresh().catch(e=>notice(e.message));};
 $('modelChip').onclick = () => {
   const id = current().kind === 'group' ? $('speaker').value : current().id;
   panel('model', id);
@@ -525,4 +569,9 @@ document.addEventListener('keydown', (e) => {
 });
 $('background').onclick = action(() => call('hide'));
 $('quitApp').onclick = action(() => call('quit'));
+window.addEventListener('focus',()=>{readOnEntry=true;schedule();});
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden)flushDrafts().catch(e=>notice(e.message));
+  else {readOnEntry=true;schedule();}
+});
 refresh().catch((e) => notice(e.message));

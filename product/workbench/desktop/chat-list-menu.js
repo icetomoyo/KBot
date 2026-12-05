@@ -5,10 +5,11 @@ export function chatListMenu({refresh,openProfile,chatOperations}) {
   let trigger;
   function show(event) {
     const row=event.target.closest('.chat-row');
-    const chat=row && state.chats.find(c=>c.id===row.dataset.chat);
+    const primary=event.target.closest('#primaryBot');
+    const chat=state?.chats.find(c=>c.id===(primary?'kbot':row?.dataset.chat));
     if(!chat)return;
     event.preventDefault();
-    trigger=row.querySelector('.chat');
+    trigger=primary || row.querySelector('.chat');
     const {left,bottom}=trigger.getBoundingClientRect();
     const keyboard=event.type==='keydown' || (!event.clientX && !event.clientY);
     menu.replaceChildren();
@@ -24,7 +25,7 @@ export function chatListMenu({refresh,openProfile,chatOperations}) {
       });
       menu.append(button);
     }
-    item(chat.pinned?'取消置顶':'置顶',async()=>{
+    if(!primary)item(chat.pinned?'取消置顶':'置顶',async()=>{
       await call('setChatPinned',{id:chat.id,pinned:!chat.pinned});
       await refresh();
     });
@@ -41,6 +42,11 @@ export function chatListMenu({refresh,openProfile,chatOperations}) {
         },to<0 || to>=ids.length);
       }
     }
+    const unread=!!(chat.unreadCount || chat.markedUnread);
+    item(unread?'标为已读':'标为未读',async()=>{
+      await call('markChatRead',{chat:chat.id,unread:!unread});
+      await refresh();
+    });
     item(chat.kind==='group'?'群聊资料与设置':'打开资料与设置',()=>openProfile(chat.id));
     for(const [label,run] of chatOperations(chat))item(label,run);
     menu.showPopover();
