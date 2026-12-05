@@ -4,7 +4,7 @@
 // clock: `step(dt)` advances an avatar by exactly dt seconds, so motion can be
 // driven by hand for tests and film strips.
 
-import {TAU, ease, clamp, smooth, bump, hash, random, pointer, world, join, leave, joined, prefersDark} from '../../core/core.js';
+import {TAU, ease, clamp, smooth, bump, hash, random, pointerLook, currentLook, join, leave, joined, prefersDark} from '../../core/core.js';
 import {STATES, resolveState} from '../../core/states.js';
 import {solid, SHAPES} from './geometry.js';
 import {EYE_STYLES, EXPRESSIONS, eyeShape} from './face.js';
@@ -150,6 +150,7 @@ export class SolidAvatar {
   // ---- public API ----
   /** Change any of: label, size, shape, color, hue, eyes, eyeColor, scheme, signals, emphasized, state, progress, track, static, playing, maxFrameRate, identity. */
   update(options) {
+    const wasStatic = this.static;
     let born = null;
     if (options.identity !== undefined && options.identity !== this.identity) { this.identity = options.identity; born = identityFrom(this.identity, this.pool); this.eyes = born.eyes; this.paint(born.color); }
     if (options.color !== undefined || options.hue !== undefined) this.paint(options.color, options.hue, this.color);
@@ -158,19 +159,23 @@ export class SolidAvatar {
     if (options.scheme !== undefined) { this.scheme = options.scheme; this.retone(); }
     if (options.label !== undefined) this.name(options.label);
     if (options.static !== undefined) { this.static = !!options.static; this.settled = false; }
-    if (options.size !== undefined) { this.size = Number(options.size); this.svg.setAttribute('width', this.size); this.svg.setAttribute('height', this.size); }
+    if (options.size !== undefined) { this.size = Number(options.size); this.rectAge = 99; this.svg.setAttribute('width', this.size); this.svg.setAttribute('height', this.size); }
     const shape = known(options.shape) ? options.shape : born?.shape;
     // A new shape arrives with a quick turn: it shrinks, swaps and pops back.
     if (shape && shape !== (this.swap?.to || this.shape)) { if (joined(this) && !this.static) this.swap = {to: shape, age: 0}; else this.shape = shape; }
     this.build();
     if (options.state !== undefined) this.setState(options.state);
+    if (wasStatic && !this.static) this.syncPointer();
     if (!joined(this)) this.render();
     return this;
   }
   setState(name) {
     const state = resolveState(name);
     if (!state || state === this.state) return this;
-    this.state = state; this.since = 0; this.el.dataset.state = state; this.vel.scale += 1.2; this.settled = false;
+    this.state = state; this.since = 0; this.el.dataset.state = state; this.settled = false;
+    this.pendingIdleLook = state === 'idle';
+    if (this.pendingIdleLook) this.syncPointer(false);
+    else this.vel.scale += 1.2;
     if (!this.morphing) POSES[state]?.enter?.(this);
     return this;
   }
@@ -207,6 +212,8 @@ export class SolidAvatar {
   }
   /** Advance by dt seconds and redraw. Long steps are simulated in slices so the springs stay stable at any frame rate. */
   step(dt) {
+    // Layout can still change between setState and the first visible animation frame.
+    if (this.pendingIdleLook) { this.syncPointer(false); this.pendingIdleLook = false; }
     const slices = Math.max(1, Math.ceil(dt / 0.017 - 1e-6));
     for (let i = 1; i <= slices; i++) this.advance(dt / slices, i === slices);
     return this;
@@ -328,20 +335,27 @@ export class SolidAvatar {
 
   // Where to look, as a vector that saturates with distance.
   attend(dt) {
-    let x = 0, y = 0;
-    const target = this.focus || world.attention || (this.track && performance.now() - pointer.at < 6000 ? pointer : null);
-    if (this.fixed) { x = this.fixed.x; y = this.fixed.y; }
-    else if (target) {
-      if ((this.rectAge += dt) > 0.4) { const r = this.el.getBoundingClientRect(); this.center = {x: r.left + r.width / 2, y: r.top + r.height / 2}; this.rectAge = 0; }
-      const dx = target.x - this.center.x, dy = target.y - this.center.y, d = Math.hypot(dx, dy) + 60 + this.size;
-      x = dx / d; y = dy / d;
-    } else {
+    let target = pointerLook(this, dt);
+    if (!target) {
       // Nobody to look at: glance around, and come back to the viewer now and then.
       if ((this.strayIn -= dt) < 0) { this.strayIn = 1.2 + this.rng() * 2.6; this.stray = this.rng() < 0.35 ? {x: 0, y: 0} : {x: (this.rng() - 0.5) * 0.7, y: (this.rng() - 0.5) * 0.35}; }
-      x = this.stray.x; y = this.stray.y;
+      target = this.stray;
     }
-    this.aim.x = ease(this.aim.x, x, dt, 7); this.aim.y = ease(this.aim.y, y, dt, 7);
+    this.aim.x = ease(this.aim.x, target.x, dt, 7); this.aim.y = ease(this.aim.y, target.y, dt, 7);
     return this.aim;
+  }
+
+  syncPointer(immediate = true) {
+    const look = currentLook(this);
+    if (!look) return;
+    Object.assign(this.aim, look);
+    if (!immediate) return;
+    this.dt = 0;
+    const want = this.wanted(look);
+    if (!want.followsLook) return;
+    Object.assign(this.p, {yaw: want.yaw, pitch: want.pitch});
+    this.gazeAt = {x: want.gx, y: want.gy};
+    this.render();
   }
 
   spring(key, target, stiff, damp, dt) {

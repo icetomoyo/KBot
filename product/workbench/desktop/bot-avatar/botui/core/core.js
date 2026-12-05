@@ -33,7 +33,41 @@ const darkQuery = browser && window.matchMedia ? window.matchMedia('(prefers-col
 /** True when the system asks for a dark colour scheme. */
 export const prefersDark = () => !!darkQuery?.matches;
 
+/** Direction from the mounted avatar to its active target, in viewport coordinates. */
+export function pointerLook(avatar, dt) {
+  if (avatar.fixed) return avatar.fixed;
+  const target = avatar.focus || world.attention || (avatar.track && performance.now() - pointer.at < 6000 ? pointer : null);
+  if (!target) return null;
+  if ((avatar.rectAge += dt) > 0.4) {
+    const rect = avatar.el.getBoundingClientRect();
+    avatar.center = {x: rect.left + rect.width / 2, y: rect.top + rect.height / 2};
+    avatar.rectAge = 0;
+  }
+  const dx = target.x - avatar.center.x, dy = target.y - avatar.center.y;
+  const distance = Math.hypot(dx, dy) + 60 + avatar.size;
+  return {x: dx / distance, y: dy / distance};
+}
+
+export function currentLook(avatar) {
+  avatar.rectAge = 99;
+  if (avatar.static || reduced?.matches || !avatar.el.isConnected || document.hidden || avatar.el.closest('[hidden]')) return null;
+  return pointerLook(avatar, 0);
+}
+
 const live = new Set();
+export function invalidateAvatarLayout() {
+  for (const avatar of live) avatar.rectAge = 99;
+}
+if (browser) window.addEventListener('resize', invalidateAvatarLayout);
+function resumeVisibleAvatars() {
+  if (!document.hidden && !reduced?.matches) {
+    for (const avatar of live) if (avatar.visible) avatar.syncPointer?.();
+  }
+}
+if (browser) {
+  document.addEventListener('visibilitychange', resumeVisibleAvatars);
+  reduced?.addEventListener?.('change', resumeVisibleAvatars);
+}
 let raf = 0, last = 0, observer = null;
 function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000), calm = reduced?.matches; last = now;
@@ -49,7 +83,14 @@ function frame(now) {
 export function join(avatar) {
   live.add(avatar);
   if (typeof IntersectionObserver !== 'undefined') {
-    observer = observer || new IntersectionObserver(entries => { for (const entry of entries) if (entry.target.botAvatar) entry.target.botAvatar.visible = entry.isIntersecting; }, {rootMargin: '80px'});
+    observer = observer || new IntersectionObserver(entries => {
+      for (const {target, isIntersecting} of entries) {
+        const avatar = target.botAvatar;
+        if (!avatar || avatar.visible === isIntersecting) continue;
+        avatar.visible = isIntersecting;
+        if (isIntersecting) avatar.syncPointer?.();
+      }
+    }, {rootMargin: '80px'});
     observer.observe(avatar.el);
   }
   if (!raf && browser) { last = performance.now(); raf = requestAnimationFrame(frame); }

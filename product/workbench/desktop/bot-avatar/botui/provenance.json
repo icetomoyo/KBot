@@ -3,7 +3,7 @@
   "version": "0.1.2",
   "tarball": "https://registry.npmjs.org/@kodax-ai/botui/-/botui-0.1.2.tgz",
   "integrity": "sha512-Wu9H5kbzXzhq0E1E9mau1ljfMlxwfAYPBNAX7IM78d1QbFtftuiG1E+KnnkskRzFT9iXxCvLaYpRDGEM+2y64g==",
-  "source": "npm tarball, integrity checked by scripts/sync-botui.mjs; files copied unmodified",
+  "source": "npm tarball, integrity checked by scripts/sync-botui.mjs. The files map contains upstream SHA-256 digests.",
   "files": {
     "core/core.js": "1d348eaecefeadd1bece43062101909d49b4ae27167b0444eb176cbc67b5008b",
     "core/registry.js": "c9044f148171b4a209d5ab7ddec0399716da722c4df040b3fa03e50a016fbfc8",
@@ -19,5 +19,12 @@
     "themes/matrix/engine.js": "8193b3c69ef18c81f597987c00ae7c459e5b2b5c04507daf6cc7a207234d4285",
     "LICENSE": "8606ec2f7b23438f96532967f0f31e0b31dba769d5ccb11c47b3739b2e8c6f5f",
     "NOTICE": "2560996a26b90778b41915435cefa2b5b0519329c039aa417ee78632f1e799e1"
+  },
+  "localChanges": {
+    "core/core.js": "Refresh pointer geometry and resynchronize avatars after visibility or motion preference changes.",
+    "themes/solids/motion.js": "Identify poses that follow a gaze target.",
+    "themes/solids/avatar.js": "Synchronize the visible pose and ease into idle without a scale impulse.",
+    "themes/matrix/avatar.js": "Synchronize pointer targets after mounting, layout and state transitions.",
+    "themes/matrix/engine.js": "Synchronize tile and eyes in one frame and omit the idle scale impulse."
   }
 }

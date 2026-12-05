@@ -1,4 +1,5 @@
 // KBot lifecycle and identity adapter for BotUI's two official themes.
+import {invalidateAvatarLayout} from './botui/core/core.js';
 import {createAvatar as createMatrixAvatar,matrixShapes,matrixShapeForId} from './botui/themes/matrix/index.js';
 import {createAvatar,identityFrom,resolveState,SHAPES,COLORS,STATES,STATE_GROUPS,ALIASES,GESTURES,EXPRESSIONS,EYE_STYLES}
   from './botui/themes/solids/index.js';
@@ -29,6 +30,19 @@ const mounted=new Set();
 // Only offer a detached element for reuse until the current render finishes.
 const detachedPortraits=new Map();
 let appearances=new Map();
+
+export function observeAvatarLayout(...containers){
+  const observer=new window.MutationObserver(records=>{
+    invalidateAvatarLayout();
+    // The visibility change is known before IntersectionObserver delivers its next sample.
+    for(const container of new Set(records.map(record=>record.target))){
+      if(container.hidden)continue;
+      for(const element of container.querySelectorAll('.botui-avatar'))element.botAvatar?.syncPointer();
+    }
+  });
+  for(const container of containers)observer.observe(container,{attributes:true,attributeFilter:['hidden']});
+  return observer;
+}
 
 // One identity is rendered in chat headers, rosters, messages and group portraits.
 export function setBotAppearances(bots){
@@ -81,7 +95,7 @@ function register(){
   if(customElements.get('kbot-avatar'))return;
   customElements.define('kbot-avatar',class extends HTMLElement{
     #input;#config;#bot;#media;#destroyed=false;
-    #gaze=null;#look=null;#expression=null;#timer;#slot;
+    #gaze=null;#look=null;#expression=null;#timer;#slot;#snapOnConnect=false;
     // Only an avatar that names no form follows the default.
     #refresh=(before,after,schemeChanged)=>{
       if(schemeChanged){this.#bot?.update({scheme:defaultScheme});return;}
@@ -106,6 +120,8 @@ function register(){
       if(this.#look)this.#bot.look(this.#look);
       if(this.#gaze)this.#bot.gaze(this.#gaze);
       this.replaceChildren(this.#bot.el);
+      if(this.isConnected)this.#bot.syncPointer();
+      else this.#snapOnConnect=true;
     }
     #detach(){this.#bot?.dispose();this.#bot=undefined;}
     #show(state){this.#bot?.setState(state);}
@@ -113,7 +129,11 @@ function register(){
     connectedCallback(){
       if(this.#destroyed||!this.#config)return;
       if(detachedPortraits.get(this.#slot)===this)detachedPortraits.delete(this.#slot);
-      if(this.#bot)return;
+      if(this.#bot){
+        if(this.#snapOnConnect)this.#bot.syncPointer();
+        this.#snapOnConnect=false;
+        return;
+      }
       this.#media=matchMedia('(prefers-reduced-motion: reduce)');
       mounted.add(this.#refresh);this.#attach();
     }
@@ -143,8 +163,12 @@ function register(){
       for(const [key,value] of Object.entries(themeOptions(next))){
         if(previous[key]!==value)changed[key]=value;
       }
-      if(Object.keys(changed).length)this.#bot.update(changed);
-      if(before.state!==next.state)this.#show(next.state);
+      if(Object.keys(changed).length){
+        if(before.state!==next.state)changed.state=next.state;
+        this.#bot.update(changed);
+      }else if(before.state!==next.state)this.#show(next.state);
+      // A synchronous list redraw can update the same portrait between removal and insertion.
+      if(!this.isConnected&&before.static&&!next.static)this.#snapOnConnect=true;
       return this;
     }
     // With no action it picks a reaction itself. 'spin' takes {turns}; any gesture name plays that gesture.

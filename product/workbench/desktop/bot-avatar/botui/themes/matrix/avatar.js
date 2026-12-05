@@ -4,7 +4,7 @@
 // the solids' own; engine.js turns it into dots. A Bot keeps its solids colour and
 // eye style here, so it looks like itself in either theme.
 
-import {clamp, hash, pointer, world, join, leave, joined, prefersDark} from '../../core/core.js';
+import {clamp, hash, pointerLook, currentLook, join, leave, joined, prefersDark} from '../../core/core.js';
 import {resolveState} from '../../core/states.js';
 import {COLORS, identityFrom as solidIdentity, WATERMARK, WATERMARK_FROM, CREDIT} from '../solids/avatar.js';
 import {EYE_STYLES} from '../solids/face.js';
@@ -82,6 +82,7 @@ export class MatrixAvatar {
   // ---- public API ----
   /** Change any of: label, size, shape, color, hue, eyes, scheme, emphasized, state, progress, track, static, playing, maxFrameRate, watermark, identity. */
   update(options) {
+    const wasStatic = this.static;
     let rebuild = false;
     if (options.identity !== undefined && options.identity !== this.identity) {
       this.identity = options.identity; const born = identityFrom(this.identity, this.pool);
@@ -96,11 +97,12 @@ export class MatrixAvatar {
     if (options.emphasized !== undefined) this.emphasized = !!options.emphasized;
     if (options.static !== undefined) this.static = !!options.static;
     if (options.label !== undefined) this.name(options.label);
-    if (options.size !== undefined) { this.size = Number(options.size); this.svg.setAttribute('width', this.size); this.svg.setAttribute('height', this.size); }
+    if (options.size !== undefined) { this.size = Number(options.size); this.rectAge = 99; this.svg.setAttribute('width', this.size); this.svg.setAttribute('height', this.size); }
     if (options.state !== undefined) this.state = resolveState(options.state) || this.state;
     if (rebuild) { this.build(); this.settle(); }
     else { Object.assign(this.model, {progress: this.progress, emphasized: this.emphasized, size: this.size}); this.marked(); this.setState(this.state); }
     this.settled = false;
+    if (wasStatic && !this.static) this.syncPointer();
     if (!joined(this)) this.draw(this.model.render(null));
     return this;
   }
@@ -108,7 +110,11 @@ export class MatrixAvatar {
     const state = resolveState(name);
     if (!state) return this;
     this.state = state; this.el.dataset.state = state;
-    if (state !== this.model.state) { this.model.setState(state); this.settled = false; }
+    if (state !== this.model.state) {
+      this.model.setState(state); this.settled = false;
+      this.pendingIdleLook = state === 'idle';
+      if (this.pendingIdleLook) this.syncPointer(false);
+    }
     return this;
   }
   /** Play a one-shot gesture from GESTURES. */
@@ -126,8 +132,9 @@ export class MatrixAvatar {
   poke(action, options) { this.model.poke(action, options); return this; }
   /** Advance by dt seconds and redraw. */
   step(dt) {
+    if (this.pendingIdleLook) { this.syncPointer(false); this.pendingIdleLook = false; }
     this.settled = false;
-    this.draw(this.model.step(dt, {look: this.attend(), hover: this.hover, press: this.press, dragging: this.dragging}));
+    this.draw(this.model.step(dt, {look: pointerLook(this, dt), hover: this.hover, press: this.press, dragging: this.dragging}));
     return this;
   }
   /** Start the current state again from its resting pose. */
@@ -210,13 +217,10 @@ export class MatrixAvatar {
     });
     host.addEventListener('pointercancel', () => { this.press = false; this.dragging = false; host.style.cursor = 'grab'; });
   }
-  // Where to look, as a vector that saturates with distance; null lets the model glance around.
-  attend() {
-    if (this.fixed) return this.fixed;
-    const target = this.focus || world.attention || (this.track && performance.now() - pointer.at < 6000 ? pointer : null);
-    if (!target) return null;
-    if ((this.rectAge += this.model.dt || 0.016) > 0.4) { const r = this.el.getBoundingClientRect(); this.center = {x: r.left + r.width / 2, y: r.top + r.height / 2}; this.rectAge = 0; }
-    const dx = target.x - this.center.x, dy = target.y - this.center.y, d = Math.hypot(dx, dy) + 60 + this.size;
-    return {x: dx / d, y: dy / d};
+  syncPointer(immediate = true) {
+    const look = currentLook(this);
+    if (!look) return;
+    const frame = this.model.syncPointer(look, immediate);
+    if (frame) this.draw(frame);
   }
 }

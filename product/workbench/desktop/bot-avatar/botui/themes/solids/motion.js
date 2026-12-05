@@ -20,7 +20,7 @@ const talk = t => Math.abs(sin(t * 4.2) * Math.cos(t * 1.7));
 const float = t => 2 * sin(t * 1.7);
 // Positive yaw turns the face to the viewer's left and negative pitch tilts it up, so a look to the right or down subtracts yaw and adds pitch.
 // The rest pose already tilts up, so looking up gets less travel than looking down.
-const facing = (l, yaw = BASE.yaw, pitch = BASE.pitch) => ({yaw: yaw - l.x * 0.9, pitch: pitch + l.y * (l.y < 0 ? 0.4 : 0.6), gx: l.x * 0.16, gy: l.y * 0.16});
+const facing = (l, yaw = BASE.yaw, pitch = BASE.pitch) => ({followsLook: true, yaw: yaw - l.x * 0.9, pitch: pitch + l.y * (l.y < 0 ? 0.4 : 0.6), gx: l.x * 0.16, gy: l.y * 0.16});
 const SHOW = ['nod', 'spin', 'wink', 'jump', 'wobble', 'tilt', 'flip', 'dance', 'glance', 'stretch'];
 const PLAY = ['wink', 'wobble', 'spin', 'dance'];
 

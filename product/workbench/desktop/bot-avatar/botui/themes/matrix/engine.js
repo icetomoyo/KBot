@@ -212,7 +212,9 @@ class Matrix {
   setState(name) {
     const state = resolveState(name);
     if (!state || state === this.state) return this;
-    this.state = state; this.since = 0; this.vel.scale += 1.2; POSES[state]?.enter?.(this);
+    this.state = state; this.since = 0;
+    if (state !== 'idle') this.vel.scale += 1.2;
+    POSES[state]?.enter?.(this);
     return this;
   }
   play(name) {
@@ -357,6 +359,17 @@ class Matrix {
   }
 
   // ---- drawing ----
+  syncPointer(look, immediate) {
+    Object.assign(this.aim, look);
+    if (!immediate) return;
+    this.dt = 0;
+    const want = this.wanted(look);
+    if (!want.followsLook) return;
+    Object.assign(this.p, {yaw: want.yaw, pitch: want.pitch});
+    this.gx = want.gx; this.gy = want.gy;
+    return this.render(null);
+  }
+
   /** The current frame. dt null jumps the dots straight to their levels. */
   render(dt) {
     const p = this.p, g = this.g, ink = paint(this.tone, 0.7 + 0.3 * p.sat), dim = 0.45 + 0.55 * p.sat;
