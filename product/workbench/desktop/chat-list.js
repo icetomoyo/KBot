@@ -3,11 +3,11 @@ import { resultLabel } from './team-search.mjs';
 import { chatListDrag } from './chat-list-drag.js';
 import { chatListMenu } from './chat-list-menu.js';
 
-export function chatList({switchChat,refresh,openProfile,chatOperations}) {
+export function chatList({switchChat,refresh,openProfile,chatOperations,exportChat}) {
   const rows=new Map();
   const pinned=$('pinnedChats'),recent=$('recentList');
   const renderSections=chatListDrag(refresh);
-  chatListMenu({refresh,openProfile,chatOperations});
+  chatListMenu({refresh,openProfile,chatOperations,exportChat});
   function metadata(parent) {
     const preview=document.createElement('span'),badge=document.createElement('span'),time=document.createElement('time');
     preview.className='chat-preview';

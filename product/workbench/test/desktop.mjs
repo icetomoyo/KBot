@@ -27,9 +27,11 @@ const ids = {},
   requests = [];
 const handoffs=handoffFixture(root);
 const debate=debateFixture();
-const packagedExe = process.argv.slice(2).find(a=>!['--handoffs','--debate','--live-team','--room-owner','--room-mentions','--group-waves','--layout','--clipboard','--saved-grants','--archive','--sidebar','--chat-state','--retry-turn'].includes(a));
+const chatExport=process.argv.includes('--chat-export') && await import('./desktop-chat-export.mjs');
+const packagedExe = process.argv.slice(2).find(a=>!['--handoffs','--debate','--live-team','--room-owner','--room-mentions','--group-waves','--layout','--clipboard','--saved-grants','--archive','--sidebar','--chat-state','--retry-turn','--chat-export'].includes(a));
 const executable = packagedExe || await sourceRuntime();
 const appArgs = packagedExe ? [] : [fileURLToPath(new URL('..', import.meta.url))];
+if(chatExport)appArgs[0]=await chatExport.dialogFixture(root);
 const desktopEnv = { ...process.env, KBOT_WORKBENCH_HOME: root, KBOT_TEST_NO_NOTIFICATIONS: '1' };
 const clipboardFixture = join(root, 'test-clipboard.txt');
 await writeFile(clipboardFixture, '');
@@ -2466,6 +2468,7 @@ try {
   else if (process.argv.includes('--clipboard')) await verifyClipboard(ev);
   else if (savedGrants) await savedGrants.verify(ev,until,grantFixture);
   else if (archive) await archive.verify(ev,until,archiveFixture);
+  else if (chatExport) await chatExport.verify(ev,until,root);
   else if (process.argv.includes('--retry-turn')) {
     const {verify}=await import('./desktop-retry-turn.mjs');
     await verify(ev,until,baseUrl,()=>finishRichReply.resolve());

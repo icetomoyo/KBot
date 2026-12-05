@@ -20,7 +20,7 @@ const allowed = new Set([
   'goalControl','goalView','teamOverview','changeBranch','openSide','sendSide','stopSide','decideSide',
   'searchMessages','listDeliverables','listChatFiles','validateDelivery','validatedFile',
   'snapshot','sharedSkillsPath','refreshSkills','setReadingSize','setDefaultNewBotMode','usageSummary',
-  'dataSummary','exportBackup',
+  'dataSummary','exportBackup','exportChat',
   'previewDelivery',
   'messageImage',
   'mentionFiles',

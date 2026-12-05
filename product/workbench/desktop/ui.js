@@ -91,7 +91,20 @@ const goalUI=goalPanel({refresh});
 const privateChat=privateConversation({refresh});
 const drawer=profilePanel({forms,refresh,switchChat,previewFile:(chat,path)=>showDelivery(chat,path),clearComposer,openSettings:(page)=>settings.open(page),recommendCapabilities});
 const {panel,drawPanel,drawerFocus}=drawer;
-const renderChatList=chatList({switchChat,refresh,chatOperations:drawer.chatOperations,
+function exportChat(chat) {
+  if(!chat)return;
+  forms.modal('导出对话 · '+chat.title,
+    '<label><input type="checkbox" name="includeWorklog"> 附带工作过程摘要</label>',
+    async values=>{
+      const path=await call('exportChat',{chat:chat.id,includeWorklog:values.includeWorklog==='on'});
+      if(path)notice('已导出到 '+path);
+    },'选择保存位置…');
+}
+$('exportChat').onclick=()=>{
+  $('readingMenu').hidePopover();
+  exportChat(current());
+};
+const renderChatList=chatList({switchChat,refresh,chatOperations:drawer.chatOperations,exportChat,
   openProfile:id=>{switchChat(id);panel('profile');}});
 const center=teamCenter({switchChat,hideInspector:()=>{theatre.close();panel('');},refresh,editDuty:row=>forms.dutyEditor(row.bot,row),
   previewFile:(chat,path)=>showDelivery(chat,path,()=>center.visible())});

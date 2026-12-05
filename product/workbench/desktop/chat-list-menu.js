@@ -1,6 +1,6 @@
 import {$,action,call,state} from './view-elements.js';
 
-export function chatListMenu({refresh,openProfile,chatOperations}) {
+export function chatListMenu({refresh,openProfile,chatOperations,exportChat}) {
   const menu=$('chatListMenu'),sidebar=$('sidebar');
   let trigger;
   function show(event) {
@@ -48,6 +48,7 @@ export function chatListMenu({refresh,openProfile,chatOperations}) {
       await refresh();
     });
     item(chat.kind==='group'?'群聊资料与设置':'打开资料与设置',()=>openProfile(chat.id));
+    item('导出对话（Markdown）…',()=>exportChat(chat));
     for(const [label,run] of chatOperations(chat))item(label,run);
     menu.showPopover();
     menu.style.left=Math.max(0,Math.min(keyboard?left:event.clientX,innerWidth-menu.offsetWidth))+'px';

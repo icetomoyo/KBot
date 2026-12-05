@@ -14,10 +14,11 @@ import {
   shell,
 } from 'electron';
 import { spawn } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { readFile,writeFile,rename,rm } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { opensWithSystemApp } from './file-types.js';
-import { join } from 'node:path';
+import { dirname,join } from 'node:path';
 import { describePath, clipboardPaths, pastedPaths } from './file-references.mjs';
 import { webLink } from './web-link.mjs';
 import { approvalInbox } from './approval-inbox.mjs';
@@ -167,6 +168,18 @@ async function start() {
       const {root} = await invoke('dataSummary');
       if (await shell.openPath(root)) throw Error('无法打开工作台数据目录。');
       return;
+    }
+    if(op==='exportChat'){
+      const {suggestedName,markdown}=await invoke('exportChat',{chat:args?.chat,includeWorklog:args?.includeWorklog===true});
+      const file=await dialog.showSaveDialog(win,{title:'导出对话',defaultPath:suggestedName,
+        filters:[{name:'Markdown',extensions:['md']}],properties:['showOverwriteConfirmation']});
+      if(file.canceled || !file.filePath)return null;
+      const temporary=join(dirname(file.filePath),'.kbot-export-'+randomUUID()+'.tmp');
+      try {
+        await writeFile(temporary,markdown,{flag:'wx',mode:0o600});
+        await rename(temporary,file.filePath);
+      } finally {await rm(temporary,{force:true});}
+      return file.filePath;
     }
     if(op==='exportDiagnostics'){
       const file=await dialog.showSaveDialog(win,{title:'导出脱敏诊断',defaultPath:'KBot-diagnostics.json',filters:[{name:'诊断 JSON',extensions:['json']}]});

@@ -1,3 +1,4 @@
+import {chatExport} from './chat-export.mjs';
 import {teamGoals} from './team-goals.mjs';
 import {sideChats} from './side-chats.mjs';
 import {privateHistory} from './private-history.mjs';
@@ -26,7 +27,7 @@ import { previewFile } from './file-preview.mjs';
 import { completeNames } from './local-tools.mjs';
 import { duties } from './duties.mjs';
 import { chatManagement } from './chat-management.mjs';
-import { chatState } from './chat-state.mjs';
+import { chatState,chatRedactor } from './chat-state.mjs';
 import { chatCheckpoints } from './chat-checkpoints.mjs';
 import { tokenUsage } from './token-usage.mjs';
 import { teamOverview } from './team-overview.mjs';
@@ -122,7 +123,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   const chat = (id) => s.one('SELECT * FROM chats WHERE id=?', id);
   const usage = tokenUsage(s,clock,auth.redact);
   const modelSettings = modelConnections({ s, auth, engines, root, changed, usageEvents:usage.events });
-  const chatStatus=chatState(s,changed,modelSettings.publicText,auth.redact,privatePaths,clock);
+  const safeChatText=chatRedactor(auth.redact,privatePaths);
+  const chatStatus=chatState(s,changed,modelSettings.publicText,safeChatText,clock);
   const dataGuard = readablePathGuard(root,privatePaths);
   const {dataSummary,exportBackup,workspaceSize}=backupData(root,dataGuard,integrations.backup);
   const discovery=engines.list().find(e=>e.discoverSkillCatalog);
@@ -1154,7 +1156,7 @@ async function mcpTools({server,refresh}){
     },
     ...modelSettings.api,
     saveBot, setDefaultNewBotMode,
-    submit,retryTurn,
+    submit,retryTurn,exportChat:chatExport(s,safeChatText,clock,root),
     run: ({chat,actor,text,prepared})=>run({chat,actor,text,prepared,fromComposer:true}),
     tick: scheduler.tick,
     createGroup(v) {
