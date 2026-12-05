@@ -1,6 +1,6 @@
 // Only the final speaker uses this format. Quotes refer to public messages in
 // this discussion; they do not grant access to any private conversation.
-export const closingFormat = '最后仅输出 JSON：result 为简短核算与直接依据；agreed 和 disputed 各为数组，每项 {"claim":"一个命题","refs":["3.2","4.1"]}，refs 从标注的各方最新发言中选直接支持该主张的行号。所有参会者已支持才能列共识；有两方就同一问题明确相反才列分歧。pending 是待核事实字符串数组，proposed 是未获回应的建议数组。只列最重要的三点。末轮首次加的条件放 proposed。不要给明确的原始数值另造平行解释。';
+export const closingFormat = '最后仅输出 JSON：result 为简短核算与直接依据；agreed 和 disputed 各为数组，每项 {"claim":"一个命题","refs":["3.2","4.1"]}，refs 从标注的各方最新发言中选直接支持该主张的行号。所有辩手均有发言支持才能列共识；有两方就同一问题明确相反才列分歧。pending 是待核事实字符串数组，proposed 是未获回应的建议数组。只列最重要的三点。末轮首次加的条件放 proposed。不要给明确的原始数值另造平行解释。';
 export const evidenceLines=body=>body.split(/\r?\n/).map(s=>s.trim()).filter(s=>s && !/^(?:#{1,6}\s|[-|: \t]+$)/.test(s));
 export function numberedStatement(seq,body) {
   return evidenceLines(body).map((line,i)=>'【'+seq+'.'+(i+1)+'】 '+line).join('\n');

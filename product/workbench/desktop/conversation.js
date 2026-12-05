@@ -2,7 +2,7 @@ import { grantChoices } from './grant-choices.mjs';
 import { formatElapsed } from './elapsed.mjs';
 import { replyFiles, previewKind } from './chat-files.mjs';
 import { replyFileRows } from './file-views.js';
-import { appendProgressNotes, foldedNoteIds, liveWorkLog, parallelHeading, processSummary, progressForReplies, visibleSteps } from './work-progress.js';
+import { groupQueueText, appendProgressNotes, foldedNoteIds, liveWorkLog, parallelHeading, processSummary, progressForReplies, visibleSteps } from './work-progress.js';
 import { webLink } from './web-link.mjs';
 import { opensWithSystemApp, officeType } from './file-types.js';
 import { showPlan } from './work-plan.js';
@@ -18,6 +18,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
   const expandedLogs = new Set();
   const liveChoices = new Map(), closedErrors = new Set();
   const planChoices = new Map();
+  let groupRefreshPending=false;
   const renderMarkdown = createRichRenderer(window);
   const reader = transcriptReader($('thread'),action(value=>call('setReadingSize',value)));
   function showActivity(label, phase = '', started, steps, helper, helperState = 'working') {
@@ -100,6 +101,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     while (list.children.length > steps.length) list.lastChild.remove();
   }
   function renderChat(c) {
+    groupRefreshPending=false;
     const live = state.live.find((l) => l.chat === selected);
     const progressByReply = progressForReplies(c, state.messages, state.replyLinks);
     const folded = foldedNoteIds([live?.progress,...progressByReply.values()]);
@@ -237,7 +239,8 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       block.id = 'delta';
       block.className = 'message stream';
       block.dataset.author = byId(live.bot)?.name || '';
-      streamContents(block, live.bot, live.text, live.phase);
+      if (live.queuePlan) renderGroupLive(block,live);
+      else streamContents(block, live.bot, live.text, live.phase);
       thread.append(block);
     }
     const messages = new Map(
@@ -328,7 +331,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       }
     }
     const waiting = state.pending.length > 0;
-    if (live) showLiveActivity(live);
+    if (live && !live.queuePlan) showLiveActivity(live);
     if (focusedPlan) {
       const card=[...thread.querySelectorAll('.work-plan')].find(el=>el.dataset.replyId===focusedPlan.dataset.replyId);
       (card?.querySelector(planControl==='button' && card.open?'button:not([hidden])':'summary') || card?.querySelector('summary'))?.focus({preventScroll:true});
@@ -493,8 +496,45 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     $('deliveryBody').replaceChildren();
     delivery = null;
   });
+  function speakerDetail(slot) {
+    return [slot.progress?.plan?.items.find(item=>item.status==='in_progress')?.subject,
+      slot.text || slot.progress?.notes.at(-1)?.text].filter(Boolean).join('\n');
+  }
+  function renderGroupLive(block,live) {
+    const name=id=>byId(id)?.name || '同事';
+    const queue=document.createElement('div');
+    queue.className='group-queue';
+    queue.textContent=groupQueueText(live.queuePlan,name);
+    block.append(queue);
+    for (const slot of live.speakers) {
+      const row=document.createElement('section');
+      row.className='group-speaker';
+      row.dataset.workId=slot.workId;
+      const heading=document.createElement('strong'),body=document.createElement('div');
+      heading.textContent=name(slot.bot)+' · '+slot.label;
+      body.textContent=speakerDetail(slot);
+      row.append(heading,body);
+      block.append(row);
+    }
+  }
   function liveEvent(e) {
     if (e.chat !== selected) return;
+    if (e.queuePlan) {
+      const turn=state?.live.find(l=>l.chat===selected && l.turnId===e.turnId);
+      const row=[...document.querySelectorAll('#delta .group-speaker')].find(el=>el.dataset.workId===e.workId);
+      const slot=turn?.speakers?.find(s=>s.workId===e.workId && s.bot===e.bot);
+      if (!row || !slot) {
+        if (!groupRefreshPending) {groupRefreshPending=true;schedule();}
+        return;
+      }
+      if (e.type==='text_delta') slot.text+=e.text;
+      if (e.type==='tool_preamble') slot.text='';
+      if (e.progress) slot.progress=e.progress;
+      const info=e.speakers.find(s=>s.workId===e.workId);
+      if (info) row.firstChild.textContent=(byId(slot.bot)?.name || '同事')+' · '+info.label;
+      row.lastChild.textContent=speakerDetail(slot);
+      return;
+    }
     const live = state?.live.find(l => l.chat === e.chat && l.bot === e.bot);
     if (live && e.turnId && live.turnId !== e.turnId) { schedule(); return; }
     if (e.type === 'plan_update') {

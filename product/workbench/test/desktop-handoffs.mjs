@@ -66,7 +66,7 @@ export function handoffFixture(root) {
       await ev.typeText(text);
       if(file) {
         await ev.dropFiles([file]);
-        await until(()=>ev('document.querySelector("#input .ref-file")?.title==='+JSON.stringify(file)),'补件没有进入输入框');
+        await until(()=>ev('document.querySelector("#input .ref-file")?.dataset.reference==='+JSON.stringify(file)),'补件没有进入输入框');
       }
       await until(()=>ev('!document.querySelector("#send").disabled'),'消息尚未就绪');
       await ev('document.querySelector("#send").click()');

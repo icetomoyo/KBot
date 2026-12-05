@@ -56,6 +56,7 @@ test('供应商实际收到主私聊九个领域工具，派单与职责只携�
   assert.match(hints('manage_task').files.description,/\(assign\).*只读/);
   assert.match(hints('manage_task').summarize.description,/\(assign\).*汇总/);
   assert.match(tool('manage_task').description,/cancel.*taskId\/chatId\/botId/);
+  assert.equal(tool('group_post').parameters.properties.summarize.type,'boolean');
   assert.match(tool('group_post').description,/notifyMembers.*只读.*manage_task/);
   assert.match(JSON.stringify(requests[0].messages[0]),/notifyMembers.*只读评审或讨论/);
   for(const [marker,names] of [['的后台派单',['inspect_work','bot_memory','request_assignment_input']],['执行长期职责',['inspect_work','bot_memory','duty_mark_quiet','duty_submit_suggestion']]]) {

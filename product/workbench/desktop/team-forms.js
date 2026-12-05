@@ -153,6 +153,7 @@ export function teamForms({refresh,switchChat,recommendCapabilities,hideComposer
 
   function groupEditor(group, query = '', resume) {
     const chosen = new Set(group?.members || []);
+    let selectedOwner;
     const people = directoryBots();
     let limit = 24, cursor = 0;
     function collect() {
@@ -161,6 +162,15 @@ export function teamForms({refresh,switchChat,recommendCapabilities,hideComposer
       }
     }
     function chips() {
+      const owner=$('form').elements.owner;
+      if(!chosen.has(selectedOwner)) selectedOwner=undefined;
+      const auto=group && !chosen.has(group.owner);
+      const fallback=chosen.has(group?.owner) ? group.owner : chosen.has('kbot') ? 'kbot' : [...chosen][0];
+      owner.replaceChildren();
+      if(auto) owner.add(new Option('自动继任',''));
+      for(const id of chosen) owner.add(new Option(byId(id).name,id));
+      owner.value=selectedOwner ?? (auto ? '' : fallback ?? '');
+      owner.disabled=!chosen.size;
       const strip = $('memberChips'); strip.replaceChildren();
       for (const b of people.filter((b) => chosen.has(b.id))) {
         const btn = document.createElement('button'); btn.type = 'button'; btn.title = b.role;
@@ -184,16 +194,20 @@ export function teamForms({refresh,switchChat,recommendCapabilities,hideComposer
     modal(
       group ? '编辑群聊' : '新建群聊',
       field('群名', 'title', group?.title) +
-        '<fieldset><legend>成员</legend><input id="memberQuery" aria-label="搜索群成员" placeholder="搜名称、拼音或职责" autocomplete="off"><div id="memberChips"></div><div id="memberList"></div><button type="button" id="moreMembers">更多同事…</button></fieldset>',
+        '<fieldset><legend>成员</legend><input id="memberQuery" aria-label="搜索群成员" placeholder="搜名称、拼音或职责" autocomplete="off"><div id="memberChips"></div><div id="memberList"></div><button type="button" id="moreMembers">更多同事…</button></fieldset>' +
+        select('群主','owner','') + area('群目标 / 群公告','charter',group?.charter),
       async (v) => {
         collect();
         const id = await call(group ? 'updateGroup' : 'createGroup', {
-          id: group?.id, expected: group && { title: group.title, members: group.members }, title: v.title, members: [...chosen],
+          id: group?.id, expected: group && {title:group.title,members:group.members,owner:group.owner,charter:group.charter},
+          title:v.title,members:[...chosen],charter:v.charter,
+          ...(chosen.has(selectedOwner) && {owner:selectedOwner}),
         });
         if (id !== selected) switchChat(id);
         else await refresh();
       }
     );
+    $('form').elements.owner.onchange=e=>{selectedOwner=e.target.value || undefined;};
     const input = $('memberQuery'); input.value = query;
     input.oninput = () => { collect(); limit=24; cursor=0; paint(); $('memberList').scrollTop=0; };
     $('moreMembers').onclick = () => { collect(); cursor=limit; limit+=24; paint(); $('memberList').children[cursor]?.scrollIntoView({block:'nearest'}); input.focus(); };

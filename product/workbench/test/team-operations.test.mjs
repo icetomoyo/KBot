@@ -59,15 +59,27 @@ test('私聊查群、转发交付、群内点名回应，回看附件并限制�
   await assert.rejects(app.run({chat:'kbot',text:'查另一个组'}),/未加入/);
 });
 
-test('具名专员一次共享登记稿和脚本生成的 Word，两位同事依次读取群副本并回报',async t=>{
+for (const includeMain of [false,true]) test('专员建群共享 Markdown 与 Word，并发评审后回看'+(includeMain?'主 Bot':'建群者')+'收口',async t=>{
   let writer, reviewers, group, phase='prepare';
-  const responses=[];
+  const responses=[],started=new Set();
   const {app,root}=await setup(t,async turn=>{
     if (phase==='foreign') {
       await call(turn,'write_file',{path:join(root,'bots',writer,'workspace','其他私聊.md'),content:'私聊资料'});
       return '已写入';
     }
+    if (turn.group && turn.bot.id===(includeMain?'kbot':writer)) {
+      const input=JSON.stringify(turn.messages);
+      assert.ok(input.includes('研发意见') && input.includes('测试意见') && input.includes('关键分歧与待拍板项'));
+      assert.ok(!turn.tools.some(t=>['write_file','manage_task','group_post'].includes(t.name)));
+      const files=JSON.parse(await call(turn,'inspect_work',{scope:'deliverables'}));
+      const doc=files.find(file=>file.path.endsWith('.docx'));
+      assert.match(await call(turn,'read_document',{path:doc.path}),/两处签名/);
+      assert.throws(()=>turn.assertHostPath(doc.path,true),/只可读取|只读|写/);
+      return '一致建议：核实签名再提交';
+    }
     if (turn.group) {
+      started.add(turn.bot.id);
+      await until(()=>started.size===2);
       const prompt=turn.messages.findLast(m=>typeof m.content==='string' && m.content.includes('群内共享附件')).content;
       assert.ok(!prompt.includes(join(root,'bots',writer)));
       assert.ok(!turn.tools.some(t=>['group_post','write_file','delegate_to_bot'].includes(t.name)));
@@ -85,9 +97,10 @@ test('具名专员一次共享登记稿和脚本生成的 Word，两位同事依
       await writeFile(join(turn.workspace,'正式稿.docx'),await fixtureDocx('两处签名'));
       return '已完成两份材料';
     }
+    if (phase==='no-summary') return call(turn,'group_post',{group,text:'仅请各自评审',files:['说明.md','正式稿.docx'],notifyMembers:reviewers,summarize:false});
     const roster=await call(turn,'team_roster',{});
     for (const reviewer of reviewers) assert.ok(roster.includes(reviewer));
-    group=await call(turn,'manage_group',{action:'create',title:'交付核查小组',members:reviewers});
+    group=await call(turn,'manage_group',{action:'create',title:'交付核查小组',members:includeMain?['kbot',...reviewers]:reviewers});
     const post={group,text:'请核查说明和正式稿',notifyMembers:reviewers};
     for (const path of ['缺失.md','其他私聊.md','.private/缓存.md','硬链接.md',join(root,'组外文档.md')]) {
       await assert.rejects(call(turn,'group_post',{...post,files:['说明.md',path]}),{code:'E_GROUP_ACTION'});
@@ -98,6 +111,7 @@ test('具名专员一次共享登记稿和脚本生成的 Word，两位同事依
     return call(turn,'group_post',{...post,file:'说明.md',files:[join(turn.workspace,'说明.md'),'正式稿.docx']});
   });
   writer=app.saveBot({name:'技术作者',mode:'full-access'});
+  if (includeMain) app.saveBot({id:'kbot',name:'KBot',mode:'ask-on-write'});
   reviewers=['研发','测试'].map(name=>app.saveBot({name,mode:'full-access'}));
   await app.run({chat:writer,text:'准备说明和定稿'});
   const workspace=join(root,'bots',writer,'workspace');
@@ -109,18 +123,25 @@ test('具名专员一次共享登记稿和脚本生成的 Word，两位同事依
   phase='post';
   const receipt=await app.run({chat:writer,text:'建群请两位同事评审'});
   assert.match(receipt,/交付核查小组.*研发、测试.*无需再调用 delegate_to_bot/);
-  await until(()=>app.snapshot(group).messages.length===3);
-  assert.deepEqual(responses,reviewers);
+  await until(()=>app.snapshot(group).messages.length===4);
+  assert.deepEqual(responses.toSorted(),reviewers.toSorted());
   const snapshot=app.snapshot(group);
-  assert.deepEqual(snapshot.messages.map(m=>m.author),[writer,...reviewers]);
+  assert.equal(snapshot.messages[0].author,writer);
+  assert.equal(snapshot.messages.at(-1).author,includeMain?'kbot':writer);
+  assert.deepEqual(snapshot.messages.slice(1,-1).map(m=>m.author).toSorted(),reviewers.toSorted());
   const files=snapshot.replyLinks.filter(l=>l.kind==='files');
   assert.equal(files.length,2);
   assert.ok(files.every(l=>l.seq===snapshot.messages[0].seq));
   assert.equal(snapshot.files.length,2);
   phase='read';
   const discussion=JSON.parse(await app.run({chat:writer,text:'大家怎么说？'}));
-  assert.deepEqual(discussion.slice(1).map(m=>m.body),['研发意见：核实两处签名','测试意见：核实两处签名']);
+  assert.equal(discussion.at(-1).body,'一致建议：核实签名再提交');
+  assert.deepEqual(discussion.slice(1,-1).map(m=>m.body).toSorted(),['研发意见：核实两处签名','测试意见：核实两处签名'].toSorted());
   assert.deepEqual(discussion[0].attachments.sort(),['正式稿.docx','说明.md']);
+  phase='no-summary';started.clear();
+  await app.run({chat:writer,text:'再发一份，仅请各自评审'});
+  await until(()=>app.snapshot(group).messages.length>=7 && !app.snapshot(group).busyChats.includes(group));
+  assert.deepEqual(app.snapshot(group).messages.slice(5).map(m=>m.author).toSorted(),reviewers.toSorted());
 });
 
 test('职责立即试跑在负责人会话串行执行，包括本轮自己试跑；直接私聊可处理建议',async t=>{

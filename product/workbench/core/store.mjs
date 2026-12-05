@@ -99,6 +99,13 @@ export function openStore(root) {
       throw e;
     }
   };
+  atomic(() => {
+    const columns=all('PRAGMA table_info(chats)').map(c=>c.name);
+    if(!columns.includes('owner')) db.exec('ALTER TABLE chats ADD COLUMN owner TEXT');
+    if(!columns.includes('charter')) db.exec("ALTER TABLE chats ADD COLUMN charter TEXT NOT NULL DEFAULT ''");
+    db.exec(`UPDATE chats SET owner=CASE WHEN EXISTS(SELECT 1 FROM json_each(members) WHERE value='kbot')
+      THEN 'kbot' ELSE json_extract(members,'$[0]') END WHERE kind='group' AND owner IS NULL AND json_array_length(members)>0`);
+  });
   function createBot(
     { name, role = '', connection = null, model = null, mode = 'ask-on-write', engine = 'kodax', effort = 'default', avatarShape, avatarColor },
     id = randomUUID()
@@ -116,7 +123,7 @@ export function openStore(root) {
         model,
         mode, engine, effort, look.avatarShape, look.avatarColor
       );
-      run('INSERT INTO chats VALUES(?,?,?,?)', id, name.trim(), 'direct', JSON.stringify([id]));
+      run('INSERT INTO chats(id,title,kind,members) VALUES(?,?,?,?)', id, name.trim(), 'direct', JSON.stringify([id]));
       return id;
     });
   }
@@ -130,7 +137,7 @@ export function openStore(root) {
   const historicalBots=all("SELECT id FROM bots").map(b=>b.id);
   if (!one("SELECT id FROM bots WHERE id='kbot'"))
     createBot({ name: 'KBot', role: '个人助理与团队协调' }, 'kbot');
-  function createGroup(title, members) {
+  function createGroup(title, members, {owner,charter='',creator}={}) {
     const ids = [...new Set(members)];
     if (
       !title?.trim() ||
@@ -142,7 +149,10 @@ export function openStore(root) {
     )
       throw Error('请选择有效成员和群名');
     const id = randomUUID();
-    run('INSERT INTO chats VALUES(?,?,?,?)', id, title.trim(), 'group', JSON.stringify(ids));
+    if (owner!==undefined && !ids.includes(owner)) throw Error('群主必须是所选成员');
+    const leader=owner ?? (ids.includes('kbot') ? 'kbot' : ids.includes(creator) ? creator : ids[0]);
+    if(typeof charter!=='string') throw Error('群公告须为文本');
+    run('INSERT INTO chats(id,title,kind,members,owner,charter) VALUES(?,?,?,?,?,?)',id,title.trim(),'group',JSON.stringify(ids),leader,charter.trim());
     return id;
   }
   const append = (chat, author, body) =>

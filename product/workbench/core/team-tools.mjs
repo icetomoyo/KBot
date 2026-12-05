@@ -11,10 +11,10 @@ const domains = {
   manage_task: ['action', '后台派单。cancel 仅传 taskId/chatId/botId 之一。', {
     assign:'assign_task', status:'task_status', read_report:'read_assignment_report', cancel:'cancel_task',
   }],
-  inspect_work: ['scope', '可见工作与交付概览。', {
+  inspect_work: ['scope', '工作与交付。', {
     self:'read_my_work', bot:'get_bot_work', deliverables:'list_team_deliverables',
   }],
-  memory: ['action', '按主题管理本人记忆。', {list:'list_memories',save:'save_memory',delete:'delete_memory'}],
+  memory: ['action', '本人记忆。', {list:'list_memories',save:'save_memory',delete:'delete_memory'}],
 };
 const deferred = new Set(['manage_bot','manage_group','manage_duty','memory','group_post']);
 const names = new Map(Object.entries(domains).flatMap(([domain,[,,actions]]) =>
@@ -81,10 +81,11 @@ function aggregate(name, available, selection) {
   };
 }
 
-export function selectTeamTools({b,ctx,tools,engineNames,direct}) {
+export function selectTeamTools({b,ctx,groupOwner,tools,engineNames,direct}) {
   const background=ctx.nested || ctx.assignment || ctx.duty || ctx.synthesis || (ctx.userInitiated===false && !ctx.groupReply);
   const coordinating=ctx.goalWake && ctx.longGoal && !ctx.nested && !ctx.assignment;
-  const allowed=coordinating ? {...selfScope,team_roster:true,inspect_work:true,manage_task:['assign','status','read_report'],delegate_to_bot:true} : background ? selfScope : ctx.group ? group : direct && b.id==='kbot' ?
+  const allowed=coordinating ? {...selfScope,team_roster:true,inspect_work:true,manage_task:['assign','status','read_report'],delegate_to_bot:true} : background ? selfScope : ctx.group ?
+    (groupOwner ? group : {...group,manage_group:['read_recent']}) : direct && b.id==='kbot' ?
     Object.fromEntries(primary.map(name=>[name,true])) : direct ? specialist : selfScope;
   const available=new Map(tools.map(t=>[t.name,t]));
   const result=tools.filter(t=>engineNames.has(t.name) ||

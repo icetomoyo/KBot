@@ -82,7 +82,7 @@ export function profilePanel({forms,refresh,clearComposer,openSettings,previewFi
     const skills=b?skillsOf(b.id):[];
     const mcp=b?state.enabledMcp[b.id]||[]:[], enabled=b?state.enabledSkills[b.id]||[]:[];
     const count=b?state.memoryStats?.[b.id]?.count||0:0;
-    const identityFields=b?[b.id,b.name,b.role,b.engine,b.connection,b.model,b.mode,b.effort,b.avatarShape,b.avatarColor]:[c.title,c.members];
+    const identityFields=b?[b.id,b.name,b.role,b.engine,b.connection,b.model,b.mode,b.effort,b.avatarShape,b.avatarColor]:[c.title,c.members,c.owner,c.charter];
     const currentSignature=JSON.stringify([panelMode,identityFields,duties,panelMode==='jobs' && duties.filter(d=>d.state==='待核对' && state.busyChats.includes(d.chat)).map(d=>d.id),mcp,enabled,skills,state.integrations.servers,state.memoryStats?.[b?.id]]);
     if(signature===currentSignature)return;
     signature=currentSignature;
@@ -210,7 +210,13 @@ export function profilePanel({forms,refresh,clearComposer,openSettings,previewFi
         });
       } else {
         const members=document.createElement('section');members.className='config-card';members.innerHTML='<h3>群成员</h3>';p.append(members);
-        for(const id of c.members)controls(members).button(byId(id).name+'　›',()=>panel('profile',id));
+        for(const id of c.members) {
+          const member=controls(members).button(byId(id).name,()=>panel('profile',id));
+          if(id===c.owner) {
+            const badge=document.createElement('span');
+            badge.className='group-owner-badge'; badge.textContent='群主'; member.append(badge);
+          }
+        }
         controls(members).button('编辑群名与成员',()=>groupEditor(c));
       }
       if(panelMode==='profile' && (!b || c.kind==='direct')){

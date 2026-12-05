@@ -5,7 +5,7 @@ import {redactDiagnostics} from './diagnostics.mjs';
 import {validateAppearance} from '../desktop/bot-avatar/appearance.js';
 import { dutyPrompt } from './duty-turn.mjs';
 import {numberedStatement} from './close-debate.mjs';
-import { groupPlan } from './group-plan.mjs';
+import { groupPlan, speakingWaves } from './group-plan.mjs';
 import { basename, dirname, join } from 'node:path';
 import { turnRunner } from './turn-runner.mjs';
 import { botWork, deliveryInfo } from './bot-work.mjs';
@@ -51,6 +51,11 @@ function mentionedMembers(text, roster) {
     ids.add(matches[0].id);
   }
   return [...ids];
+}
+function groupAudience(roster,address,mentions=[],everyone=false,actor) {
+  const named=[...new Set([...(actor?[actor]:[]),...mentions,...mentionedMembers(address,roster)])];
+  const all=everyone || /[@＠]所有人/u.test(address);
+  return {all,named,members:all ? roster.map(b=>b.id) : named};
 }
 export function workbench({ root, engines, engine, enginePrivatePaths = [], sharedSkillsDir, emit = () => {}, extras, clock = Date.now }) {
   // Older embedders can still inject their single adapter directly.
@@ -202,10 +207,14 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       workspace:join(root,'bots',member.id,'workspace'),bot:{...member,role},connection:selected,
       messages:[{role:'user',content:(previous?'已有摘要：\n'+previous+'\n\n':'')+'待压缩对话：\n'+text}],tools:[],onEvent:usage.events(chatId,member,'compact',selected)});
   }});
-  const transcript = (id, actor, vision = false, debateStart, closing = false) => {
-    const imageSeq = vision ? parts.latest(id, actor) : null;
+  function historySnapshot(id) {
     const checkpoint=checkpoints.latest(id);
-    const messages=checkpoints.history(id,checkpoint?.cutoffSeq ?? 0)
+    return {checkpoint,rows:checkpoints.history(id,checkpoint?.cutoffSeq ?? 0)};
+  }
+  const transcript = (id, actor, vision = false, debateStart, closing = false, history=historySnapshot(id)) => {
+    const imageSeq = vision ? parts.latest(id, actor) : null;
+    const {checkpoint,rows}=history;
+    const messages=rows
       .map((m) => {
         const refs = m.author === 'user' ? parts.refs(m.seq, actor) : [];
         const mentions = m.layout && m.author === 'user' ? JSON.parse(m.layout).filter((p) => p.kind === 'bot') : [];
@@ -327,9 +336,23 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       return v.id;
     }
   }
-  function activity(ctx, b, label, phase = 'tool', helper = null) {
+  function liveSpeaker(ctx) {
     const entry = live.get(ctx.chat);
-    if (ctx.signal.aborted || entry?.bot !== ctx.chain[0]) return;
+    if (!entry || ctx.signal.aborted) return;
+    if (entry.speakers) return entry.speakers.find(s=>s.workId===ctx.speakerWork && s.bot===ctx.chain[0]);
+    return entry.workId===ctx.speakerWork && entry.bot===ctx.chain[0] ? entry : undefined;
+  }
+  function speakerEvent(ctx, payload) {
+    const entry=live.get(ctx.chat), speaker=liveSpeaker(ctx);
+    if (!speaker) return;
+    if (entry.speakers?.length) Object.assign(entry,entry.speakers[0]);
+    event({...payload,turnId:entry.turnId,bot:speaker.bot,workId:speaker.workId,
+      ...(entry.speakers && {speakers:entry.speakers.map(({bot,workId,phase,label})=>({bot,workId,phase,label})),
+        queuePlan:entry.queuePlan.map(slot=>({...slot}))})});
+  }
+  function activity(ctx, b, label, phase = 'tool', helper = null) {
+    const entry = liveSpeaker(ctx);
+    if (!entry) return;
     if(ctx.duty && ctx.workId && entry.steps.length)work.checkpointDuty(ctx.workId,entry.steps);
     let helperPhase = phase, helperLabel = label;
     if (ctx.nested && (!helper || ctx.group)) helper = b.id;
@@ -349,7 +372,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     }
     Object.assign(entry, { label: auth.redact(label), phase, helper,
       helperPhase: helper ? helperPhase : null, helperLabel: helper ? auth.redact(helperLabel) : '' });
-    event({ type: 'activity', chat: ctx.chat, bot: entry.bot, label: entry.label, phase,
+    speakerEvent(ctx,{ type: 'activity', chat: ctx.chat, bot: entry.bot, label: entry.label, phase,
       helper, helperPhase: entry.helperPhase, helperLabel: entry.helperLabel, started: entry.started, steps: entry.steps.slice(),
       turnId:entry.turnId, progress:entry.progress });
   }
@@ -365,7 +388,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   const botAdmin = botAdministration({s,bot,work,modelSettings,pending,management,defaultNewBotMode,setDefaultNewBotMode,
     botCreation,prepareProfile,writeProfiles,saveBot,capabilities,integrations,skillsFor,mcpTools});
   const execute = turnRunner({
-    root, s, auth, active, live, goals, parts, integrations, capabilities, skillsFor, extras, privatePaths, engineFor, modelSettings, memories, work, pending, assignments,
+    root, s, auth, active, liveSpeaker, speakerEvent, goals, parts, integrations, capabilities, skillsFor, extras, privatePaths, engineFor, modelSettings, memories, work, pending, assignments,
     management, bot, chat, botAdmin, permit, activity, event, changed, clock,
     extractDocument, usageEvents:usage.events,
     onContextUsage(chat, usage) {
@@ -377,20 +400,19 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     },
     teamOperations, dutyActions: {create:v=>scheduler.create(v,true),update:v=>scheduler.update(v),toggle:toggleDuty,remove:deleteDuty,suggestion}, toolsVersion: () => integrationVersion,
   });
-  function initialResponder(c, members, actor, text) {
+  function initialResponder(c, members, actor, audience) {
     if (actor || c.kind !== 'group') return bot(actor || members[0]);
-    const roster = members.map(bot);
-    const [mentioned] = mentionedMembers(text, roster);
-    if (mentioned) return bot(mentioned);
-    // An unconfigured group member can still listen while another member handles routing.
+    if (!audience?.all && audience?.named.length) return bot(audience.named[0]);
+    // An unaddressed request or a broadcast borrows the configured owner's model.
+    const candidates=members.includes(c.owner) ? [c.owner,...members.filter(id=>id!==c.owner)] : members;
     return (
-      roster.find((b) => {
+      candidates.map(bot).find((b) => {
         try {
           return publicBot(b).configured;
         } catch {
           return false;
         }
-      }) || roster[0]
+      }) || bot(members[0])
     );
   }
   async function run({ chat: id, actor, text, scheduled, prepared, queuedId, assignment, synthesis, groupReply, fromSuggestion,goalWake,first,receipts }) {
@@ -401,35 +423,38 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     if (!members.length) throw Error('请先添加群成员');
     const address = prepared?.address ?? text;
     const groupInput = c.kind === 'group' && !scheduled && !synthesis && !groupReply;
-    const b = initialResponder(c, members, actor || (route && prepared?.mentions?.[0]), address);
+    const audience=groupInput && groupAudience(members.map(bot),address,prepared?.mentions,
+      prepared?.layout.some(p=>p.kind==='all'),actor);
+    const b = initialResponder(c, members, actor, audience);
     actor = b?.id;
     if (!b || !c || !JSON.parse(c.members).includes(actor)) throw Error('请选择此对话的一位成员');
     if (active.has(id)) throw Error('本对话有工作正在进行');
-    connection(b);
+    if (!groupReply) connection(b);
     const controller = new AbortController();
     const turnId = randomUUID();
     const goal = auth.redact(scheduled?.goal || assignment?.goal || address || '').trim().split(/\r?\n/,1)[0].slice(0,200);
     const finished=Promise.withResolvers();
     active.set(id, { controller, finished:finished.promise, turnId, goal, duty: scheduled?.id, recoveringDuty:!!scheduled?.recovery, assignment:assignment?.id, participants: new Set([actor]) });
-    const routing = route && !prepared?.mentions.length && !mentionedMembers(address, members.map(bot)).length;
+    const routing = route && !audience?.members.length;
     live.set(id, { chat: id, turnId, bot: routing ? null : actor, label: scheduled ? '正在启动长期职责' : routing ? '正在选择接单同事' : '正在等待模型响应',
       phase: 'connecting', started: clock(), steps: [], text: '', progress:{notes:[],thinking:false} });
     let routeInfo;
-    function saveActivity(seq, error) {
-      const { steps = [], progress } = live.get(id) || {};
+    function saveActivity(seq, error, entry=live.get(id), route=routeInfo) {
+      const { steps = [], progress } = entry || {};
       if (steps.length) s.run('INSERT INTO reply_links VALUES(?,?,?)', seq, 'activity', JSON.stringify(steps));
-      if (routeInfo && progress) {
-        let stage = routeInfo.scope==='判定中' || routeInfo.scope==='需澄清' ? '选择发言人与工作范围' : '生成答复';
+      if (route && progress) {
+        let stage = route.scope==='判定中' || route.scope==='需澄清' ? '选择发言人与工作范围' : '生成答复';
         if (error?.code==='E_TOOL_FORMAT') stage = '模型工具调用格式';
         else if (steps.some(step=>step.status==='已完成')) stage = '工具已执行，生成答复';
         else if (steps.some(step=>step.status==='未获允许')) stage = '工具权限';
-        progress.route = {...routeInfo,...(error && {stage})};
+        progress.route = {...route,...(error && {stage})};
       }
       if (progress?.plan && error) progress.plan.end=controller.signal.aborted ? '已停止' : '本轮未完成';
-      if (progress && (progress.plan || routeInfo || steps.length || progress.thinking || progress.notes.length))
+      if (progress && (progress.plan || route || steps.length || progress.thinking || progress.notes.length))
         s.run('INSERT INTO reply_links VALUES(?,?,?)', seq, 'progress', JSON.stringify(progress));
     }
-    let userSeq, currentWork, assignedImages, turnFailed = false;
+    const openWork = new Set();
+    let userSeq, assignedImages, turnFailed = false;
     const outcomes=[];
     function outcome(bot,seq,result,chat=id){outcomes.push({type:'work_outcome',chat,bot,seq:Number(seq),turnId,result});}
     try {
@@ -444,13 +469,14 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           if (prepared) parts.save(userSeq, prepared);
           s.run('INSERT INTO inflight VALUES(?,?,?)', id, actor, '');
         });
-      if(assignment) currentWork=assignment.id;
+      if(assignment) openWork.add(assignment.id);
       changed();
-      const messages = scheduled ? [{role:'user',content:auth.redact(dutyPrompt(scheduled,work,s,scheduled.recovery))}] : transcript(id, actor);
-      let responders = [b], discussion = false, noTools = !!synthesis, dependencies = [], debateRounds = 1;
-      let reviewPrompt;
+      const messages = scheduled ? [{role:'user',content:auth.redact(dutyPrompt(scheduled,work,s,scheduled.recovery))}] : groupInput ? transcript(id, actor) : undefined;
+      let responders = [b], discussion = false, noTools = !!synthesis, dependencies = [], execution = 'parallel', debateRounds = 1;
+      let reviewPrompt, synthesize=false, synthesizer;
       if(groupReply) {
         responders=groupReply.targets.map(bot);
+        synthesize=responders.length>=2 && groupReply.summarize!==false;
         discussion=true;
         const attachments=s.all(`SELECT l.ref FROM reply_links l JOIN messages m USING(seq)
           WHERE m.chat=? AND l.seq=? AND l.kind='files' ORDER BY l.rowid`,id,groupReply.seq)
@@ -461,9 +487,11 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         routeInfo={entry:'同事邀请',scope:'查阅共享交付'};
       } else if (groupInput) {
         const roster = members.map(id => publicBot(bot(id)));
-        const fixed = route ? [...new Set([...(prepared?.mentions || []), ...mentionedMembers(address, roster)])] : [actor];
+        const fixed = audience.members;
         routeInfo = { entry: !route ? '指定成员' : fixed.length ? '群内点名' : '自动选人', scope:'判定中' };
-        const plan = await groupPlan({fixed,roster,address,hasImages:!!prepared?.images.length,messages,
+        const request=prepared ? prepared.layout.map(p=>typeof p==='string' ? p :
+          p.kind==='bot' || p.kind==='all' ? '@'+p.label : ' ').join('') : address;
+        const plan = await groupPlan({fixed,roster,address:request,allowExclusive:route && !audience.all,hasImages:!!prepared?.images.length,messages,
           classify: (role,input) => {
             const selected=connection(b);
             return engineFor(b).runTurn({lightweight:true,workspace:join(root,'bots',b.id,'workspace'),
@@ -481,26 +509,56 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         noTools = plan.noTools;
         debateRounds = plan.debateRounds;
         dependencies = plan.after;
+        execution = plan.execution;
+        synthesize = plan.synthesize;
+        synthesizer = plan.synthesizer;
         routeInfo.scope = noTools ? '仅交流' : discussion ? '查阅共享交付' : '按同事权限执行';
       }
       let reply = '';
       let closingRecorded = false;
       const failed = new Set();
       const statements = [];
-      for (let slot = 0; slot < responders.length * debateRounds; slot++) {
+      const closerId=debateRounds>1 ? c.owner : synthesize && (synthesizer ?? c.owner);
+      const closer=closerId && bot(closerId);
+      const canClose=closer && publicBot(closer).configured;
+      // Reserve the broadcast owner's contribution for the close, unless they also
+      // have an explicit speaking assignment or another member needs their output.
+      const reserveOwner=canClose && audience?.all && closer.id===c.owner && !audience.named.includes(closer.id)
+        && responders.length>2 && !dependencies.some(([,prior])=>prior===closer.id);
+      if (reserveOwner) {
+        responders=responders.filter(person=>person.id!==closer.id);
+        dependencies=dependencies.filter(([who])=>who!==closer.id);
+      }
+      const waves=speakingWaves(responders,dependencies,execution,debateRounds);
+      const successful=new Set();
+      if (debateRounds>1) {
+        // Keep the disputing parties as the evidence quorum, including when a neutral judges.
+        const final=waves.filter(([slot])=>slot.round===debateRounds);
+        const ownerWave=canClose && final.find(([slot])=>slot.bot===closer.id);
+        if (ownerWave) waves.push(...waves.splice(waves.indexOf(ownerWave),1));
+        else if (canClose) waves.push([{bot:closer.id,round:debateRounds,status:'pending'}]);
+        waves.at(-1)[0].role='closer';
+        waves.forEach((wave,index)=>wave[0].wave=index+1);
+      } else if (synthesize && canClose && responders.length>=2) {
+        const last=waves.at(-1);
+        if (discussion && last.length===1 && last[0].bot===closer.id) Object.assign(last[0],{role:'synthesizer',combineSummary:true});
+        else waves.push([{bot:closer.id,role:'synthesizer',round:1,wave:waves.length+1,status:'pending'}]);
+      }
+      const liveTurn=live.get(id);
+      if (c.kind==='group' && waves.flat().length>1) {
+        liveTurn.queuePlan=waves.flat();
+        liveTurn.speakers=[];
+      }
+      async function speak(slot,history) {
         controller.signal.throwIfAborted();
-        const position = slot % responders.length, round = 1 + Math.floor(slot / responders.length);
-        if (round>1 && responders.length-failed.size<2) {
-          reply='可继续发言的同事不足两位，讨论已结束，尚未确认共同结论。';
-          s.append(id,'system',reply);
-          closingRecorded=true;
-          changed();
-          break;
+        const {round}=slot, member=bot(slot.bot);
+        const summarySlot=slot.role==='synthesizer' && !slot.combineSummary;
+        if ((summarySlot && successful.size<2) || (!summarySlot && failed.has(member.id))) {
+          slot.status='skipped';changed();return;
         }
-        const member = responders[position];
-        if (failed.has(member.id)) continue;
-        const speakerWork = turnId+'/'+member.id+(round>1 ? '/'+round : '');
-        const missing = dependencies.find(([who, prior]) => who === member.id && failed.has(prior));
+        const groupSummary=summarySlot || (slot.combineSummary && successful.size>=1);
+        const speakerWork = turnId+'/'+member.id+(summarySlot ? '/summary' : round>1 ? '/'+round : '');
+        const missing = !summarySlot && dependencies.find(([who, prior]) => who === member.id && failed.has(prior));
         if (missing) {
           failed.add(member.id);
           s.atomic(()=>{
@@ -508,26 +566,26 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
             const workId=work.start({id:speakerWork,chat:id,bot:member.id,origin:'group',goal:text});
             work.finish(workId,'等待前置结果',msg.lastInsertRowid);
           });
-          continue;
+          slot.status='skipped';
+          changed();
+          return;
         }
         if (prepared?.images.length && round===1) parts.admit(userSeq, member.id);
-        const entry = live.get(id);
-        if (entry) {
-          entry.bot = member.id;
-          entry.text = '';
-          entry.started = clock();
-          entry.steps = [];
-          entry.progress = { id: speakerWork, notes: [], thinking: false };
-        }
+        slot.status='running';
+        const entry=liveTurn.speakers ? {} : liveTurn;
+        Object.assign(entry,{bot:member.id,workId:speakerWork,turnId,started:clock(),text:'',steps:[],
+          phase:'connecting',label:'正在等待模型响应',helper:null,progress:{id:speakerWork,notes:[],thinking:false}});
+        if (liveTurn.speakers) liveTurn.speakers.push(entry);
         const links = { files: new Set(), delegations: new Set() };
         const debate = debateRounds>1 && {round,rounds:debateRounds,statements,members:responders.map(person=>person.id),
-          closing:round===debateRounds && responders.slice(position+1).every(person=>failed.has(person.id))};
+          closing:slot.role==='closer',neutral:slot.role==='closer' && !responders.some(person=>person.id===slot.bot)};
         if(debate?.closing) closingRecorded=true;
-        if (routeInfo) routeInfo = {...routeInfo, speaker:member.name,...(debate && {round,rounds:debateRounds})};
-        currentWork = scheduled?.workId || assignment?.id || work.start({id:speakerWork,chat:id,bot:member.id,
+        const speakerRoute = routeInfo && {...routeInfo, speaker:member.name,...(debate && {round,rounds:debateRounds})};
+        const currentWork = scheduled?.workId || assignment?.id || work.start({id:speakerWork,chat:id,bot:member.id,
           origin:scheduled?'duty':c.kind,duty:scheduled?.id,goal:text});
+        openWork.add(currentWork);
         const ctx = {
-          chat: id,userSeq,
+          chat: id,userSeq,speakerWork,
           bindSteer: userSeq && !scheduled && !assignment && !synthesis && !groupReply && !fromSuggestion && !goalWake
             ? control=>steering.bind(id,member.id,c.kind==='direct'?Number(userSeq):null,control) : undefined,
           onHostTurn: userSeq && !assignment && !scheduled && !synthesis && c.kind==='direct' ? receipt=>{ctx.hostTurn=receipt;} : undefined,
@@ -544,8 +602,9 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           signal: controller.signal,
           deferReplyStream: Boolean(scheduled),
           duty: scheduled?.id,dutyReview:scheduled?.recovery && {prior:scheduled.recovery},
-          discussion, noTools, debate,
+          discussion:discussion || groupSummary, noTools, debate, groupSummary,
         };
+        let reply;
         try {
           if(!ctx.group && !ctx.duty && !ctx.synthesis && (ctx.assignment?.goalId || (!ctx.assignment && goals.current(id))))
             ctx.longGoal=await goals.forTurn(id,ctx.assignment);
@@ -554,25 +613,24 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           reply = await execute(ctx, member,
             synthesis ? [{role:'user',content:text}] : assignment ? [{role:'user',content:assignedImages.length?[{type:'text',text},...assignedImages]:text}] : scheduled
               ? messages
-              : [...transcript(id, member.id, publicBot(member).capabilities.imageInput, debate && userSeq, debate?.closing),
-                ...(groupReply?[{role:'user',content:reviewPrompt}]:[])]
+              : [...transcript(id, member.id, publicBot(member).capabilities.imageInput, debate && userSeq, debate?.closing,history),
+                ...(groupReply?[{role:'user',content:reviewPrompt}]:[]),
+                ...(groupSummary?[{role:'user',content:'请依据本轮已公开的成员意见收口。'}]:[])]
           );
         } catch (error) {
           if ((!groupInput && !groupReply) || controller.signal.aborted || responders.length === 1) throw error;
-          failed.add(member.id);
+          if (!summarySlot) failed.add(member.id);
           const issue = member.name+' 未完成 · '+auth.redact(error.message).slice(0,600);
-          reply = debate?.closing ? issue+'\n收束未完成，请以已公开发言为准，尚未确认共同结论。' : issue;
+          reply = groupSummary ? issue+'。收口未完成，请以已公开的意见为准。' : debate?.closing ? issue+'\n收束未完成，请以已公开发言为准，尚未确认共同结论。' : issue;
           const seq=s.atomic(()=>{
             const msg = s.append(id,'system',reply);
             work.finish(currentWork,'未完成',msg.lastInsertRowid);
-            saveActivity(msg.lastInsertRowid,error);
+            saveActivity(msg.lastInsertRowid,error,entry,speakerRoute);
             return msg.lastInsertRowid;
           });
           outcome(member.id,seq,'error');
-          currentWork = null;
-          changed();
-          if (debate?.closing) break;
-          continue;
+          finishSlot(slot,entry,currentWork,'failed');
+          return reply;
         }
         controller.signal.throwIfAborted();
         if(ctx.dutyReview && (!reply || !['complete','partial'].includes(ctx.dutyReview.outcome)))
@@ -596,7 +654,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
               if(assignment) reportSeq=assignments.report(assignment,'已回复',reply,links.files);
             }
             assignments.queueSummary(currentWork);
-            saveActivity(seq);
+            saveActivity(seq,undefined,entry,speakerRoute);
             for (const [kind, refs] of Object.entries(links))
               for (const ref of refs)
                 s.run('INSERT INTO reply_links VALUES(?,?,?)', seq, kind, ref);
@@ -608,8 +666,34 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           work.finish(currentWork,'静默结束',null,ctx.quietReason);
           assignments.queueSummary(currentWork);
         });
-        currentWork = null;
+        if (!summarySlot) successful.add(member.id);
+        finishSlot(slot,entry,currentWork,'done');
+        return reply;
+      }
+      function finishSlot(slot,entry,workId,status) {
+        openWork.delete(workId);
+        slot.status=status;
+        if (liveTurn.speakers) {
+          liveTurn.speakers=liveTurn.speakers.filter(speaker=>speaker!==entry);
+          Object.assign(liveTurn,liveTurn.speakers[0] ?? entry);
+        }
         changed();
+      }
+      for (const wave of waves) {
+        if (wave[0].round>1 && responders.length-failed.size<2) {
+          for (const slot of liveTurn.queuePlan ?? []) if (slot.status==='pending') slot.status='skipped';
+          reply='可继续发言的同事不足两位，讨论已结束，尚未确认共同结论。';
+          s.append(id,'system',reply);
+          closingRecorded=true;
+          changed();
+          break;
+        }
+        const history=scheduled || assignment || synthesis ? undefined : historySnapshot(id);
+        const results=await Promise.allSettled(wave.map(slot=>speak(slot,history)));
+        for (const result of results) {
+          if (result.status==='rejected') throw result.reason;
+          if (result.value!==undefined) reply=result.value;
+        }
       }
       if(debateRounds>1 && !closingRecorded) {
         reply='收束未完成，请以已公开发言为准，尚未确认共同结论。';
@@ -638,15 +722,15 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
               : ((routeInfo?.speaker ? routeInfo.speaker+' ' : '')+'未完成 · ' + auth.redact(e.message)).slice(0, 700)
           );
           saveActivity(message.lastInsertRowid,e);
-          if (currentWork) work.finish(currentWork,controller.signal.aborted?'已取消':'未完成',message.lastInsertRowid);
-          if (currentWork && assignment) reportSeq=assignments.report(assignment,controller.signal.aborted?'已取消':'未完成','请在接单同事的私聊核对');
+          for (const currentWork of openWork) work.finish(currentWork,controller.signal.aborted?'已取消':'未完成',message.lastInsertRowid);
+          if (openWork.size && assignment) reportSeq=assignments.report(assignment,controller.signal.aborted?'已取消':'未完成','请在接单同事的私聊核对');
           return message.lastInsertRowid;
         });
         if(!controller.signal.aborted) {
           outcome(live.get(id)?.bot || actor,seq,'error');
           if(reportSeq) outcome(assignment.returnBot,reportSeq,'receiving',assignment.origin);
         }
-      } else if (currentWork) work.finish(currentWork,controller.signal.aborted?'已取消':'未完成',null,auth.redact(e.message));
+      } else for (const currentWork of openWork) work.finish(currentWork,controller.signal.aborted?'已取消':'未完成',null,auth.redact(e.message));
       throw e;
     } finally {
       if (!controller.signal.aborted && !turnFailed) lastCompleted.set(id,turnId);
@@ -783,14 +867,15 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       const { skills = {}, servers = {} } = integrations.visible();
       const colleagues = c.kind === 'group' ? members.map(bot).filter(Boolean)
         : s.all('SELECT id,name FROM bots WHERE id NOT IN (SELECT id FROM archived_bots)');
-      prepared = parts.prepare(v.parts, catalog ? Object.fromEntries(catalog.skills.filter(s=>!s.disabled && !s.disableModelInvocation).map(s=>[s.name,true])) : skills, Object.fromEntries(Object.entries(servers).filter(([name])=>capabilities.names('mcp',skillOwner(v)).includes(name))), colleagues);
+      prepared = parts.prepare(v.parts, catalog ? Object.fromEntries(catalog.skills.filter(s=>!s.disabled && !s.disableModelInvocation).map(s=>[s.name,true])) : skills, Object.fromEntries(Object.entries(servers).filter(([name])=>capabilities.names('mcp',skillOwner(v)).includes(name))), colleagues, c.kind==='group');
       v = { ...v, text: prepared.text };
     }
     if (!clean(v.text)) throw Error('请输入内容');
     if (!members.length || !bot(v.actor || members[0])) throw Error('请先选择有效的同事');
     if (v.actor && !members.includes(v.actor)) throw Error('请选择群内同事');
-    const address = prepared?.address ?? v.text;
-    connection(initialResponder(c, members, v.actor || (c.kind === 'group' && prepared?.mentions[0]), address));
+    const audience=c.kind==='group' && groupAudience(members.map(bot),prepared?.address ?? v.text,prepared?.mentions,
+      prepared?.layout.some(p=>p.kind==='all'),v.actor);
+    connection(initialResponder(c, members, v.actor, audience));
     return { chat:c.id, actor:v.actor, text:v.text, prepared };
   }
   function drain(chat,preparedHead,catalog) {
@@ -818,12 +903,12 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         return;
       }
       if(payload.groupReply) {
-        const {sender,seq,targets}=payload.groupReply;
+        const {sender,seq,targets,summarize}=payload.groupReply;
         const row=s.one("SELECT m.body,c.members FROM messages m JOIN chats c ON c.id=m.chat WHERE m.chat=? AND m.author=? AND m.seq=? AND c.kind='group'",chat,sender,seq);
         const members=JSON.parse(row?.members || '[]');
         const recipients=targets.filter(id=>id!==sender && members.includes(id) && bot(id));
         if(!members.includes(sender) || !recipients.length) {queue.remove(chat,first.id);setImmediate(()=>drain(chat));changed();return;}
-        void run({chat,actor:recipients[0],text:row.body,queuedId:first.id,groupReply:{sender,seq,targets:recipients}}).catch(error=>{
+        void run({chat,actor:recipients[0],text:row.body,queuedId:first.id,groupReply:{sender,seq,targets:recipients,summarize}}).catch(error=>{
           if(!closed && queue.head(chat)?.id===first.id) pause(error);
         });
         return;
@@ -868,12 +953,12 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     } else void run({...input,fromSuggestion}).catch(() => {});
     return true;
   }
-  function imageInputIssue({ chat: id, actor, address, mentions = [] }) {
+  function imageInputIssue({ chat: id, actor, address='', mentions = [], everyone=false }) {
     const c = chat(id);
     if (!c) return '找不到对话';
     const members = JSON.parse(c.members);
-    const named =
-      actor && members.includes(actor) ? [actor] : [...new Set([...mentions.filter((id) => members.includes(id)), ...mentionedMembers(address, members.map(bot))])];
+    const named = c.kind==='group' ? groupAudience(members.map(bot),address,mentions.filter(id=>members.includes(id)),everyone,
+      members.includes(actor)?actor:undefined).members : [];
     const candidates = c.kind === 'direct' ? members : named.length ? named : members;
     for (const member of candidates)
       if (!publicBot(bot(member)).capabilities.imageInput)
@@ -1042,7 +1127,7 @@ async function mcpTools({server,refresh}){
     run: ({chat,actor,text,prepared})=>run({chat,actor,text,prepared}),
     tick: scheduler.tick,
     createGroup(v) {
-      const id = s.createGroup(v.title, v.members);
+      const id = s.createGroup(v.title, v.members, v);
       changed();
       return id;
     },

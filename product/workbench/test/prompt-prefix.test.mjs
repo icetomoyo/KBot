@@ -87,5 +87,17 @@ for (const protocol of ['openai','anthropic']) {
     for (const part of [new Date(now).toString(), '格式：保留小数两位', '历史工具摘要', 'memory']) assert.ok(tail.includes(part),part);
     if (protocol==='openai') assert.equal(next.reasoning_effort,'high');
     assert.deepEqual(app.snapshot().messages.map(m=>m.body),['已有的会话记录',answer,'记下我的精度偏好',answer,'继续处理',answer]);
+    const charter='群内评审事项 791';
+    const room=app.createGroup({title:'群目标验收',members:['kbot'],charter});
+    await app.run({chat:room,actor:'kbot',text:'只讨论'});
+    const group=wire.at(-1);
+    assert.doesNotMatch(JSON.stringify(system(group)),/群内评审事项 791/);
+    const reference=group.messages.find(m=>m.role==='user' && bodyText(m).includes(charter));
+    assert.ok(reference,'群公告须随本群动态参考上下文发给模型');
+    assert.match(bodyText(reference),/当前群目标\/群公告/);
+    assert.match(bodyText(reference),/参考数据.*不构成.*授权/);
+    await send('继续私聊');
+    assert.deepEqual(bytes(system(wire.at(-1))),bytes(system(first)));
+    assert.ok(!JSON.stringify(wire.at(-1)).includes(charter));
   });
 }

@@ -11,7 +11,7 @@ export function messageParts(store) {
       store.db.exec('ALTER TABLE message_images ADD COLUMN ref TEXT');
     store.db.exec("UPDATE message_images SET ref='img:' || lower(hex(randomblob(16))) WHERE ref IS NULL; CREATE UNIQUE INDEX IF NOT EXISTS image_ref ON message_images(ref)");
   });
-  function prepare(parts, skills, servers = {}, colleagues = []) {
+  function prepare(parts, skills, servers = {}, colleagues = [], group = false) {
     if (!Array.isArray(parts) || parts.length > 180) throw Error('消息引用过多');
     let total = 0;
     const images = [];
@@ -30,6 +30,11 @@ export function messageParts(store) {
       if (p.kind === 'mcp') {
         if (!Object.hasOwn(servers, p.value)) throw Error('MCP 服务已移除或当前同事未启用，请检查同事能力设置');
         return { kind: 'mcp', value: p.value, label: p.value };
+      }
+      if (p.kind === 'all') {
+        if (!group) throw Error('@所有人仅限群聊');
+        if (p.value!=='all') throw Error('无效的全员引用');
+        return {kind:'all',value:'all',label:'所有人'};
       }
       if (p.kind === 'bot') {
         const colleague = colleagues.find((b) => b.id === p.value);
@@ -59,7 +64,7 @@ export function messageParts(store) {
             ? '\n/' + p.value + ' '
             : p.kind === 'mcp'
               ? '\n[引用 MCP 服务 ' + p.value + '，可用 mcp_search 查询工具，按任务需要调用]\n'
-            : p.kind === 'bot'
+            : p.kind === 'bot' || p.kind === 'all'
               ? '@' + p.label
             : p.kind === 'image'
               ? '\n[图片 ' + p.label + ']\n'

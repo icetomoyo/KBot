@@ -21,10 +21,10 @@ export function debateFixture() {
     const index=body.model==='debate-delivery'
       ? (data.includes(statements[1]) ? 2 : 0)
       : (data.includes(statements[2]) ? 3 : data.includes(statements[0]) ? 1 : -1);
-    if(index===3) {
+    if(body.model==='debate-judge') {
       const keys=[...data.matchAll(/本议题发言 #(\d+) · (现场核查员|交付协调员)/g)];
       const reference=n=>keys[n][1]+'.1';
-      return {content:JSON.stringify({result:'先放行已签收的四台。',agreed:[{claim:'先放行四台',refs:[reference(1),reference(2)]}],disputed:[],pending:['另两台补签日期尚未明确'],proposed:[]})};
+      return {content:JSON.stringify({result:'先放行已签收的四台。',agreed:[{claim:'先放行四台',refs:[reference(3),reference(2)]}],disputed:[],pending:['另两台补签日期尚未明确'],proposed:[]})};
     }
     return {content:statements[index] || '未收到上一位同事的发言'};
   }
@@ -35,7 +35,9 @@ export function debateFixture() {
       const connection=await call('saveConnection',{name:model,protocol:'openai',baseUrl,model,apiKey:'fixture-debate'});
       speakers.push(await call('saveBot',{name,model,connection,mode:'full-access'}));
     }
-    const group=await call('createGroup',{title:'放行讨论群',members:speakers});
+    const connection=await call('saveConnection',{name:'中立裁判',protocol:'openai',baseUrl,model:'debate-judge',apiKey:'fixture-debate'});
+    const judge=await call('saveBot',{name:'中立裁判',connection,model:'debate-judge',mode:'ask-on-write'});
+    const group=await call('createGroup',{title:'放行讨论群',members:[judge,...speakers],owner:judge});
     const button=JSON.stringify('chat-'+group);
     await until(()=>ev('!!document.getElementById('+button+')'),'群聊未出现');
     await ev('document.getElementById('+button+').click()');
@@ -43,15 +45,15 @@ export function debateFixture() {
     await ev('document.querySelector("#input").focus()');
     await ev.typeText(goal);
     await ev.press('Enter');
-    await until(async()=> (await call('snapshot',group)).messages.length>=5,'群内四次发言未落盘');
+    await until(async()=> (await call('snapshot',group)).messages.length>=6,'两轮辩论及中立裁判发言未落盘');
     await until(()=>ev('document.querySelector("#thread .message:last-child .message-body")?.textContent.includes('+JSON.stringify('另两台补签日期尚未明确')+')'),'原群未显示双方的定版意见');
     const {messages,replyLinks}=await call('snapshot',group);
-    assert.deepEqual(messages.map(m=>m.author),['user',...speakers,...speakers]);
+    assert.deepEqual(messages.map(m=>m.author),['user',...speakers,...speakers,judge]);
     assert.deepEqual(messages.slice(0,4).map(m=>m.body),[goal,...statements.slice(0,3)]);
     assert.match(messages.at(-1).body,/现场核查员「.*」；交付协调员「/);
     const routes=replyLinks.filter(r=>r.kind==='progress').map(r=>JSON.parse(r.ref).route);
-    assert.deepEqual(routes.map(r=>r.round),[1,1,2,2]);
-    assert.deepEqual(calls,['选人','debate-delivery','debate-check','debate-delivery','debate-check']);
+    assert.deepEqual(routes.map(r=>r.round),[1,1,2,2,2]);
+    assert.deepEqual(calls,['选人','debate-delivery','debate-check','debate-delivery','debate-check','debate-judge']);
     await ev.capture('debate-delivery-consensus','#thread');
     console.log(JSON.stringify({desktop:true,case:'放行讨论群',speakers:routes.map(r=>r.speaker),rounds:routes.map(r=>r.round),
       conclusion:messages.at(-1).body,interactiveLocalRequests:calls.length,paidRequests:0}));

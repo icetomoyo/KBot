@@ -112,7 +112,7 @@ test('无 @ 的混合群将实时名册交给模型，文本发言者不能向�
   app.submit({ chat, parts: ['请讨论这一页', image] });
   while (app.snapshot(chat).busyChats.length) await delay(5);
   const state = app.snapshot(chat);
-  assert.equal(state.messages.at(-1).body, '我收到原图');
+  assert.deepEqual(state.messages.slice(1).map(m=>[m.author,m.body]).sort(), [[visualBot,'我收到原图'],['kbot','我负责汇总']].sort());
   assert.deepEqual(seen, ['kbot', visualBot]);
   assert.equal(routing, 1);
   assert.deepEqual(state.delegations, []);

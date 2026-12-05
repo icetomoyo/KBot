@@ -8,29 +8,48 @@ export function chatManagement(s, active, changed, reset, beforeClear, lifecycle
     for (const table of ['bot_work','messages','chat_checkpoints', 'tool_notes', 'delegations', 'files', 'inflight','queued_inputs'])
       s.run('DELETE FROM ' + table + ' WHERE chat=?', id);
   }
-  function updateGroup({ id, title, members, expected }, {fromCurrentGroup = false} = {}) {
-    const old = chat(id);
-    if (old?.kind !== 'group') throw Error('请选择群聊');
-    // The active turn already chose its speakers. Additions take effect next turn.
-    if (!fromCurrentGroup || JSON.parse(old.members).some(id => !members.includes(id))) idle(id);
-    if (expected && (old.title !== expected.title || old.members !== JSON.stringify(expected.members)))
-      throw Error('群名或成员刚刚发生了变化，请重新打开群成员后再保存。');
-    const ids = [...new Set(members)];
-    if (
-      !title?.trim() ||
-      !ids.length ||
-      ids.some(
-        (b) =>
-          !s.one('SELECT id FROM bots WHERE id=? AND id NOT IN (SELECT id FROM archived_bots)', b)
-      )
-    )
-      throw Error('请选择有效群成员和群名');
+  // Called inside the same transaction that updates the room's membership.
+  function nextOwner(room, ids, requested) {
+    if (requested !== undefined) {
+      if (!ids.includes(requested)) throw Error('群主必须是所选成员');
+      return requested;
+    }
+    if (ids.includes(room.owner)) return room.owner;
+    const successor=ids.includes('kbot') ? 'kbot' : s.one(`SELECT j.value AS id FROM json_each(?) j
+      LEFT JOIN messages m ON m.chat=? AND m.author=j.value
+      GROUP BY j.key ORDER BY MAX(m.stamp) DESC,j.key LIMIT 1`,JSON.stringify(ids),room.id)?.id ?? null;
+    if (room.owner) s.append(room.id,'system',successor
+      ? '原群主已离开，群主已自动变更为 '+s.one('SELECT name FROM bots WHERE id=?',successor).name
+      : '原群主已离开，群内暂无成员。');
+    return successor;
+  }
+  function updateGroup({id,title,members,owner,charter,expected}, {fromCurrentGroup = false} = {}) {
     s.atomic(() => {
+      const old = chat(id);
+      if (old?.kind !== 'group') throw Error('请选择群聊');
+      if (title===undefined) title=old.title;
+      if (members===undefined) members=JSON.parse(old.members);
+      if (charter===undefined) charter=old.charter;
+      if (!Array.isArray(members) || typeof charter!=='string') throw Error('群成员或公告无效');
+      // The active turn already chose its speakers. Additions take effect next turn.
+      if (!fromCurrentGroup || JSON.parse(old.members).some(id => !members.includes(id))) idle(id);
+      if (expected && (old.title !== expected.title || old.members !== JSON.stringify(expected.members) ||
+          ['owner','charter'].some(key=>Object.hasOwn(expected,key) && old[key]!==expected[key])))
+        throw Error('群设置刚刚发生了变化，请重新打开群成员后再保存。');
+      const ids = [...new Set(members)];
+      if (
+        !title?.trim() || !ids.length ||
+        ids.some(
+          (b) =>
+            !s.one('SELECT id FROM bots WHERE id=? AND id NOT IN (SELECT id FROM archived_bots)', b)
+        )
+      )
+        throw Error('请选择有效群成员和群名');
       for (const removed of JSON.parse(old.members).filter((b) => !ids.includes(b))) {
         s.run("UPDATE duties SET enabled=0,state='已暂停' WHERE chat=? AND bot=?", id, removed);
         s.run('DELETE FROM suggestions WHERE chat=? AND bot=?', id, removed);
       }
-      s.run('UPDATE chats SET title=?,members=? WHERE id=?', title.trim(), JSON.stringify(ids), id);
+      s.run('UPDATE chats SET title=?,members=?,owner=?,charter=? WHERE id=?',title.trim(),JSON.stringify(ids),nextOwner(old,ids,owner),charter.trim(),id);
       if (old.members !== JSON.stringify(ids)) s.run("UPDATE queued_inputs SET paused='群成员已变更' WHERE chat=?",id);
     });
     changed();
@@ -67,22 +86,18 @@ export function chatManagement(s, active, changed, reset, beforeClear, lifecycle
     archiveBot(id) {
       if (id === 'kbot') throw Error('常驻主 Bot 不能归档');
       if (!s.one('SELECT id FROM bots WHERE id=?', id)) throw Error('找不到同事');
-      const groups = s
-        .all("SELECT * FROM chats WHERE kind='group'")
-        .filter((g) => JSON.parse(g.members).includes(id));
       idle(id);
-      groups.forEach((g) => idle(g.id));
       if ([...active.values()].some((a) => a.participants.has(id)))
         throw Error('同事正在处理委托，请先结束当前工作');
       if(s.one('SELECT 1 FROM archived_bots WHERE id=?',id))return;
       s.atomic(() => {
+        const groups=s.all("SELECT * FROM chats WHERE kind='group' AND EXISTS(SELECT 1 FROM json_each(members) WHERE value=?)",id);
+        groups.forEach(g=>idle(g.id));
         s.run('INSERT OR IGNORE INTO archived_bots VALUES(?)', id);
-        for (const g of groups)
-          s.run(
-            'UPDATE chats SET members=? WHERE id=?',
-            JSON.stringify(JSON.parse(g.members).filter((b) => b !== id)),
-            g.id
-          );
+        for (const g of groups) {
+          const remaining=JSON.parse(g.members).filter(b=>b!==id);
+          s.run('UPDATE chats SET members=?,owner=? WHERE id=?',JSON.stringify(remaining),nextOwner(g,remaining),g.id);
+        }
         for (const g of groups) s.run("UPDATE queued_inputs SET paused='群成员已变更' WHERE chat=?",g.id);
         s.run("UPDATE duties SET enabled=0,state='已暂停' WHERE bot=?", id);
         s.run("DELETE FROM suggestions WHERE bot=? AND state='待决定'", id);

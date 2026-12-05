@@ -34,7 +34,7 @@ test('群辩论在原群交替发言，收到前轮反证，最后归纳共识�
   group = app.createGroup({title:'交付群',members:speakers});
   await app.run({chat:group,text:'两位请辩论两轮，尝试取得共识，有分歧也请保留。'});
   const {messages,replyLinks} = app.snapshot(group);
-  assert.deepEqual(messages.slice(1).map(m=>m.author), [...speakers,...speakers]);
+  assert.deepEqual(messages.slice(1).map(m=>m.author), [...speakers,speakers[1],speakers[0]]);
   assert.deepEqual(messages.slice(1,4).map(m=>m.body),statements.slice(0,3));
   assert.match(messages.at(-1).body,/先交已签收部分/);
   for (let i=1;i<turns.length;i++) assert.ok(JSON.stringify(turns[i].messages).includes(statements[i-1]));
@@ -67,12 +67,32 @@ test('群辩论在原群交替发言，收到前轮反证，最后归纳共识�
   assert.equal(result,last.body);
   dependencyCase=true; runCount=0;
   speakers.push(app.saveBot({name:'复核员',mode:'full-access'}));
-  group=app.createGroup({title:'复核群',members:speakers});
+  group=app.createGroup({title:'复核群',members:speakers,owner:speakers[2]});
   const end=await app.run({chat:group,text:'三位请讨论两轮并总结'});
   assert.equal(runCount,5);
   assert.match(app.snapshot(group).messages.at(-2).body,/前置结果/);
   assert.match(end,/收束未完成.*尚未确认共同结论/);
   assert.equal(end,app.snapshot(group).messages.at(-1).body);
+});
+
+test('非辩手群主最后单独裁判，证据只需覆盖对立双方',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'kbot-neutral-'));
+  let chat,peers;
+  const calls=[];
+  const app=workbench({root,engine:{listProviders:()=>[],runTurn:turn=>{
+    if(turn.lightweight)return JSON.stringify({members:peers,discussion:true,debateRounds:2,synthesize:true});
+    calls.push(turn.bot.id);
+    if(turn.bot.id!=='kbot')return '同意先试行。';
+    assert.equal(app.snapshot(chat).live[0].queuePlan.at(-1).role,'closer');
+    return JSON.stringify({result:'结论',agreed:[{claim:'先试行',refs:['4.1','5.1']}],disputed:[],pending:[],proposed:[]});
+  }}});
+  t.after(async()=>{app.close();await rm(root,{recursive:true,force:true,maxRetries:3});});
+  app.saveConnection({name:'本地',model:'text',protocol:'openai',baseUrl:'http://localhost:19000',apiKey:'fixture'});
+  peers=['甲','乙'].map(name=>app.saveBot({name}));
+  chat=app.createGroup({title:'裁判验收',members:['kbot',...peers]});
+  const result=await app.run({chat,text:'请两人辩论两轮'});
+  assert.deepEqual(calls,[...peers,...peers,'kbot']);
+  assert.match(result,/甲「同意先试行。」；乙「同意先试行。」/);
 });
 
 test('普通群聊默认单轮，执行和单人回应均不放大，辩论轮次有界', async () => {

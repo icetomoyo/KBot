@@ -136,6 +136,12 @@ function render() {
     '</div><span class="context">' +
     (c.kind === 'group' ? '群聊' : '私聊') +
     '</span>';
+  if(c.kind==='group' && c.charter) {
+    const announcement=document.createElement('span');
+    announcement.className='group-charter';
+    announcement.textContent=c.charter; announcement.title='群公告 · '+c.charter;
+    heading.append(announcement);
+  }
   $('head').append(heading);
   if (c.kind === 'group')
     for (const id of c.members) {
@@ -336,7 +342,7 @@ function checkImageInput() {
     let issue;
     try {
       const mentions = parts.filter((p) => p.kind === 'bot').map((p) => p.value);
-      issue = await call('imageInputIssue', { chat: selected, actor: $('speaker').value, address, mentions });
+      issue = await call('imageInputIssue', { chat: selected, actor: $('speaker').value, address, mentions, everyone:parts.some(p=>p.kind==='all') });
     } catch (e) {
       issue = e.message;
     }

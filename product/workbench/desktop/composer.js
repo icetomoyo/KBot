@@ -59,12 +59,13 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
     chip.contentEditable = 'false';
     refs.set(chip, ref);
     const path = ref.kind === 'file' || ref.kind === 'folder';
-    if (!path) chip.title = ref.kind === 'bot' ? ref.label : ref.value;
-    chip.dataset.reference = { skill: '/' + ref.value, mcp: '$' + ref.value, bot: '@' + ref.label }[ref.kind] || ref.value;
+    const mention=ref.kind==='bot' || ref.kind==='all';
+    if (!path) chip.title = mention ? ref.label : ref.value;
+    chip.dataset.reference = { skill: '/' + ref.value, mcp: '$' + ref.value, bot: '@' + ref.label, all:'@所有人' }[ref.kind] || ref.value;
     const label = document.createElement('button');
     label.type = 'button';
     label.className = 'ref-label';
-    label.textContent = { file: '▤ ', folder: '▱ ', skill: '/ ', mcp: 'MCP · ', bot: '@', image: '' }[ref.kind] + ref.label;
+    label.textContent = { file: '▤ ', folder: '▱ ', skill: '/ ', mcp: 'MCP · ', bot: '@', all:'@', image: '' }[ref.kind] + ref.label;
     const kind=ref.kind==='file' && (ref.documentType || officeType(ref.value));
     if(kind) {
       const badge=document.createElement('span');
@@ -201,7 +202,9 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
     }
     if (token?.mark === '@') {
       const bots = colleagues(query), limit = token.limit || 12;
-      heading(group() ? (bots.length ? '本群成员' : '本群没有匹配成员') : (bots.length ? '可协作的同事' : '没有匹配的同事'));
+      const everyone=group() && (match('所有人') || match('all'));
+      heading(group() ? (bots.length || everyone ? '本群成员' : '本群没有匹配成员') : (bots.length ? '可协作的同事' : '没有匹配的同事'));
+      if(everyone) button('@所有人',()=>choose({kind:'all',value:'all',label:'所有人'}));
       for (const b of bots.slice(0, limit)) {
         const row = button('', () => choose({ kind: 'bot', label: b.name, value: b.id }), null, b.role);
         row.className = 'team-option'; row.dataset.botId = b.id; row.append(...memberRow(b));

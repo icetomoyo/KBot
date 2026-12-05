@@ -410,7 +410,75 @@ test('建群默认带上接单同事，重复请求复用原 ID；成员增减�
   assert.deepEqual(app.snapshot().chats.find(c=>c.id===separate).members,[member]);
 });
 
-test('专员仅管理已加入群，私聊的建群和共享操作遵守写入确认',async t=>{
+test('群档案升级保留历史，建群按指定、主 Bot、发起人、成员顺序确定群主',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'kbot-room-upgrade-'));
+  const legacy=new DatabaseSync(join(root,'workbench.sqlite'));
+  legacy.exec(`CREATE TABLE chats(id TEXT PRIMARY KEY,title TEXT,kind TEXT,members TEXT);
+    INSERT INTO chats VALUES('old','旧群','group','["worker","kbot"]'),('other','旧小组','group','["worker"]');
+    CREATE TABLE messages(seq INTEGER PRIMARY KEY,chat TEXT,author TEXT,body TEXT,stamp INTEGER);
+    INSERT INTO messages VALUES(1,'old','user','历史消息',1)`);
+  legacy.close();
+  const options={root,engine:{runTurn:()=>''}};
+  let app=workbench(options);
+  t.after(()=>app.close());
+  const room=id=>app.snapshot().chats.find(c=>c.id===id);
+  assert.equal(room('old').owner,'kbot');
+  assert.equal(room('old').charter,'');
+  assert.equal(room('other').owner,'worker');
+  assert.equal(app.snapshot('old').messages[0].body,'历史消息');
+  const a=app.saveBot({name:'甲'}), b=app.saveBot({name:'乙'});
+  const make=(members,options)=>app.createGroup({title:'小组',members,...options});
+  assert.equal(room(make([a,b])).owner,a);
+  assert.equal(room(make([a,b],{creator:b})).owner,b);
+  assert.equal(room(make([a,'kbot'],{creator:a})).owner,'kbot');
+  assert.throws(()=>make([a,b],{owner:'kbot'}),/群主必须是所选成员/);
+  const explicit=make(['kbot',b],{owner:b,charter:'协调版本'});
+  await app.close();app=workbench(options);
+  assert.equal(room(explicit).owner,b);
+  assert.equal(room(explicit).charter,'协调版本');
+});
+
+test('群主保留、转让与自动继任只看本群发言，空群可再加入成员',async t=>{
+  let target;
+  const {app}=await fixture(t,turn=>call(turn,'group_post',{group:target,text:'公开意见'}));
+  const [a,b,c]=['甲','乙','丙'].map(name=>app.saveBot({name,mode:'full-access'}));
+  const room=id=>app.snapshot().chats.find(g=>g.id===id);
+  const create=()=>app.createGroup({title:'小组',members:[a,b,c]});
+  const group=create(), other=create();
+  assert.throws(()=>app.updateGroup({id:group,members:[]}),/成员/);
+  const silent=create();
+  app.updateGroup({id:silent,members:[c,b]});
+  assert.equal(room(silent).owner,c);
+  assert.throws(()=>app.updateGroup({id:silent,owner:a}),/成员/);
+  const initial=room(group);
+  app.updateGroup({id:group,charter:'评审',owner:c,expected:initial});
+  assert.throws(()=>app.updateGroup({id:group,charter:'覆盖',expected:initial}),/变化/);
+  app.updateGroup({id:group,members:['kbot',a,b,c]});
+  assert.equal(room(group).owner,c);
+  app.updateGroup({id:group,members:[a,b,'kbot']});
+  assert.equal(room(group).owner,'kbot');
+  assert.equal(app.snapshot(group).messages.at(-1).body,'原群主已离开，群主已自动变更为 KBot');
+  let stamp=2000000000000;
+  t.mock.method(Date,'now',()=>stamp);
+  target=group;await app.run({chat:b,text:'发到本群'});
+  target=other;stamp++;await app.run({chat:a,text:'发到另一群'});
+  app.updateGroup({id:group,members:[a,b,c]});
+  assert.equal(room(group).owner,b);
+  target=group;stamp++;await app.run({chat:a,text:'发言'});await app.run({chat:c,text:'同时间发言'});
+  app.updateGroup({id:group,members:[c,a,b]});
+  await app.archiveBot(b);
+  assert.equal(room(group).owner,c);
+  assert.equal(app.snapshot(group).messages.at(-1).body,'原群主已离开，群主已自动变更为 丙');
+  await app.archiveBot(c);await app.archiveBot(a);
+  assert.equal(room(group).owner,null);
+  assert.deepEqual(room(group).members,[]);
+  assert.match(app.snapshot(group).messages.at(-1).body,/原群主已离开/);
+  app.updateGroup({id:group,members:['kbot']});
+  assert.equal(room(group).owner,'kbot');
+  assert.equal(room(group).charter,'评审');
+});
+
+test('专员仅修改本人主责群，私聊的建群和共享操作遵守写入确认',async t=>{
   let action;
   const {app}=await fixture(t,turn=>action(turn));
   const writer=app.saveBot({name:'文档专员',mode:'ask-on-write'});
@@ -419,9 +487,11 @@ test('专员仅管理已加入群，私聊的建群和共享操作遵守写入�
     action=turn=>call(turn,tool,args);
     return app.run({chat:writer,text:'办理群操作'});
   };
-  async function decide(allow) {
+  async function decide(allow,expectedTarget) {
     await until(()=>app.snapshot(writer).pending.length===1);
-    app.decide({chat:writer,id:app.snapshot(writer).pending[0].id,allow});
+    const pending=app.snapshot(writer).pending[0];
+    if(expectedTarget) assert.match(pending.detail.target,expectedTarget);
+    app.decide({chat:writer,id:pending.id,allow});
   }
   const create={action:'create',title:'专员评审',members:['kbot']};
   const refused=run('manage_group',create);
@@ -436,9 +506,17 @@ test('专员仅管理已加入群，私聊的建群和共享操作遵守写入�
   assert.ok(joined.members.includes(writer));
   assert.equal(JSON.parse(await run('manage_group',{action:'list'})).length,1);
   assert.deepEqual(JSON.parse(await run('manage_group',{action:'read_recent',group})),[]);
-  const change=run('manage_group',{action:'update',group,title:'专员复核'});
+  assert.equal(joined.owner,'kbot');
+  await assert.rejects(run('manage_group',{action:'update',group,title:'越权改名'}),{code:'E_GROUP_ACTION'});
+  const helper=app.saveBot({name:'评审员'});
+  const second=run('manage_group',{action:'create',title:'文档组',members:[helper],charter:'整理文档'});
   await decide(true);
+  const owned=await second;
+  assert.equal(app.snapshot().chats.find(g=>g.id===owned).owner,writer);
+  const change=run('manage_group',{action:'update',group:owned,title:'专员复核',charter:'发布文档'});
+  await decide(true,/公告.*发布文档/);
   assert.equal(JSON.parse(await change).title,'专员复核');
+  assert.equal(app.snapshot().chats.find(g=>g.id===owned).charter,'发布文档');
   const post=run('group_post',{group,text:'请审阅',notifyMembers:['kbot']});
   await decide(false);
   assert.match(await post,/拒绝/);
@@ -449,6 +527,31 @@ test('专员仅管理已加入群，私聊的建群和共享操作遵守写入�
   await assert.rejects(run('manage_group',{action:'delete',group}),{code:'E_TEAM_ACTION'});
   await assert.rejects(run('manage_group',{action:'create',title:'独立小组',members:['kbot'],includeSelf:false}),
     {code:'E_GROUP_ACTION',message:/改用更具体的群名.*主 Bot/});
+});
+
+test('群内改群仅给现任群主，交接后旧的操作也须重新授权',async t=>{
+  let action;
+  const {app}=await fixture(t,turn=>action(turn));
+  const peer=app.saveBot({name:'接任者',mode:'full-access'});
+  app.saveBot({id:'kbot',name:'KBot',mode:'full-access'});
+  const group=app.createGroup({title:'交接',members:[peer,'kbot']});
+  action=async turn=>{
+    const tool=turn.tools.find(t=>t.name==='manage_group');
+    assert.deepEqual(tool.inputSchema.properties.action.enum,['read_recent']);
+    await assert.rejects(async()=>tool.execute({action:'update',group,charter:'越权'}),{code:'E_TEAM_ACTION'});
+    return '只读';
+  };
+  assert.equal(await app.run({chat:group,actor:peer,text:'查看群'}),'只读');
+  action=async turn=>{
+    const tool=turn.tools.find(t=>t.name==='manage_group');
+    await assert.rejects(tool.execute({action:'update',group,removeMembers:['kbot',peer]}),{code:'E_GROUP_ACTION',message:/成员/});
+    const pending=await tool.admit({action:'update',group,title:'旧请求'});
+    await tool.execute({action:'update',group,owner:peer,charter:'新目标'});
+    await assert.rejects(pending.perform(),{code:'E_GROUP_ACTION'});
+    return '已交接';
+  };
+  assert.equal(await app.run({chat:group,actor:'kbot',text:'交接'}),'已交接');
+  assert.equal(app.snapshot().chats.find(g=>g.id===group).owner,peer);
 });
 
 test('不同查询、文件分页和记忆主题在工作过程中可区分', async t=>{

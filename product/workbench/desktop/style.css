@@ -624,6 +624,14 @@ aside > header {
   gap: 8px;
   min-width: 0;
 }
+#head .group-charter {
+  max-width: 26ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12px; color: var(--text-secondary);
+}
+.group-owner-badge {
+  margin-inline-start: .5em; padding: 2px 6px; border-radius: 4px;
+  background: var(--accent-soft); color: var(--accent); font-size: 11px;
+}
 #head .title {
   font-size: 15px;
   font-weight: 650;
@@ -2680,3 +2688,6 @@ body:has(#software:not([hidden]),#teamCenter:not([hidden])) #sidePanel {display:
   .config-model-grid,.mode-options { grid-template-columns:1fr; }
   .shape-grid { grid-template-columns:repeat(4,minmax(0,1fr)); }
 }
+.group-queue { color: var(--muted); font-size: .88em; margin-bottom: .6em; }
+.group-speaker { border-left: 2px solid var(--line); padding-left: .8em; margin: .6em 0; }
+.group-speaker > div { white-space: pre-wrap; }

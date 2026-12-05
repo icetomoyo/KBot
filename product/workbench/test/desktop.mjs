@@ -26,7 +26,7 @@ const ids = {},
   requests = [];
 const handoffs=handoffFixture(root);
 const debate=debateFixture();
-const packagedExe = process.argv.slice(2).find(a=>!['--handoffs','--debate','--live-team'].includes(a));
+const packagedExe = process.argv.slice(2).find(a=>!['--handoffs','--debate','--live-team','--room-owner','--room-mentions','--group-waves'].includes(a));
 const executable = packagedExe || await sourceRuntime();
 const appArgs = packagedExe ? [] : [fileURLToPath(new URL('..', import.meta.url))];
 const desktopEnv = { ...process.env, KBOT_WORKBENCH_HOME: root, KBOT_TEST_NO_NOTIFICATIONS: '1' };
@@ -84,6 +84,7 @@ const firstConsult = new Promise((resolve) => {
   finishFirstConsult = resolve;
 });
 const waitFrame = Promise.withResolvers(), thinkFrame = Promise.withResolvers(), groupFrame = Promise.withResolvers();
+const finishWave=Promise.withResolvers(), waveRequests=[];
 const finishRichReply = Promise.withResolvers();
 const finishSearch = Promise.withResolvers();
 const topics = ['协作工作台 发布记录', '团队检索 来源引用', '本地助理 支持平台'];
@@ -143,7 +144,19 @@ const server = createServer(async (req, res) => {
     chunk('', 'stop'); res.end('data: [DONE]\n\n'); return;
   }
   const groupRequest = history.findLast(m=>m.role==='user')?.content;
-  if (body.tools?.some(t=>t.function.name==='update_goal') && groupRequest==='Phase 4 desktop goal') {
+  if (history.some(m=>m.role==='user' && JSON.stringify(m.content).includes('桌面独立盲评'))) {
+    if(history.some(m=>m.role==='system' && JSON.stringify(m.content).includes('为当前群'))) {
+      out={content:JSON.stringify({members:[],discussion:true,execution:'parallel',synthesize:true})};
+    } else if (body.model==='wave-owner') {
+      const data=JSON.stringify(history);
+      const complete=['wave-product','wave-engineer'].every(m=>data.includes(m+' 评审完成'));
+      out={content:complete?'综合两份评审，建议先试行':'缺少评审记录'};
+    } else {
+      waveRequests.push(body.model);
+      await finishWave.promise;
+      out={content:body.model+' 评审完成'};
+    }
+  } else if (body.tools?.some(t=>t.function.name==='update_goal') && groupRequest==='Phase 4 desktop goal') {
     out=latest.role==='tool'?{content:'目标回环验收完成'}:tool('update_goal',{status:'complete'});
   } else if (typeof groupRequest==='string' && groupRequest.includes('team_roster(includeCapabilities: true)')) {
     if(latest.role==='user')out=tool('team_roster',{includeCapabilities:true});
@@ -542,6 +555,84 @@ async function close() {
     await ended;
   }
   logs = '';
+}
+async function verifyGroupWaves(ev) {
+  const api=(op,arg)=>ev('window.kbot.call('+JSON.stringify(op)+','+JSON.stringify(arg)+')');
+  const members=[];
+  for (const [name,model] of [['主持人','wave-owner'],['产品评审','wave-product'],['研发评审','wave-engineer']]) {
+    const connection=await api('saveConnection',{name,protocol:'openai',baseUrl,model,apiKey:'fixture-key'});
+    members.push(await api('saveBot',{name,model,connection}));
+  }
+  const chat=await api('createGroup',{title:'并行验收',members,owner:members[0]});
+  const button=JSON.stringify('chat-'+chat);
+  await until(()=>ev('!!document.getElementById('+button+')'),'群入口未就绪');
+  await ev('document.getElementById('+button+').click()');
+  await until(()=>ev('document.querySelector("#speaker").dataset.chat==='+JSON.stringify(chat)),'未打开群聊');
+  await ev('document.querySelector("#input").focus()');
+  await ev.typeText('@所有人 桌面独立盲评');
+  await ev.press('Enter');
+  try {
+    await until(()=>ev('document.querySelectorAll(".group-speaker").length===2'),'未显示两位并行发言人');
+    const queue=await ev('document.querySelector(".group-queue").textContent');
+    assert.match(queue,/本轮发言队列.*主持人 · 收口（待发言）/);
+    await until(()=>new Set(waveRequests).size===2,'回环供应商未同时收到两个独立模型请求');
+    for(const name of ['产品评审','研发评审']) assert.ok(queue.includes(name+'（进行中）'));
+  } finally {finishWave.resolve();}
+  await until(async()=>(await api('snapshot',chat)).messages.at(-1)?.body==='综合两份评审，建议先试行','群主未收到两份公开意见');
+}
+async function verifyRoomMentions(ev) {
+  const api=(method,args)=>ev('window.kbot.call('+JSON.stringify(method)+','+JSON.stringify(args)+')');
+  await api('saveConnection',{name:'回环',protocol:'openai',baseUrl,model:'writer',apiKey:'fixture-key'});
+  await api('createGroup',{title:'全员点名',members:['kbot']});
+  const query=async text=>{
+    await ev('document.querySelector("#input").replaceChildren();document.querySelector("#input").focus()');
+    await ev.typeText(text);
+    await until(()=>ev('!document.querySelector("#attachMenu").hidden'),'点名菜单未打开');
+  };
+  const first=()=>ev('document.querySelector("#attachMenu button.highlighted")?.textContent');
+  await query('@all');
+  assert.notEqual(await first(),'@所有人');
+  await ev.escape();
+  await until(()=>ev('(()=>{const b=[...document.querySelectorAll("#recentList .chat")].find(b=>b.textContent.includes("全员点名"));b?.click();return !!b})()'),'群入口未就绪');
+  await until(()=>ev('document.querySelector("#head").innerText.includes("全员点名")'),'群聊未打开');
+  for(const token of ['@','＠所有人','@all']){
+    await query(token);
+    assert.equal(await first(),'@所有人',token);
+    await ev.press('Enter');
+    assert.equal(await ev('document.querySelector("#input .ref-all .ref-label")?.textContent'),'@所有人');
+  }
+  await ev.typeText(' 只讨论');
+  await ev('document.getElementById("send").click()');
+  await until(()=>ev('document.querySelector("#thread .ref-all .ref-label")?.textContent==="@所有人"'),'已发消息未渲染全员芯片');
+}
+async function verifyRoomOwner(ev) {
+  const click=id=>ev('document.getElementById('+JSON.stringify(id)+').click()');
+  const peer=await ev('window.kbot.call("saveBot",{name:"验收专员"})');
+  await until(()=>ev('document.getElementById("recentList").innerText.includes("验收专员")'),'验收同事未就绪');
+  await click('addGroup');
+  const owner='document.querySelector("#form [name=owner]")';
+  assert.ok(await ev('!!'+owner),'建群表单应显示群主');
+  const toggle=id=>ev('document.querySelector('+JSON.stringify('#memberList input[value="'+id+'"]')+').click()');
+  await toggle(peer);
+  assert.equal(await ev(owner+'.value'),peer);
+  await toggle('kbot');
+  assert.equal(await ev(owner+'.value'),'kbot');
+  await ev(owner+'.value='+JSON.stringify(peer)+';'+owner+'.dispatchEvent(new Event("change",{bubbles:true}))');
+  await ev('document.querySelector("#form [name=charter]").value="审阅发布方案";document.querySelector("#form [name=title]").value="群主验收"');
+  await click('save');
+  await until(()=>ev('document.getElementById("head").innerText.includes("审阅发布方案")'),'群顶栏未显示公告');
+  await click('profile');
+  const badge=()=>ev('document.querySelector("#panel .group-owner-badge")?.parentElement.textContent');
+  assert.match(await badge(),/验收专员/);
+  await ev('[...document.querySelectorAll("#panel button")].find(b=>b.textContent.includes("编辑群名与成员")).click()');
+  assert.equal(await ev(owner+'.value'),peer);
+  await toggle(peer);
+  assert.deepEqual(await ev('[...'+owner+'.options].map(o=>o.value).filter(Boolean)'),['kbot']);
+  await ev('document.querySelector("#form [name=charter]").value="整理结论"');
+  await click('save');
+  await until(()=>ev('document.getElementById("head").innerText.includes("整理结论")'),'公告修改未生效');
+  await until(async()=>String(await badge()).includes('KBot'),'继任群主徽章未更新');
+  assert.ok(await ev('document.getElementById("thread").innerText.includes("原群主已离开，群主已自动变更为 KBot")'));
 }
 async function verifyOffline(ev) {
   if (process.platform === 'win32') {
@@ -2280,6 +2371,9 @@ try {
     const { verifyManagedDesktop } = await import('./managed-live.mjs');
     await verifyManagedDesktop(ev,root);
   } else if (process.argv.includes('--debate')) await debate.verify(ev,until,baseUrl);
+  else if (process.argv.includes('--group-waves')) await verifyGroupWaves(ev);
+  else if (process.argv.includes('--room-mentions')) await verifyRoomMentions(ev);
+  else if (process.argv.includes('--room-owner')) await verifyRoomOwner(ev);
   else if (process.argv.includes('--handoffs')) await handoffs.verify(ev,until,baseUrl);
   else await verifyOffline(ev);
 } catch (e) {

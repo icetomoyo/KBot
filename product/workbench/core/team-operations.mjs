@@ -22,8 +22,8 @@ export function teamOperations({s,bot,active,queue,assignments,stop,drain,change
     changed();
     return {...result,id,bot:duty.bot};
   }
-  function notifyGroup(chat,sender,seq,targets) {
-    if(targets.length) enqueue(chat,{groupReply:{sender,seq,targets}},'等待'+targets.map(id=>bot(id).name).join('、')+'回应');
+  function notifyGroup(chat,sender,seq,targets,summarize) {
+    if(targets.length) enqueue(chat,{groupReply:{sender,seq,targets,summarize}},'等待'+targets.map(id=>bot(id).name).join('、')+'回应');
   }
   function status(ctx,viewer) {
     const supervisor=ctx.chat===viewer && viewer==='kbot' && !ctx.nested && !ctx.assignment && !ctx.duty && !ctx.synthesis && ctx.userInitiated!==false;

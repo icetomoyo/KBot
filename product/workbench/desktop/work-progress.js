@@ -143,3 +143,9 @@ export function liveWorkLog(block, live, messages, choices, drawSteps) {
   more.onclick = () => { choices.set(key,choices.get(key) === 'all' ? 'recent' : 'all'); paint(); };
   paint();
 }
+
+export function groupQueueText(queue, name) {
+  const status={pending:'待发言',running:'进行中',done:'已完成',failed:'失败',skipped:'已跳过'};
+  const roles={synthesizer:'收口',closer:'辩论收束'};
+  return '本轮发言队列 · '+queue.map(slot=>name(slot.bot)+(roles[slot.role]?' · '+roles[slot.role]:'')+'（'+status[slot.status]+'）').join(' · ');
+}
