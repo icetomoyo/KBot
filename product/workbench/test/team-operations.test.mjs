@@ -158,6 +158,31 @@ test('跨夏令时固定间隔按实际时刻核对日历和时段规则',async 
   await create('周日十点无交集',{kind:'schedule',frequency:'weekly',weekdays:[0],time:'10:00'});
 });
 
+test('远期夏令时交集验证后续同余候选的实际季节',async t=>{
+  const original=process.env.TZ;
+  process.env.TZ='America/New_York';
+  t.after(()=>{if(original===undefined) delete process.env.TZ; else process.env.TZ=original;});
+  let args;
+  const firstAt=+new Date(2026,0,31,9),interval=350*86400000;
+  const {app}=await setup(t,turn=>call(turn,'manage_duty',args),undefined,()=>firstAt-3600000);
+  const create=(goal,rule)=>{
+    args={action:'create',goal,triggers:[rule]};
+    return app.run({chat:'kbot',text:'安排 '+goal});
+  };
+  const rolling=await create('每五十周',{kind:'timer',seconds:interval/1000,firstAt});
+  assert.deepEqual([0,1,2,3,4,5].map(i=>new Date(firstAt+i*interval).getHours()),[9,9,9,9,9,9]);
+  assert.equal(firstAt+6*interval,+new Date(2031,10,1,10));
+  await assert.rejects(create('周六十点',{kind:'schedule',frequency:'weekly',weekdays:[6],time:'10:00'}),{code:'E_DUTY_ACTION'});
+  const other=await create('周六十点零一分',{kind:'schedule',frequency:'weekly',weekdays:[6],time:'10:01'});
+  app.toggleDuty({id:rolling,enabled:false});app.toggleDuty({id:other,enabled:false});
+  // The apparent UTC match repeats every 400 years in January, when New York
+  // is still on standard time. A sampled daylight offset alone proves nothing.
+  const step=563517;
+  assert.equal(firstAt+step*(604800000/27),+new Date(2426,0,31,9));
+  await create('冬季固定相位',{kind:'timer',seconds:step/1000,firstAt});
+  await create('实时时刻始终错开',{kind:'schedule',frequency:'weekly',weekdays:[6],time:'10:00'});
+});
+
 test('固定偏移时区仍能识别三年后才首次相遇的周排程',async t=>{
   const original=process.env.TZ;
   process.env.TZ='Asia/Shanghai';
