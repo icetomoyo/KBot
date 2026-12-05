@@ -92,6 +92,11 @@ async function execute(host,turn,instructions) {
     const {input}=await command('input.submit',{sessionId,...inputFor(turn.messages,resumed),...(prompt && {prompt})});
     const runId=input.runId;
     if (!runId) throw Error('Host 未启动本轮请求');
+    const guidance=turn.bindSteer?.({
+      session:sessionId,run:runId,
+      submit:async(requestId,text)=>(await client.call('input.submit',{sessionId,requestId,text,delivery:'steer',targetRunId:runId})).input,
+      read:async(sessionId,inputId)=>(await client.call('input.get',{sessionId,inputId})).input,
+    });
     const stop=()=>{void command('run.stop',{runId}).catch(()=>{});};
     turn.stop=stop;
     turn.signal?.addEventListener('abort',stop,{once:true});
@@ -106,6 +111,7 @@ async function execute(host,turn,instructions) {
         // The Host has bound this Run's tools before its first model iteration.
         if(view.activity?.runId===runId && view.activity.iteration?.current>0)turn.registered();
         for (const item of view.items) {
+          if (item.type==='user' && item.inputId) guidance?.delivered(item.inputId);
           if (item.runId!==runId) continue;
           if (!outputLimit && item.notice?.kind==='retry' && /output budget reached|max_tokens|output token limit/i.test(item.text)) {
             outputLimit=true;
@@ -170,6 +176,7 @@ async function execute(host,turn,instructions) {
     } finally {
       observation?.close();
       turn.signal?.removeEventListener('abort',stop);
+      await guidance?.close();
     }
   }));
 }

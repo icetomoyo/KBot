@@ -33,7 +33,7 @@ const allowed = new Set([
   'submit',
   'decide',
   'stop',
-  'removeQueued','resumeQueue',
+  'removeQueued','resumeQueue','steerQueued',
   'createDuty',
   'updateDuty',
   'toggleDuty',

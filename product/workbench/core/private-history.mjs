@@ -62,7 +62,7 @@ export function privateHistory({s,host,active,queue,parts,run,drain,prepareInput
     if(active.has(chat) || binding(chat)?.get()!==session) return;
     s.atomic(()=>{
       // Older workbenches saved no Host entry IDs. Match actual user/answer pairs on the active path.
-      const messages=s.all('SELECT seq,author,body FROM visible_messages WHERE chat=? ORDER BY seq',chat);
+      const messages=s.all('SELECT seq,author,body FROM visible_messages WHERE chat=? AND seq NOT IN (SELECT seq FROM branch_receipts) ORDER BY seq',chat);
       let pos=0;
       for(let i=0;i<path.length;i++) {
         const entry=path[i];
@@ -97,7 +97,7 @@ export function privateHistory({s,host,active,queue,parts,run,drain,prepareInput
   }
   async function change({chat,seq,choice,text,session:expected}) {
     const bound=binding(chat), session=bound?.get?.();
-    if(!session || session!==expected || active.has(chat) || queue.head(chat)) throw Error('请等待当前工作和排队任务结束后再操作');
+    if(!session || session!==expected || active.has(chat) || queue.list(chat).length) throw Error('请等待当前工作和排队任务结束后再操作');
     const task={turnId:randomUUID(),controller:new AbortController(),participants:new Set(),kind:'branch',started:Date.now()};
     active.set(chat,task);
     let next;

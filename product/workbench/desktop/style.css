@@ -1530,7 +1530,7 @@ aside > header {
   font-size: 12px;
   color: var(--text-secondary);
 }
-#messageQueue > div,
+#messageQueue header,
 #messageQueue li {
   display: flex;
   align-items: center;
@@ -1544,10 +1544,21 @@ aside > header {
   padding-left: 0;
 }
 #messageQueue li span {
+  flex: 1;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+#messageQueue button[data-queue-action^='steer-'] { color: var(--text-active); }
+#messageQueue section { padding: 4px 8px; }
+#messageQueue header { justify-content: flex-start; }
+#messageQueue header small { font-size: inherit; }
+#messageQueue header button { margin-left: auto; }
+.queue-guidance { border-inline-start: 3px solid var(--accent); border-radius: 4px; background: var(--accent-soft); }
+.queue-guidance strong, .steer-receipt { color: var(--text-active); }
+.queue-guidance strong::before, .steer-receipt::before { content: '↳ '; }
+.queue-guidance + .queue-ordinary { margin-top: 4px; }
+.steer-receipt { background: var(--accent-soft); border-radius: 4px; padding: 1px 6px; font-size: 11px; }
 #messageQueue button {
   font-size: inherit;
   flex: none;

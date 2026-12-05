@@ -36,6 +36,7 @@ import {hostIntegrations} from './host-integrations.mjs';
 import { integrationSettings } from './integration-settings.mjs';
 import { messageParts } from './message-parts.mjs';
 import { messageQueue } from './message-queue.mjs';
+import { queueSteering } from './queue-steering.mjs';
 import { randomUUID } from 'node:crypto';
 
 const clean = (s) => (typeof s === 'string' ? s.trim() : '');
@@ -94,6 +95,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   };
   const changed = () => event({ type: 'changed' });
   const queue = messageQueue(s);
+  const steering = queueSteering(s,queue,changed);
   const memories = botMemories(s,changed,auth.redact,clock);
   function resetEngine(adapter,key) {
     const id=key.chatId ?? key.botId;
@@ -111,6 +113,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   });
   const parts = messageParts(s);
   const host=engines.list().find(e=>e.id==='kodax')?.hostSettings;
+  const readSteer=host && (async(sessionId,inputId)=>(await host.query('input.get',{sessionId,inputId})).input);
   const packages=skillPackages(host?join(root,'kodax-host'):root,readablePathGuard(root,privatePaths));
   const legacy=integrationSettings(s,auth,extras);
   const integrations=host?hostIntegrations(auth,host,legacy,readablePathGuard(root,privatePaths)):legacy;
@@ -508,6 +511,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
           origin:scheduled?'duty':c.kind,duty:scheduled?.id,goal:text});
         const ctx = {
           chat: id,userSeq,
+          bindSteer: userSeq && !scheduled && !assignment && !synthesis && !groupReply && !fromSuggestion && !goalWake
+            ? control=>steering.bind(id,member.id,c.kind==='direct'?Number(userSeq):null,control) : undefined,
           onHostTurn: userSeq && !assignment && !scheduled && !synthesis && c.kind==='direct' ? receipt=>{ctx.hostTurn=receipt;} : undefined,
           workId: currentWork,
           assignment,synthesis,goalWake,groupReply:!!groupReply,userInitiated:!(scheduled||assignment||synthesis||fromSuggestion||groupReply||goalWake),
@@ -703,7 +708,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         id
       ),
       busyChats: [...live.keys()],
-      queue: queue.list(id),
+      queue: steering.list(id),
       ...modelSettings.snapshot(),
       pending: [...pending.values()]
         .filter((p) => p.chat === id)
@@ -870,7 +875,7 @@ async function mcpTools({server,refresh}){
     changed();
   }
   return {
-    ready:Promise.all([capabilities.ready,modelSettings.ready,integrations.ready,branches.recover().then(goals.recover)]),
+    ready:Promise.all([capabilities.ready,modelSettings.ready,integrations.ready,branches.recover().then(goals.recover),steering.recover(readSteer)]),
     setSkillEnabled:({botId,name,enabled})=>capabilities.update(botId,'skill',enabled?{add:[name]}:{remove:[name]}),
     setMcpEnabled:({botId,name,enabled})=>capabilities.update(botId,'mcp',enabled?{add:[name]}:{remove:[name]}),
     setBotCapabilities:({botId,kind,enabledNames})=>capabilities.update(botId,kind,{set:enabledNames}),
@@ -942,6 +947,7 @@ async function mcpTools({server,refresh}){
     snapshot,
     async desktopSnapshot(request='kbot') {
       const chat=typeof request==='string'?request:request.chat;
+      if (!active.has(chat)) await steering.recover(readSteer,chat);
       const skillBot=skillOwner({chat,actor:request.actor});
       const catalog=await skillsFor(skillBot);
       await branches.restore(chat);
@@ -1000,7 +1006,11 @@ async function mcpTools({server,refresh}){
       } else p.settle(allow === true);
     },
     stop,
-    removeQueued({chat,id}) { assignments.remove(chat,id); changed(); },
+    steerQueued:steering.steer,
+    removeQueued({chat,id}) {
+      if (steering.isGuiding(chat,id)) throw Error('这条引导已交给本轮，正在确认送达状态。');
+      assignments.remove(chat,id); changed();
+    },
     resumeQueue(chat) {
       if (active.has(chat)) throw Error('请等当前工作结束');
       queue.pause(chat,''); drain(chat); changed();

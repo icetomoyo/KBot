@@ -5,8 +5,11 @@ export function messageQueue(store) {
     id INTEGER PRIMARY KEY AUTOINCREMENT,chat TEXT REFERENCES chats(id) ON DELETE CASCADE,
     payload TEXT NOT NULL,preview TEXT NOT NULL,paused TEXT NOT NULL DEFAULT '');
     CREATE INDEX IF NOT EXISTS queued_by_chat ON queued_inputs(chat,id);
+    CREATE TABLE IF NOT EXISTS queued_steers(
+      id INTEGER PRIMARY KEY REFERENCES queued_inputs(id) ON DELETE CASCADE,
+      request TEXT UNIQUE NOT NULL, session TEXT NOT NULL, run TEXT NOT NULL, anchor INTEGER);
     UPDATE queued_inputs SET paused='重新打开后待继续' WHERE paused='';`);
-  const head = chat => store.one('SELECT id,paused FROM queued_inputs WHERE chat=? ORDER BY id LIMIT 1',chat);
+  const head = chat => store.one('SELECT id,paused FROM queued_inputs WHERE chat=? AND id NOT IN (SELECT id FROM queued_steers) ORDER BY id LIMIT 1',chat);
   return {
     head,
     add(chat,payload,preview,reason) {

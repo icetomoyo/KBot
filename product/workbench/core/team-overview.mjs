@@ -30,7 +30,7 @@ export function teamOverview({s,pending,active,live,clock,redact}) {
       w.id AS taskId,a.origin AS originChat,CASE WHEN q.paused<>'' THEN '已暂停' ELSE '排队中' END AS state
       FROM queued_inputs q JOIN chats c ON c.id=q.chat
       LEFT JOIN bot_work w ON w.id=json_extract(q.payload,'$.assignment.id')
-      LEFT JOIN work_assignments a ON a.id=w.id ORDER BY q.id`);
+      LEFT JOIN work_assignments a ON a.id=w.id WHERE q.id NOT IN (SELECT id FROM queued_steers) ORDER BY q.id`);
     queued.push(...s.all(`SELECT w.id,NULL AS queueId,w.chat,w.bot,w.id AS taskId,a.origin AS originChat,
       w.state,json_extract(a.waiting,'$.question') AS preview,'' AS paused FROM work_assignments a
       JOIN bot_work w ON w.id=a.id WHERE w.state='待补件' AND a.waiting IS NOT NULL ORDER BY w.started`));

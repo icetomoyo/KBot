@@ -537,6 +537,7 @@ export function turnRunner({ root, s, auth, active, live, goals, parts, integrat
         ? '返工已达上限，请调用 update_goal 将目标标记为 blocked，请用户决策。' : undefined : undefined,
       sessionBinding: ctx.assignment?.autonomous && !ctx.nested ? {get:()=>ctx.longGoal.session,forget:()=>{throw Error('子目标会话已失效');}} : engine.id==='kodax' && kind==='chat' ? s.sessionBinding(ctx.chat,b.id) : null,
       onHostTurn: kind==='chat' && !ctx.nested ? ctx.onHostTurn : undefined,
+      bindSteer: kind==='chat' && !ctx.nested ? ctx.bindSteer : undefined,
       assertHostPath,
       requestPermission:(interaction,signal,ask)=>permit.hostApproval({...ctx,signal},b,interaction,ask),
       assertPath,allowedMcp,currentCapabilities:kind=>capabilities.names(kind,b.id),skills:enabledSkills,

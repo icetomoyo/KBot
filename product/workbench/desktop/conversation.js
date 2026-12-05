@@ -114,6 +114,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     }
     thread.dataset.chat = c.id;
     const layouts = new Map(state.messageParts.map((p) => [p.seq, p.layout]));
+    const guided = new Set(state.replyLinks.filter(link=>link.kind==='guidance').map(link=>link.seq));
     thread.innerHTML = visible
       .map(
         (m) =>
@@ -128,6 +129,11 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       const m = visible[i], id = m.author;
       el.dataset.seq = m.seq;
       el.dataset.actor = id;
+      if (guided.has(m.seq)) {
+        const receipt=document.createElement('span');
+        receipt.className='steer-receipt'; receipt.textContent='本轮引导';
+        el.querySelector('small').append(receipt);
+      }
       const body = el.querySelector('.message-body'), previous = previousBodies.get(String(m.seq));
       if (previous?.messageSource === m.body && previous.messageStamp === m.stamp) body.replaceWith(previous);
       else {

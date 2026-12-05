@@ -25,6 +25,34 @@ async function fixture(t) {
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const send = (app,text,other) => app.submit({chat:'kbot',text,...other});
 
+test('引导没有抵达模型时保留为暂停的队列项，重开后也不自动重发',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'kbot-steer-dropped-'));
+  const entered=Promise.withResolvers(), finish=Promise.withResolvers();
+  let runs=0;
+  const engine={async runTurn(turn){
+    runs++;
+    const binding=turn.bindSteer({session:'session',run:'run',submit:async()=>({state:'queued'}),read:async()=>({state:'dropped'})});
+    entered.resolve();
+    await finish.promise;
+    await binding.close();
+    return '完成';
+  }};
+  let app=workbench({root,engine});
+  t.after(async()=>{finish.resolve();await app.close();await rm(root,{recursive:true,force:true});});
+  app.saveConnection({name:'local',model:'local',baseUrl:'http://127.0.0.1:1',protocol:'openai',apiKey:'fixture'});
+  const original=app.run({chat:'kbot',text:'原问题'});
+  await entered.promise;
+  send(app,'稍后补充');
+  const [item]=app.snapshot().queue;
+  await app.steerQueued({chat:'kbot',id:item.id,run:item.steerRun});
+  finish.resolve();await original;
+  assert.equal(app.snapshot().queue[0].paused,'引导未送达，待继续');
+  assert.deepEqual(app.snapshot().messages.map(m=>m.body),['原问题','完成']);
+  await app.close();app=workbench({root,engine});
+  assert.ok(app.snapshot().queue[0].paused);
+  assert.equal(runs,1);
+});
+
 test('排队按提交顺序只发送一次；可移除，其他私聊独立，过期停止键不影响下一轮',async t=>{
   const {app,calls} = await fixture(t);
   const peer = app.saveBot({name:'审阅员',mode:'ask-on-write'});

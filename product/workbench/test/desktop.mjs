@@ -205,6 +205,7 @@ const server = createServer(async (req, res) => {
   } else if (latest.role === 'tool' && history.findLast(m=>m.role==='user')?.content === '打开本地验收网页') {
     out = {content:'此轮答复没有内嵌引用。'};
   } else if (latest.content === '请先处理新指令') out = {content:'已单独处理新指令。'};
+  else if (groupRequest === '引导验收：先整理意见') out={content:'已按本轮补充调整。'};
   else if (latest.content === '请分别查证三项产品信息。') {
     out = {content:'我会分别核对发布记录、来源引用和支持平台。',tool_calls:topics.map((query,index)=>({
       index,id:'lookup-'+index,type:'function',function:{name:'web_search',arguments:JSON.stringify({query})}
@@ -1785,6 +1786,15 @@ async function verifyOffline(ev) {
   await until(()=>ev('!document.querySelector("#delta") && document.querySelector("#messageQueue").innerText.includes("继续队列") && [...document.querySelectorAll(".message.mine")].at(-1).innerText.includes("请先处理新指令")'), '新指令应独立发送，原队列继续暂停');
   await btn('#messageQueue button','继续队列');
   await until(()=>ev('!document.querySelector("#delta") && document.querySelector("#messageQueue").hidden && [...document.querySelectorAll("#thread .message[data-seq] .message-body")].at(-1)?.textContent.includes("已收到预算金额。")'), '队列未在用户继续后完成');
+  await send('检查命令审批');
+  await until(()=>ev('!!document.querySelector("#delta #decisions .decision-actions")'),'引导测试没有进入工具等待');
+  await invoke('submit',{chat:'kbot',text:'引导验收：先整理意见'});
+  await invoke('submit',{chat:'kbot',text:'这条留在普通队列'});
+  await btn('#messageQueue button','引导');
+  await until(()=>ev('document.querySelector(".queue-guidance")?.textContent.includes("先整理意见") && document.querySelector(".queue-ordinary")?.textContent.includes("这条留在普通队列")'),'本轮引导和普通队列未分开显示');
+  await btn('.queue-ordinary button','移除');
+  await btn('#decisions button','拒绝');
+  await until(()=>ev('!document.querySelector("#delta") && !!document.querySelector(".mine .steer-receipt") && document.querySelector("#thread .message:last-child .message-body")?.textContent.includes("已按本轮补充调整")'),'本轮送达后未展示引导标记或定版回答');
   await click('primaryBot');
   await invoke('saveBot',{...(await snapshot()).bots.find(b=>b.id==='kbot'),mode:'full-access'});
   const originalGroup = await invoke('createGroup',{title:'重复群验收',members:[ids.writer]});
