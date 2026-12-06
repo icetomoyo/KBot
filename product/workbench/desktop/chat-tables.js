@@ -4,7 +4,7 @@ let detailId = 0;
 const compact = /^(?:[+#−-]?\d[\d,.]*(?:%|％)?|[—–-]|[A-Za-z][A-Za-z0-9.+-]{0,13})$/u;
 const numeric = /^(?:[+#−-]?\d[\d,.]*(?:%|％)?|[—–-])$/u;
 
-function bindTable(table) {
+function prepareTable(table) {
   const wrap = document.createElement('div');
   wrap.className = 'chat-table-scroll';
   table.before(wrap);
@@ -27,6 +27,48 @@ function bindTable(table) {
     if (title.length <= 5 || /^[A-Za-z0-9★]{1,12}$/.test(title)) header.classList.add('table-short');
     else if (headers.length >= 5) header.classList.add('table-word-heading');
   }
+  return {headers,rows};
+}
+
+function syncOverflow(wrap) {
+  if (wrap.scrollWidth > wrap.clientWidth+1) {
+    wrap.tabIndex = 0;
+    wrap.setAttribute('role','region');
+    wrap.setAttribute('aria-label','可横向滚动的表格');
+  } else {
+    wrap.removeAttribute('tabindex');
+    wrap.removeAttribute('role');
+    wrap.removeAttribute('aria-label');
+  }
+}
+
+// Document previews keep every cell expanded for reading, finding and copying.
+export function previewTables() {
+  const observer = new ResizeObserver(entries => {
+    for (const {target} of entries) syncOverflow(target.closest('.chat-table-scroll'));
+  });
+  return {
+    reset: () => observer.disconnect(),
+    prepare(body) {
+      observer.disconnect();
+      for (const table of body.querySelectorAll('table')) {
+        const layout = prepareTable(table);
+        for (const row of layout?.rows || []) {
+          for (const cell of row.cells) {
+            if (compact.test(cell.textContent.trim())) cell.classList.add('table-short');
+          }
+        }
+        observer.observe(table.parentElement);
+        observer.observe(table);
+      }
+    }
+  };
+}
+
+function bindTable(table) {
+  const layout = prepareTable(table);
+  if (!layout) return;
+  const {headers,rows} = layout;
   const measurements = [];
   for (const [index,row] of rows.entries()) {
     row.classList.toggle('table-stripe',index % 2 === 1);
@@ -180,16 +222,7 @@ export function chatTables(thread) {
       if (state.size === size || !wrap.clientWidth) continue;
       state.size = size;
       state.measure?.();
-      const overflow = wrap.scrollWidth > wrap.clientWidth+1;
-      if (overflow) {
-        wrap.tabIndex = 0;
-        wrap.setAttribute('role','region');
-        wrap.setAttribute('aria-label','可横向滚动的表格');
-      } else {
-        wrap.removeAttribute('tabindex');
-        wrap.removeAttribute('role');
-        wrap.removeAttribute('aria-label');
-      }
+      syncOverflow(wrap);
     }
   }
   new ResizeObserver(sync).observe(thread);

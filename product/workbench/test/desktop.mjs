@@ -13,7 +13,7 @@ import JSZip from 'jszip';
 import {handoffFixture} from './desktop-handoffs.mjs';
 import {debateFixture} from './desktop-debate.mjs';
 import {questionReply,verifyQuestions} from './desktop-questions.mjs';
-import {reportRequest,report,verifyLayout} from './desktop-layout.mjs';
+import {reportRequest,report,previewReport,verifyLayout} from './desktop-layout.mjs';
 
 const liveTeam = process.argv.includes('--live-team');
 const resumeProfile = liveTeam && process.env.KBOT_TEAM_RESUME;
@@ -185,7 +185,7 @@ const server = createServer(async (req, res) => {
   } else if (groupRequest===reportRequest) {
     out={content:report};
   } else if (groupRequest==='保存本周简报') {
-    out=latest.role==='tool' ? {content:'已交付本周简报。'} : tool('write',{path:'本周简报.md',content:report});
+    out=latest.role==='tool' ? {content:'已交付本周简报。'} : tool('write',{path:'本周简报.md',content:previewReport});
   } else if (groupRequest==='整理附件展示样本') {
     const files=['batch.py','ctx.py','verify.py','collect.py','merge.py','count.py','check.py','附件日报.md'];
     out=latest.role==='tool' ? {content:'已交付附件日报.md。'} : {tool_calls:files.map((name,index)=>({

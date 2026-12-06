@@ -9,7 +9,7 @@ import { opensWithSystemApp, officeType } from './file-types.js';
 import { showPlan } from './work-plan.js';
 import { insertTopicDividers } from './chat-context.js';
 import { transcriptReader } from './transcript-reader.js';
-import { chatTables } from './chat-tables.js';
+import { chatTables, previewTables } from './chat-tables.js';
 import { enhanceReport } from './report-preview.js';
 import { createRichRenderer } from './markdown.mjs';
 import { $, esc, call, state, selected, action, notice, byId, botFace, avatar, chart, modeLabels, botEngine, botConnection, connectionReady, avatarState, syncActivityAvatars } from "./view-elements.js";
@@ -54,6 +54,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
   const renderMarkdown = createRichRenderer(window);
   const reader = transcriptReader($('thread'),action(value=>call('setReadingSize',value)));
   const syncTables = chatTables($('thread'));
+  const documentTables = previewTables();
   const dock=questionDock($('userQuestions'),{call,notice,schedule,botName:id=>byId(id)?.name || '同事'});
   function showActivity(label, phase = '', started, steps, helper, helperState = 'working') {
     const el = $('activity');
@@ -538,6 +539,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     if (!data) body.textContent='此格式暂无工作台预览。';
     else if (plainText) body.textContent = data.text;
     else body.replaceChildren(renderMarkdown(data.text, { html: /\.html?$/i.test(path), report: /\.(?:md|markdown)$/i.test(path) }));
+    documentTables.prepare(body);
     if (data?.more) body.append(document.createTextNode('… 文件较长，可用系统应用查看全文。'));
     if(!dialog.open) dialog.showModal();
     if (/\.(?:md|markdown)$/i.test(path)) void enhanceReport(body);
@@ -548,6 +550,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
   $('delivery').addEventListener('beforetoggle',event=>{
     if(event.newState!=='closed')return;
     previewRevision++;
+    documentTables.reset();
     $('deliveryBody').replaceChildren();
     delivery = null;
   });

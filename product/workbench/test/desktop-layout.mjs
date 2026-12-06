@@ -15,6 +15,15 @@ export const report = [
   '| InSync | #60 | 35 | `InSync-robotics/InSync` | 3 | Apache-2.0 |',
 ].join('\n');
 
+export const previewReport = [
+  '## 推理强度档位',
+  '| 模型 | 有无 high 档 | 默认档 | 官方对 high 的描述 | 关闭思考 | 出处 |',
+  '|---|---|---|---|---|---|',
+  '| GLM-5.4 | 有 | `max` | `high` 增强思考，`max` 深度思考 | 不可（报错） | 迁移清单 |',
+  '| deepseek-flash | 有 | `high` | 简单任务使用 high，复杂任务使用 max | 可 | 日志 |',
+  '',report,
+].join('\n');
+
 export async function verifyLayout(ev, until, baseUrl) {
   const call = (method, args) => ev('window.kbot.call('+JSON.stringify(method)+','+JSON.stringify(args)+')');
   const click = selector => ev('document.querySelector('+JSON.stringify(selector)+').click()');
@@ -91,6 +100,22 @@ export async function verifyLayout(ev, until, baseUrl) {
   await send('保存本周简报');
   await until(() => ev('document.querySelector("#thread .file")?.innerText.includes("本周简报.md")'), '未交付简报');
   await until(() => ev('!document.querySelector("#delta")'), '简报回合尚未结束');
+  await click('#thread .file');
+  await until(()=>ev('document.getElementById("delivery").open && !!document.querySelector("#deliveryBody .chat-table-wide")'),'交付预览未启用宽表布局');
+  const nativeWidth=await ev('innerWidth');
+  assert.ok((await rectangle('#delivery')).width >= Math.min(920,nativeWidth*.92),'宽表没有获得额外阅读宽度');
+  const intact=()=>ev(`[...document.querySelectorAll('#deliveryBody table:first-of-type th:nth-child(3), #deliveryBody tbody tr:first-child td:nth-child(3) code')].filter(el=>['默认档','max'].includes(el.textContent)).map(el=>{const range=document.createRange();range.selectNodeContents(el);return range.getClientRects().length})`);
+  assert.deepEqual(await intact(),[1,1],'表头或短代码被拆行');
+  await ev.capture('delivery-table-wide','#delivery');
+  await ev.viewport(390,700);
+  await until(()=>ev('document.querySelector("#deliveryBody .chat-table-wide").tabIndex===0'),'窄屏表格未提供键盘滚动');
+  assert.deepEqual(await intact(),[1,1]);
+  assert.ok(await ev('document.querySelector("#delivery").scrollWidth<=document.querySelector("#delivery").clientWidth+1'),'表格撑宽了整个预览');
+  await ev('document.querySelector("#deliveryBody .chat-table-wide").scrollLeft=100');
+  assert.ok(await ev('document.querySelector("#deliveryBody .chat-table-wide").scrollLeft>0'));
+  assert.ok(await ev('!!document.querySelector("#deliveryBody a[href]").checkVisibility() && !document.querySelector("#deliveryBody .table-expand")'),'文件预览应保留全文和链接');
+  await click('#closeDelivery');
+  await ev.screen(false);
   const gap = () => ev('(()=>{const t=document.querySelector("#thread");return t.scrollHeight-t.clientHeight-t.scrollTop})()');
   const frames = () => ev('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))))');
   await frames();

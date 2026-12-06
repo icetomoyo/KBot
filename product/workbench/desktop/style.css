@@ -1143,7 +1143,7 @@ aside > header {
   background: var(--table-stripe);
 }
 .chat-table-scroll { container-type: inline-size; overflow-x: auto; margin: .75em 0; }
-.message-body:has(> .chat-table-wide) { overflow: visible; }
+#thread .message-body:has(> .chat-table-wide) { overflow: visible; }
 .chat-table-wide { width: calc(100% + var(--table-extra, 0px)); }
 .chat-table-scroll > table { margin: 0; }
 .chat-table-wide > table { width: 100%; }
@@ -2474,9 +2474,16 @@ dialog header {
 #delivery {
   width: min(760px, 92vw);
 }
+#delivery:has(.chat-table-wide) {
+  width: min(960px, 94vw);
+}
+#delivery .chat-table-wide td:not(.table-short) {
+  min-inline-size: 7.5em;
+}
 #delivery header {
   position: sticky;
   top: 0;
+  z-index: 1;
   background: var(--bg-elevated);
 }
 #deliveryBody {
