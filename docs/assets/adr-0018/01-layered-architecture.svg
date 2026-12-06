@@ -185,8 +185,8 @@
   <rect x="798" y="604" width="234" height="110" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-dasharray="4 3"/>
   <rect x="810" y="614" width="76" height="18" rx="5" fill="#475569"/>
   <text x="848" y="627" text-anchor="middle" class="font badge-text" fill="#ffffff">远期按需</text>
-  <text x="810" y="652" class="font card-title">auto 裁判富上下文</text>
-  <text x="810" y="672" class="font card-body">当前先由 KBot tool:before</text>
-  <text x="810" y="690" class="font card-body">反查控件 + 高危直出 handoff</text>
-  <text x="810" y="707" class="font card-body">实测需要再补 reviewContext</text>
+  <text x="810" y="652" class="font card-title">工具自描述目标（纯文本）</text>
+  <text x="810" y="672" class="font card-body">由工具描述本次目标（不带图）</text>
+  <text x="810" y="690" class="font card-body">同步覆盖 host_tool 借出工具</text>
+  <text x="810" y="707" class="font card-body">F178 防循环待实测证据再议</text>
 </svg>

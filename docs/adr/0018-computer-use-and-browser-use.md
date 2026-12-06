@@ -112,9 +112,9 @@ KBot 作为运行在用户本机 PC 上的个人数字同事工作台，目前�
   - **Run 级暂停/恢复与一等 `handoff` 交互（`FEATURE_326`）**：
     - 主动接管：`run.pause({ runId, reason? })` 在原子工具边界软挂起（不误杀在途工具，暂停 `maxDurationMs` 计时），`run.resume({ runId, note?, attachments?, localAttachments?, leases? })` 携人类备注与最新画面续跑同一 Run；
     - 被动接管：`interaction.kind = 'handoff'`，同时支持 `StructuredToolResult.handoff` 与 `tool:before` 返回 `{ decision: 'handoff', ... }`（优先级 `block > handoff > ask > allow`，被拦截工具绝不执行亦不自动重放），支持 Host 冷重启持久化与原 `interactionId` 还原。
-- **收归 KBot 驱动层与远期按需观察项**：
-  - **防死循环停滞检测**收归 KBot 驱动层自研（感知哈希 pHash 屏蔽任务栏时钟噪声 + DOM 结构对比，超阈值直接触发 `StructuredToolResult.handoff`），比放在通用 SDK 核心更精准。
-  - **`auto[llm]` 裁判语义补充**：优先通过 KBot 侧「工具 Schema 语义字段 + `tool:before` 实时 `elementFromPoint` 反查 + 高危直出 `handoff`/`ask`」覆盖主体场景；仅在后续实测 `auto[llm]` 对自绘老旧软件误判偏高时，再向上游提最小接口（如 `tool:before` 附带 `reviewContext` 透传给内置 `auto` 裁判）。
+- **收归 KBot 驱动层与远期上游对齐结论**：
+  - **防死循环停滞检测**：先在 KBot 驱动层基于感知哈希（pHash，排除任务栏时钟噪声）与 DOM 对比判断变化，无变化时在 `ToolResult` 文字中明确写明“画面/DOM 无变化”，连续卡死时直接触发 `StructuredToolResult.handoff`；后续待收集到真实 GUI 循环记录后，再与上游现有防死循环层（`F178`）对齐是否需要补充结构化 `unchanged` 信号。
+  - **`auto[llm]` 裁判目标描述**：优先通过 KBot 侧「工具 Schema 语义字段 + `tool:before` 实时 `elementFromPoint` 反查 + 高危直出 `handoff`/`ask`」覆盖主体场景；上游已对齐远期增强方向为**由工具自身描述本次调用的目标（纯文本、不带图、不走 `tool:before` 透传，并同步覆盖 `host_tool` 借出工具）**，当前不阻塞 KBot 一期开工。
 
 ---
 
