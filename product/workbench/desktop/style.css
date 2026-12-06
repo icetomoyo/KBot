@@ -997,6 +997,23 @@ aside > header {
 .message.system {
   color: var(--status-warn-text);
 }
+.duty-decision-card {
+  max-width: 40rem;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-panel);
+  color: var(--text);
+  text-align: start;
+  white-space: pre-wrap;
+}
+.decision-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 2px 14px; }
+.decision-heading span, .duty-decision-card summary { color: var(--text-muted); font-size: 0.88em; }
+.message-body .duty-decision-card p { margin: 4px 0; }
+.message-body .duty-decision-card > details { margin: 4px 0 0; padding: 0; border: 0; background: transparent; }
+.message-body .duty-decision-card summary { font-weight: 400; }
+.duty-decision-card details[open] > strong { display: block; margin-top: 6px; }
+.duty-decision-card details p { color: var(--text-secondary); }
 .message:not(.mine):not(.system) .message-body {
   margin-left: var(--reply-indent);
 }

@@ -13,6 +13,34 @@ import { chatTables } from './chat-tables.js';
 import { enhanceReport } from './report-preview.js';
 import { createRichRenderer } from './markdown.mjs';
 import { $, esc, call, state, selected, action, notice, byId, botFace, avatar, chart, modeLabels, botEngine, botConnection, connectionReady, avatarState, syncActivityAvatars } from "./view-elements.js";
+
+function decisionCard({topic,question,body,label,description,continuing}) {
+  const card=document.createElement('section');
+  card.className='duty-decision-card';
+  const title=document.createElement('strong'), status=document.createElement('span');
+  title.textContent=topic;
+  status.textContent=continuing?'已提交续办':'已结案';
+  const heading=document.createElement('div');
+  heading.className='decision-heading';
+  heading.append(title,status);
+  const choice=document.createElement('p');
+  choice.textContent='你的选择：'+label;
+  const details=document.createElement('details'), summary=document.createElement('summary');
+  summary.textContent='查看问题与依据';
+  const original=document.createElement('strong'), evidence=document.createElement('p');
+  original.textContent=question;
+  evidence.textContent=body;
+  details.append(summary,original);
+  if(description){
+    const scope=document.createElement('p');
+    scope.textContent='所选范围：'+description;
+    details.append(scope);
+  }
+  details.append(evidence);
+  card.append(heading,choice,details);
+  return card;
+}
+
 export function conversationView({editor, panel, openSettings, schedule, checkImageInput}) {
   const authorSize = 56;
   const historicalName=id=>byId(id)?.name ?? state.deletedBotNames[id];
@@ -116,7 +144,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     const visible = state.messages.filter(m => !folded.has(m.seq));
     const thread = $('thread'), sameChat = thread.dataset.chat === c.id;
     const position = sameChat ? reader.capture() : null;
-    const tableFocus = sameChat && document.activeElement.closest('.chat-table-scroll') && document.activeElement;
+    const bodyFocus = sameChat && document.activeElement.closest('.chat-table-scroll, .duty-decision-card') && document.activeElement;
     reader.setSize(state.readingSize);
     if (!sameChat) reader.close();
     const focused = thread.dataset.chat === c.id && document.activeElement.closest('#delta .live-worklog');
@@ -133,6 +161,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     thread.dataset.chat = c.id;
     const layouts = new Map(state.messageParts.map((p) => [p.seq, p.layout]));
     const guided = new Set(state.replyLinks.filter(link=>link.kind==='guidance').map(link=>link.seq));
+    const decisions = new Map(state.replyLinks.filter(link=>link.kind==='duty_decision').map(link=>[link.seq,link.ref]));
     const content = $('threadContent');
     content.innerHTML = visible
       .map(
@@ -140,7 +169,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
           '<div class="message ' +
           (m.author === 'user' ? 'mine' : m.author === 'system' ? 'system' : '') +
           '"><small>' +
-          esc(m.author === 'user' ? '你' : historicalName(m.author) || '工作台') +
+          esc(decisions.has(m.seq) ? '职责决定' : m.author === 'user' ? '你' : historicalName(m.author) || '工作台') +
           '</small><div class="message-body"></div></div>'
       )
       .join('');
@@ -159,7 +188,8 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         body.messageSource = m.body;
         body.messageStamp = m.stamp;
         const layout = layouts.get(m.seq);
-        if (id === 'user' && layout?.some((p) => typeof p !== 'string')) {
+        if (decisions.has(m.seq)) body.append(decisionCard(JSON.parse(decisions.get(m.seq))));
+        else if (id === 'user' && layout?.some((p) => typeof p !== 'string')) {
           body.append(messageWithRefs(layout, (p, pos) => editor.chip(p, false, action(async (ref) => {
             if (ref.kind === 'image') openImage(ref.label, await call('messageImage', { chat: c.id, seq: m.seq, pos }), ref.sourcePath);
             else if (ref.kind==='file' && officeType(ref.value)) await showDelivery(c.id,ref.value);
@@ -448,7 +478,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       (live && waiting ? content : d).append(el);
     }
     syncTables();
-    if (tableFocus?.isConnected) tableFocus.focus({preventScroll:true});
+    if (bodyFocus?.isConnected) bodyFocus.focus({preventScroll:true});
     reader.search();
     reader.restore(position);
   }

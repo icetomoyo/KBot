@@ -86,9 +86,6 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     'CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY,v TEXT); CREATE TABLE IF NOT EXISTS suggestions(duty TEXT,topic TEXT,chat TEXT,bot TEXT,body TEXT,state TEXT,PRIMARY KEY(duty,topic)); CREATE TABLE IF NOT EXISTS files(chat TEXT,path TEXT,PRIMARY KEY(chat,path));'
   );
   initSuggestionForms(s);
-  s.db.exec(
-    'CREATE TABLE IF NOT EXISTS reply_links(seq INTEGER REFERENCES messages(seq) ON DELETE CASCADE,kind TEXT,ref TEXT,PRIMARY KEY(seq,kind,ref))'
-  );
   s.run("UPDATE delegations SET status='中断' WHERE status='进行中'");
   s.db.exec('CREATE TABLE IF NOT EXISTS inflight(chat TEXT PRIMARY KEY,bot TEXT,action TEXT,input INTEGER,requestedActor TEXT)');
   s.db.exec(
@@ -423,7 +420,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       }) || bot(members[0])
     );
   }
-  async function run({ chat: id, actor, text, scheduled, prepared, queuedId, assignment, synthesis, groupReply, fromSuggestion,dutyDecision,fromComposer,goalWake,first,receipts,retrySeq,guidedRetry }) {
+  async function run({ chat: id, actor, text, scheduled, prepared, queuedId, assignment, synthesis, groupReply, fromSuggestion,dutyDecision,decisionPreview,fromComposer,goalWake,first,receipts,retrySeq,guidedRetry }) {
     const c = chat(id);
     if (!c) throw Error('找不到对话');
     const members = JSON.parse(c.members),
@@ -441,7 +438,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     if (!groupReply) connection(b);
     const controller = new AbortController();
     const turnId = randomUUID();
-    const goal = auth.redact(scheduled?.goal || assignment?.goal || address || '').trim().split(/\r?\n/,1)[0].slice(0,200);
+    const goal = auth.redact(scheduled?.goal || assignment?.goal || decisionPreview || address || '').trim().split(/\r?\n/,1)[0].slice(0,200);
     const finished=Promise.withResolvers();
     const reviewOnStop=!!scheduled?.recovery || ['执行中','已完成'].includes(scheduled?.state);
     active.set(id, { controller, finished:finished.promise, turnId, goal, duty: scheduled?.id, reviewOnStop, assignment:assignment?.id, participants: new Set([actor]) });
@@ -483,6 +480,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
             s.run('UPDATE retry_notices SET replaced=1 WHERE input=?',retrySeq);
           } else if (groupReply) userSeq=groupReply.seq;
           else if (!synthesis) userSeq = s.append(id, assignment?.issuer || (fromSuggestion || goalWake && !first?'system':'user'), text).lastInsertRowid;
+          if (dutyDecision) s.run("INSERT INTO reply_links VALUES(?,'duty_continuation',?)",userSeq,decisionPreview);
           if (prepared && !retrySeq) parts.save(userSeq, prepared);
           if(fromComposer)chatStatus.sent(id);
           s.run('INSERT INTO inflight(chat,bot,action,input,requestedActor) VALUES(?,?,?,?,?)',
@@ -601,7 +599,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         if(debate?.closing) closingRecorded=true;
         const speakerRoute = routeInfo && {...routeInfo, speaker:member.name,...(debate && {round,rounds:debateRounds})};
         const currentWork = scheduled?.workId || assignment?.id || work.start({id:speakerWork,chat:id,bot:member.id,
-          origin:scheduled?'duty':c.kind,duty:scheduled?.id,goal:text});
+          origin:scheduled?'duty':c.kind,duty:scheduled?.id,goal:decisionPreview || text});
         openWork.add(currentWork);
         const ctx = {
           chat: id,userSeq,speakerWork,guidedRetry,
@@ -971,7 +969,8 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       // Queues written before source tracking used this fixed prefix for accepted suggestions.
       const fromSuggestion=payload.fromSuggestion ?? (typeof payload.text==='string' && payload.text.startsWith('同意继续办理这项建议：'));
       const input = prepareInput({...payload,chat},catalog,payload.dutyDecision);
-      void run({...input,queuedId:first.id,assignment:payload.assignment,synthesis:payload.synthesis,fromSuggestion,dutyDecision:payload.dutyDecision}).catch(e => {
+      void run({...input,queuedId:first.id,assignment:payload.assignment,synthesis:payload.synthesis,fromSuggestion,dutyDecision:payload.dutyDecision,
+        decisionPreview:payload.dutyDecision ? first.preview : undefined}).catch(e => {
         // Errors before claiming the head need an explicit retry. Later errors
         // already paused the remaining messages in the turn's catch block.
         if (queue.head(chat)?.id === first.id) pause(e);

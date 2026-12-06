@@ -7,7 +7,8 @@ export function chatState(s,changed,displayText,safeText,clock) {
   }
   function rows() {
     return s.all(`SELECT c.*,p.chat IS NOT NULL AS pinned,p.position AS pinPosition,
-      m.stamp AS lastMessageAt,m.body,COALESCE(r.markedUnread,0) AS markedUnread,
+      m.stamp AS lastMessageAt,COALESCE('你的选择：'||json_extract(decision.ref,'$.label')||' · '||json_extract(decision.ref,'$.topic'),m.body) AS body,
+      COALESCE(r.markedUnread,0) AS markedUnread,
       COALESCE(d.preview,'') AS draftPreview,
       (SELECT COUNT(*) FROM visible_messages v WHERE v.chat=c.id AND v.seq>COALESCE(r.lastReadSeq,0)
         AND v.author<>'user') AS unreadCount
@@ -15,6 +16,7 @@ export function chatState(s,changed,displayText,safeText,clock) {
       LEFT JOIN chat_read_state r ON r.chat=c.id
       LEFT JOIN chat_drafts d ON d.chat=c.id
       LEFT JOIN visible_messages m ON m.seq=(SELECT seq FROM visible_messages WHERE chat=c.id ORDER BY stamp DESC,seq DESC LIMIT 1)
+      LEFT JOIN reply_links decision ON decision.seq=m.seq AND decision.kind='duty_decision'
       WHERE c.id NOT IN (SELECT id FROM archived_bots)
       ORDER BY pinned DESC,p.position ASC,CASE WHEN p.chat IS NOT NULL THEN c.rowid END DESC,m.stamp DESC,m.seq DESC,c.rowid DESC`)
       .map(({body,...c})=>({...c,pinned:!!c.pinned,markedUnread:!!c.markedUnread,

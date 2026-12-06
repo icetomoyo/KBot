@@ -5,6 +5,8 @@ const question='本次先做哪一步？';
 const scope='是否指定额外范围？';
 
 export function questionReply(latest, user, tool) {
+  if(typeof user==='string' && user.includes('按用户回答续办本次建议。') && user.includes('"value":"draft"'))
+    return {content:'已按所选范围起草巡检规则。'};
   if(typeof user==='string' && user.includes('职责目标：桌面标签巡检')){
     return latest.role==='tool'?{content:'巡检结束，规则建议已登记。'}:tool('duty_submit_suggestion',{
       topic:'巡检规则',body:'有两处仓库只有未跟踪文件。',question:'下一轮使用哪条巡检规则？',
@@ -55,6 +57,11 @@ export async function verifyQuestions(ev,until,baseUrl) {
     const s=await api('snapshot',bot);
     return s.questions[0]?.id===first.id && !s.suggestions.some(p=>p.duty===duty) && !s.queue.length;
   },'结案影响了另一道待答题或启动了续办');
+  await until(()=>ev('document.querySelector(".duty-decision-card")?.innerText.includes("你的选择：维持现状")'),'决定没有显示所选答案');
+  assert.equal(await ev('document.querySelector(".duty-decision-card").innerText.includes("已结案")'),true);
+  assert.equal(await ev('document.querySelector(".duty-decision-card details").open'),false);
+  await ev('document.querySelector(".duty-decision-card summary").click()');
+  assert.ok(await ev('document.querySelector(".duty-decision-card").innerText.includes("有两处仓库只有未跟踪文件。")'));
   await open('openTeamCenter');
   await until(()=>ev('(()=>{const button=document.querySelector("#teamCenter [data-kind=question] [data-action=answer]");if(!button?.getClientRects().length)return false;button.click();return true})()'),'总控无法定位原题');
   await until(()=>ev('document.querySelector("#userQuestions").getClientRects().length && document.querySelector("#userQuestions").innerText.includes('+JSON.stringify(scope)+')'),'返回后没有保留题号');
@@ -70,4 +77,26 @@ export async function verifyQuestions(ev,until,baseUrl) {
   },'原 Run 没有收到具体选项和未答项');
   const snapshot=await api('snapshot',bot);
   assert.ok(snapshot.messages.some(m=>m.author==='system' && m.body.includes('先核对标签')));
+  const next=await api('createDuty',{bot,chat:bot,kind:'timer',seconds:3600,goal:'桌面标签巡检复核'});
+  await api('runDuty',next);
+  await until(()=>ev('document.querySelector("#userQuestions input[type=radio]")?.getClientRects().length'),'续办选项未出现');
+  await ev('document.querySelector("#userQuestions input[type=radio]").click()');
+  await button('提交决定');
+  await until(()=>ev('document.getElementById("threadContent").innerText.includes("已按所选范围起草巡检规则。")'),'续办回合未收到原始选择');
+  const thread=await ev('document.getElementById("threadContent").innerText');
+  assert.match(thread,/已提交续办/);
+  assert.doesNotMatch(thread,/按用户回答续办本次建议|"value":"draft"/);
+  assert.equal(await ev('document.querySelectorAll(".duty-decision-card").length'),2);
+  await ev.capture('duty-decision-history');
+  const before=(await api('snapshot',bot)).messages.at(-1).seq;
+  await until(()=>ev('(()=>{const b=document.querySelector("#threadContent .message:last-child .branch-action:enabled");if(b?.textContent!=="重试")return false;b.click();return true})()'),'续办回复没有重试入口');
+  await until(async()=>{
+    const s=await api('snapshot',bot);
+    return s.messages.at(-1)?.seq>before && s.messages.at(-1).body==='已按所选范围起草巡检规则。';
+  },'重试后没有按原选择完成续办');
+  const retried=await api('snapshot',bot);
+  assert.ok(retried.messages.every(m=>!m.body.includes('按用户回答续办本次建议。')));
+  assert.equal(retried.replyLinks.filter(l=>l.kind==='duty_decision').length,2);
+  await until(()=>ev('(()=>{const b=[...document.querySelectorAll("#threadContent .message:last-child .branch-action:enabled")].find(b=>b.textContent==="‹");if(!b)return false;b.click();return true})()'),'续办重试后未提供原回复入口');
+  await until(async()=>(await api('snapshot',bot)).messages.at(-1)?.seq===before,'切换后没有恢复原续办回复');
 }

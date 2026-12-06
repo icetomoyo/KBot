@@ -22,6 +22,7 @@ export function openStore(root) {
       chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
       kodax_session_id TEXT NOT NULL UNIQUE);
     CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY,chat TEXT REFERENCES chats(id),author TEXT,body TEXT,stamp INTEGER);
+    CREATE TABLE IF NOT EXISTS reply_links(seq INTEGER REFERENCES messages(seq) ON DELETE CASCADE,kind TEXT,ref TEXT,PRIMARY KEY(seq,kind,ref));
     CREATE TABLE IF NOT EXISTS branch_turns(
       seq INTEGER PRIMARY KEY REFERENCES messages(seq) ON DELETE CASCADE,
       reply INTEGER NOT NULL REFERENCES messages(seq) ON DELETE CASCADE,
@@ -37,14 +38,16 @@ export function openStore(root) {
       actor TEXT, replaced INTEGER NOT NULL DEFAULT 0);
     CREATE INDEX IF NOT EXISTS retry_notices_input ON retry_notices(input);
     BEGIN IMMEDIATE;
-    ${oldMessagesView && !oldMessagesView.sql.includes('archived_receipt_sessions')?'DROP VIEW IF EXISTS visible_messages;':''}
-    CREATE VIEW IF NOT EXISTS visible_messages AS SELECT m.* FROM messages m WHERE NOT EXISTS
+    ${oldMessagesView && !oldMessagesView.sql.includes('current_branch_messages')?'DROP VIEW visible_messages;':''}
+    CREATE VIEW IF NOT EXISTS current_branch_messages AS SELECT m.* FROM messages m WHERE NOT EXISTS
       (SELECT 1 FROM branch_turns t WHERE t.visible=0 AND (t.seq=m.seq OR t.reply=m.seq)) AND m.seq NOT IN (SELECT seq FROM abandoned_branch_rows)
       AND NOT EXISTS(SELECT 1 FROM retry_notices n WHERE n.seq=m.seq AND n.replaced=1)
       AND NOT EXISTS(SELECT 1 FROM branch_receipts r WHERE r.seq=m.seq AND
         (r.session IS NOT COALESCE((SELECT kodax_session_id FROM kodax_sessions WHERE chat=m.chat),
                                    (SELECT session FROM archived_receipt_sessions WHERE chat=m.chat))
         OR EXISTS(SELECT 1 FROM branch_turns t WHERE t.seq=r.anchor AND t.visible=0)));
+    CREATE VIEW IF NOT EXISTS visible_messages AS SELECT m.* FROM current_branch_messages m WHERE NOT EXISTS
+      (SELECT 1 FROM reply_links l WHERE l.seq=m.seq AND l.kind='duty_continuation');
     COMMIT;
     CREATE INDEX IF NOT EXISTS branch_replies ON branch_turns(reply);
     CREATE INDEX IF NOT EXISTS messages_chat_latest ON messages(chat,stamp DESC,seq DESC);

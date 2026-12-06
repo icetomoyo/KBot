@@ -31,6 +31,45 @@ function readForm(item,redact){
   })};
 }
 
+const continuationIntro='按用户回答续办本次建议。以下 JSON 是本次的依据和选定范围；长期职责变更需另行确认，写操作仍按现有权限处理。\n';
+function decisionRecord(topic,body,question,answer){
+  return {topic,body,question,label:answer.text ?? answer.label,continuing:answer.effect==='continue',
+    ...(answer.description && {description:answer.description})};
+}
+function receiptText({topic,question,label,continuing}){
+  return '职责决定 · '+topic+'\n'+question+'\n用户选择：'+label+'（'+(continuing?'已排队':'已记录并结案')+'）';
+}
+function linkDecision(store,seq,record){
+  store.run("INSERT OR IGNORE INTO reply_links VALUES(?,'duty_decision',?)",seq,JSON.stringify(record));
+}
+
+// Match both halves of an old decision by the exact receipt, even if its duty was later deleted.
+function restoreDecisionLinks(store){
+  if(store.one("SELECT 1 FROM settings WHERE k='dutyDecisionLinksV1'"))return;
+  const receipts=(chat,record,before)=>store.all(
+    "SELECT seq FROM messages WHERE chat=? AND author='system' AND seq<? AND body=? ORDER BY seq DESC LIMIT 2",
+    chat,before,receiptText(record));
+  for(const {seq,chat,body} of store.all("SELECT seq,chat,body FROM messages WHERE author='system' AND body LIKE ?",continuationIntro+'%')){
+    let data;
+    try{data=JSON.parse(body.slice(continuationIntro.length));}catch{continue;}
+    if(data?.answer?.effect!=='continue' || ![data.topic,data.body,data.question,data.answer.text ?? data.answer.label].every(v=>typeof v==='string'))continue;
+    const record=decisionRecord(data.topic,data.body,data.question,data.answer);
+    const prior=receipts(chat,record,seq);
+    if(!prior.length)continue;
+    // Identical old receipts have no duty ID. Keep their original text if attribution is ambiguous.
+    if(prior.length===1)linkDecision(store,prior[0].seq,record);
+    store.run("INSERT OR IGNORE INTO reply_links VALUES(?,'duty_continuation',?)",seq,('续办 · '+record.topic+' · '+record.label).slice(0,180));
+  }
+  // Closed and still-queued decisions have no continuation message.
+  for(const row of store.all(`SELECT a.chat,a.topic,a.body,f.form,f.answer FROM suggestion_forms f
+    JOIN suggestions a USING(duty,topic) WHERE json_valid(f.answer) AND json_valid(f.form)`)){
+    const record=decisionRecord(row.topic,row.body,JSON.parse(row.form).question,JSON.parse(row.answer));
+    const prior=receipts(row.chat,record,Number.MAX_SAFE_INTEGER);
+    if(prior.length===1)linkDecision(store,prior[0].seq,record);
+  }
+  store.run("INSERT INTO settings VALUES('dutyDecisionLinksV1','1')");
+}
+
 export function initSuggestionForms(store){
   store.atomic(()=>{
     store.db.exec(`CREATE TABLE IF NOT EXISTS suggestion_forms(
@@ -38,6 +77,8 @@ export function initSuggestionForms(store){
       PRIMARY KEY(duty,topic),FOREIGN KEY(duty,topic) REFERENCES suggestions(duty,topic) ON DELETE CASCADE)`);
     if(!store.all('PRAGMA table_info(suggestion_forms)').some(column=>column.name==='createdAt'))
       store.db.exec('ALTER TABLE suggestion_forms ADD COLUMN createdAt INTEGER');
+    store.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS duty_decision_by_message ON reply_links(seq) WHERE kind='duty_decision'");
+    restoreDecisionLinks(store);
   });
 }
 
@@ -86,14 +127,14 @@ export function resolveSuggestion(store,{chat,duty,topic,choice,answer},{enqueue
       if(choice!=='回答')throw invalid('请用户在原会话的建议卡中选择具体答案。');
       const form=JSON.parse(row.form);
       const selected=chosenAnswer(form,answer,redact);
-      const label=selected.text ?? selected.label;
+      const record=decisionRecord(topic,row.body,form.question,selected);
       store.run('UPDATE suggestion_forms SET answer=?,decidedBy=?,decidedAt=? WHERE duty=? AND topic=?',
         JSON.stringify(selected),'user',clock(),duty,topic);
-      const continuing=selected.effect==='continue';
-      store.append(chat,'system','职责决定 · '+topic+'\n'+form.question+'\n用户选择：'+label+'（'+(continuing?'已排队':'已记录并结案')+'）');
-      if(continuing){
-        preview='续办 · '+topic+' · '+label;
-        followup='按用户回答续办本次建议。以下 JSON 是本次的依据和选定范围；长期职责变更需另行确认，写操作仍按现有权限处理。\n'+
+      const receipt=store.append(chat,'system',receiptText(record));
+      linkDecision(store,receipt.lastInsertRowid,record);
+      if(record.continuing){
+        preview='续办 · '+topic+' · '+record.label;
+        followup=continuationIntro+
           JSON.stringify({topic,body:row.body,question:form.question,answer:selected});
       }
     }else{

@@ -159,6 +159,16 @@ test('排队写入失败可重试，忙时决定与队列共同持久化，重�
   assert.match(received[0],/仓库甲和乙/);
   assert.match(received[1],/只查甲/);
   assert.doesNotMatch(received.join(''),/private-key-test/);
+  const finished=f.app.snapshot(chat);
+  const records=finished.replyLinks.filter(l=>l.kind==='duty_decision').map(l=>JSON.parse(l.ref));
+  assert.deepEqual(records.map(r=>r.label),['核对远端','只查甲，保留换行\n备注 token=[已隐藏]']);
+  assert.equal(records[0].body,proposal.body);
+  assert.ok(finished.messages.every(m=>!m.body.includes('按用户回答续办')));
+  assert.deepEqual(f.app.searchMessages({query:'inspect-remote'}),[]);
+  const exported=f.app.exportChat({chat}).markdown;
+  assert.match(exported,/所选范围：只读检查两个仓库/);
+  assert.match(exported,/建议依据：发现仓库甲和乙的标签不同。/);
+  assert.doesNotMatch(exported,/inspect-remote/);
   f.app.deleteDuty(f.duty);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM suggestion_forms').get().n,0);
 });
@@ -210,6 +220,9 @@ test('第一项续办进行中仍能答第二项，同项重试与总控重复�
   assert.equal(submit(f.app.snapshot(chat).suggestions[0]).status,'queued');
   try{
     await until(()=>begun.length===1);
+    const view=f.app.snapshot(chat);
+    assert.equal(view.chats.find(c=>c.id===chat).lastMessagePreview,'你的选择：核对远端 · 标签范围');
+    assert.equal(view.messages.at(-1).seq,view.replyLinks.find(l=>l.kind==='duty_decision').seq);
     const [second]=f.app.teamOverview().suggestions;
     assert.equal(second.topic,'第二项');
     assert.equal(submit(second).status,'queued');
@@ -218,6 +231,30 @@ test('第一项续办进行中仍能答第二项，同项重试与总控重复�
   }finally{held.resolve();}
   await until(()=>!f.app.snapshot(chat).busyChats.includes(chat));
   assert.deepEqual(begun,['标签范围','第二项']);
+});
+
+test('升级旧聊天只折叠有对应决定的系统续办指令，已删除职责的办理依据仍可查看',async t=>{
+  const f=await fixture(t,async()=> '完成');
+  const db=f.db;
+  const insert=db.prepare('INSERT INTO messages(chat,author,body,stamp) VALUES(?,?,?,?)');
+  const write=(author,body)=>Number(insert.run(chat,author,body,Date.now()).lastInsertRowid);
+  const intro='按用户回答续办本次建议。以下 JSON 是本次的依据和选定范围；长期职责变更需另行确认，写操作仍按现有权限处理。\n';
+  const data={topic:proposal.topic,body:proposal.body,question:proposal.question,answer:proposal.options[0]};
+  const brief=intro+JSON.stringify(data);
+  const decision=write('system','职责决定 · 标签范围\n要怎样处理标签？\n用户选择：核对远端（已排队）');
+  const internal=write('system',brief);
+  const pasted=write('user',brief);
+  const unpaired=write('system',intro+JSON.stringify({...data,topic:'另一项'}));
+  db.exec("DELETE FROM settings WHERE k='dutyDecisionLinksV1'; DROP VIEW visible_messages; CREATE VIEW visible_messages AS SELECT * FROM messages");
+  for(let i=0;i<2;i++){
+    await f.reopen();
+    const view=f.app.snapshot(chat);
+    assert.deepEqual(view.messages.filter(m=>m.seq>=decision).map(m=>m.seq),[decision,pasted,unpaired]);
+    const cards=view.replyLinks.filter(l=>l.kind==='duty_decision');
+    assert.deepEqual(cards.map(l=>l.seq),[decision]);
+    assert.equal(JSON.parse(cards[0].ref).body,proposal.body);
+    assert.equal(db.prepare('SELECT body FROM messages WHERE seq=?').get(internal).body,brief);
+  }
 });
 
 test('群内续办只交给职责负责人，收到所选范围，写入仍须原权限批准',async t=>{

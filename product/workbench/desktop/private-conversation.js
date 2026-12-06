@@ -41,10 +41,11 @@ export function privateConversation({refresh}) {
       if(turn===nav.turns.at(-1))button(turn.reply,'重试',()=>change(args));
       if(turn.choices.length>1) {
         const index=turn.choices.indexOf(turn.seq);
-        if(index>0)button(turn.seq,'‹',()=>change({...args,choice:turn.choices[index-1]}),'上一分支。'+warning);
+        const anchor=$('thread').querySelector('[data-seq="'+turn.seq+'"]') ? turn.seq : turn.reply;
+        if(index>0)button(anchor,'‹',()=>change({...args,choice:turn.choices[index-1]}),'上一分支。'+warning);
         const count=document.createElement('span');count.textContent=(index+1)+' / '+turn.choices.length;
-        $('thread').querySelector('[data-seq="'+turn.seq+'"] > small')?.append(count);
-        if(index+1<turn.choices.length)button(turn.seq,'›',()=>change({...args,choice:turn.choices[index+1]}),'下一分支。'+warning);
+        $('thread').querySelector('[data-seq="'+anchor+'"] > small')?.append(count);
+        if(index+1<turn.choices.length)button(anchor,'›',()=>change({...args,choice:turn.choices[index+1]}),'下一分支。'+warning);
       }
     }
   }

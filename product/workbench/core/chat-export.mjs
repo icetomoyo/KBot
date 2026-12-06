@@ -26,11 +26,12 @@ export function chatExport(s,displayText,clock,root) {
     const names=new Map(s.all('SELECT id,name FROM deleted_bots UNION ALL SELECT id,name FROM bots').map(b=>[b.id,b.name]));
     const author=id=>names.get(id) || ({user:'你',system:'工作台'})[id] || id;
     const messages=s.all('SELECT m.seq,m.author,m.body,m.stamp,p.layout FROM visible_messages m LEFT JOIN message_parts p USING(seq) WHERE m.chat=? ORDER BY m.seq',chat);
-    const links=s.all(`SELECT l.seq,l.kind,CASE WHEN l.kind IN ('activity','progress','files') THEN l.ref END AS ref
+    const links=s.all(`SELECT l.seq,l.kind,CASE WHEN l.kind IN ('activity','progress','files','duty_decision') THEN l.ref END AS ref
       FROM reply_links l JOIN visible_messages m USING(seq) WHERE m.chat=?`,chat);
     const progress=progressForReplies(room,messages,links);
     const folded=foldedNoteIds(progress.values());
     const activity=new Map(links.filter(l=>l.kind==='activity').map(l=>[l.seq,JSON.parse(l.ref)]));
+    const decisions=new Map(links.filter(l=>l.kind==='duty_decision').map(l=>[l.seq,JSON.parse(l.ref)]));
     const files=new Map();
     for(const {seq,kind,ref} of links)if(kind==='files') {
       if(!files.has(seq))files.set(seq,[]);
@@ -51,6 +52,11 @@ export function chatExport(s,displayText,clock,root) {
       insertTopics(m.seq);
       const body=m.author==='user' && m.layout ? JSON.parse(m.layout).map(part=>reference(part,root)).join('') : m.body;
       lines.push('### '+author(m.author)+' · '+stamp(m.stamp),'',body,'');
+      const decision=decisions.get(m.seq);
+      if(decision){
+        if(decision.description)lines.push('所选范围：'+decision.description,'');
+        lines.push('建议依据：'+decision.body,'');
+      }
       if(files.has(m.seq))lines.push('交付文件：'+files.get(m.seq).join('、'),'');
       if(includeWorklog===true) {
         const summary=processSummary(progress.get(m.seq),activity.get(m.seq));

@@ -118,8 +118,10 @@ export function privateHistory({s,host,active,queue,parts,run,drain,prepareInput
         if(head!==target.head) await host.selectBranch({sessionId:targetSession,entry:target.head,ifActiveEntryId:head});
         destination=target;
       } else {
-        next=resend(chat,seq,text);
-        next=prepareInput(next);
+        const decision=s.one("SELECT ref FROM reply_links WHERE seq=? AND kind='duty_continuation'",seq);
+        if(decision && text!==undefined)throw Error('职责决定只支持按原选择重试');
+        next=prepareInput(resend(chat,seq,text),undefined,!!decision);
+        if(decision)Object.assign(next,{dutyDecision:true,fromSuggestion:true,decisionPreview:decision.ref});
         s.run('INSERT INTO branch_edits VALUES(?,?,?,?)',chat,session,current,s.one('SELECT MAX(seq) AS seq FROM messages WHERE chat=?',chat).seq);
         if(source.parent && source.boundary) {
           await host.selectBranch({sessionId:session,entry:source.boundary,ifActiveEntryId:current});
