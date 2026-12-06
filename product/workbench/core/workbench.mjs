@@ -1107,6 +1107,7 @@ async function mcpTools({server,refresh}){
     saveDraft:chatStatus.saveDraft,
     ...search,
     listChatFiles: workspaceFiles.list,
+    botWorkspacePath: workspaceFiles.openDirectory,
     usageSummary:usage.summary,
     teamOverview:overview.read,
     answerQuestion:questions.answer,

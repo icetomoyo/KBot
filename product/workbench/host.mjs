@@ -19,7 +19,7 @@ await app.ready;
 engines.ready.then(() => send({ event: { type:'changed' } }));
 const allowed = new Set([
   'goalControl','goalView','teamOverview','changeBranch','openSide','sendSide','stopSide','decideSide',
-  'searchMessages','listDeliverables','listChatFiles','validateDelivery','validatedFile',
+  'searchMessages','listDeliverables','listChatFiles','botWorkspacePath','validateDelivery','validatedFile',
   'snapshot','sharedSkillsPath','refreshSkills','setReadingSize','setDefaultNewBotMode','usageSummary',
   'dataSummary','exportBackup','exportChat','setCompaction',
   'previewDelivery',

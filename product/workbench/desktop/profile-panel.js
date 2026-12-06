@@ -128,7 +128,7 @@ export function profilePanel({forms,refresh,switchChat,clearComposer,openSetting
     if(panelMode==='files' || panelMode==='restore'){
       $('profileActions').hidden=true;
       $('panelTitle').textContent=panelMode==='files'?(c.kind==='direct'?'工作区与会话文件':'群聊文件'):'已归档同事';
-      if(panelMode==='files'){shell.replaceChildren();stopFiles=filePanel(shell,c.id,previewFile,revealPaths);}
+      if(panelMode==='files'){shell.replaceChildren();stopFiles=filePanel(shell,c,previewFile,revealPaths);}
       else archivedPeers(shell);
       return;
     }

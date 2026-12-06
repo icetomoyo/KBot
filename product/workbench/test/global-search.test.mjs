@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, rm, unlink, link, mkdir, rename } from 'node:fs/promises';
+import { mkdtemp, writeFile, rm, unlink, link, mkdir, rename, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -26,6 +26,14 @@ test('右栏直接读取工作区，与回复内容及登记无关，外部会�
   app.saveBot({id:'kbot',name:'作者',mode:'full-access'});
   const other = app.saveBot({name:'审稿人'});
   const group = app.createGroup({title:'协作',members:['kbot',other]});
+  assert.equal(await app.botWorkspacePath('kbot'),workspace);
+  assert.ok((await stat(workspace)).isDirectory(),'新 Bot 尚无文件时也可打开工作目录');
+  await assert.rejects(app.botWorkspacePath(group),/私聊/);
+  await assert.rejects(app.botWorkspacePath('../'),/私聊/);
+  const otherHome=join(root,'bots',other);
+  await mkdir(otherHome,{recursive:true});
+  await symlink(workspace,join(otherHome,'workspace'),process.platform==='win32'?'junction':'dir');
+  await assert.rejects(app.botWorkspacePath(other),/其他位置/);
   await mkdir(folder,{recursive:true});
   const paths = async chat=>(await app.listChatFiles(chat)).map(f=>f.path).sort();
   await app.run({chat:'kbot',text:'生成修订稿'});

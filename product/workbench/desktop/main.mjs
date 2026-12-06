@@ -175,6 +175,11 @@ async function start() {
       if(!dir || await shell.openPath(dir)) throw Error('无法打开本机共享技能目录');
       return;
     }
+    if(op==='openBotWorkspace') {
+      const path=await invoke('botWorkspacePath',args);
+      if(await shell.openPath(path)) throw Error('无法在文件管理器中打开 Bot 工作目录');
+      return;
+    }
     if (op === 'openDataDir') {
       const {root} = await invoke('dataSummary');
       if (await shell.openPath(root)) throw Error('无法打开工作台数据目录。');

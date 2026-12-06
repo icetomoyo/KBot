@@ -1,4 +1,4 @@
-import { readdir } from 'node:fs/promises';
+import { mkdir, readdir } from 'node:fs/promises';
 import { join, normalize, relative } from 'node:path';
 import { setImmediate as yieldToHost } from 'node:timers/promises';
 import { deliveryInfo } from './bot-work.mjs';
@@ -15,6 +15,18 @@ export function conversationFiles(store, root, guard, redact) {
     return join(root,'bots',chat,'workspace');
   }
   const localFile=(workspace,path)=>localWorkspaceFile(workspace,path,guard,redact);
+  async function openDirectory(chat) {
+    const workspace=workspaceFor(chat);
+    if (!workspace || store.one('SELECT 1 FROM archived_bots WHERE id=?',chat))
+      throw Error('请从当前 Bot 的私聊打开工作目录');
+    function checkedDirectory() {
+      const dir=guard(workspace);
+      if (relative(workspace,dir)!=='') throw Error('Bot 工作目录指向了其他位置');
+      return dir;
+    }
+    await mkdir(checkedDirectory(),{recursive:true});
+    return checkedDirectory();
+  }
   async function list(chat) {
     const workspace = workspaceFor(chat), directories = workspace ? [workspace] : [];
     const files = new Map();
@@ -51,5 +63,5 @@ export function conversationFiles(store, root, guard, redact) {
     }
     return [...files.values()].sort((a,b)=>b.modified-a.modified || a.path.localeCompare(b.path));
   }
-  return {list,resolveFile:(chat,path)=>localFile(workspaceFor(chat),path)?.path};
+  return {list,openDirectory,resolveFile:(chat,path)=>localFile(workspaceFor(chat),path)?.path};
 }

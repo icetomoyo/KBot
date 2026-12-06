@@ -2417,6 +2417,7 @@ async function verifyOffline(ev) {
   await until(()=>ev('document.querySelector("#head").innerText.includes("附件验收员") && !document.querySelector("#chatFiles").hidden'),'空会话没有文件入口');
   await click('chatFiles');
   await until(()=>ev('document.querySelector("#panel .file-empty")?.textContent==="暂无文件"'),'空工作区未就绪');
+  assert.ok(await ev('document.querySelector("#panel .file-panel-toolbar button")?.checkVisibility()'),'空工作区缺少打开目录入口');
   const output=join(root,'bots',fileBot,'workspace','交付');
   await mkdir(output,{recursive:true});
   const draft=join(output,'方案.md'), final=join(output,'终稿.md');

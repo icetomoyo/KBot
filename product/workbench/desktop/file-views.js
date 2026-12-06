@@ -57,7 +57,18 @@ export function replyFileRows({visible,hidden},chat,preview,openFiles) {
   return group;
 }
 
-export function filePanel(container,chat,preview,revealPaths=[]) {
+export function filePanel(container,conversation,preview,revealPaths=[]) {
+  const chat=conversation.id;
+  const toolbar=element('div','file-panel-toolbar');
+  const order=element('small','','组内按修改时间从新到旧');
+  order.hidden=true;
+  toolbar.append(order);
+  if(conversation.kind==='direct' && !conversation.archived) {
+    const open=element('button','soft','打开工作目录');
+    open.type='button'; open.title='在系统文件管理器中打开此 Bot 的工作目录';
+    open.onclick=action(()=>call('openBotWorkspace',chat));
+    toolbar.append(open);
+  }
   const search=element('input','file-filter'); search.type='search'; search.placeholder='按文件名筛选';
   search.setAttribute('aria-label',search.placeholder);
   const groups=Object.entries({documents:'文档与成果',supporting:'过程与其他文件'}).map(([key,title])=>{
@@ -68,7 +79,7 @@ export function filePanel(container,chat,preview,revealPaths=[]) {
   });
   const empty=element('p','file-empty','正在读取文件…');
   search.hidden=true;
-  container.append(search,...groups.map(g=>g.details),empty);
+  container.append(toolbar,search,...groups.map(g=>g.details),empty);
   let all=[], signature;
   function paint() {
     const term=search.value.trim().toLowerCase();
@@ -112,6 +123,7 @@ export function filePanel(container,chat,preview,revealPaths=[]) {
       for (const g of groups) g.details.open=g===first || files.some(f=>f.group===g.key && revealPaths.includes(f.path));
     } else if (!all.some(f=>f.primary) && files.some(f=>f.primary)) groups[0].details.open=true;
     signature=next; all=files;
+    order.hidden=files.length<2;
     search.hidden=files.length<=5 && !search.value;
     paint();
   }
