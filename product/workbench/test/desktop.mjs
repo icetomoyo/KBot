@@ -940,7 +940,23 @@ async function verifyOffline(ev) {
     await until(async () => (await snapshot()).settings.defaultNewBotMode === mode, '默认权限未保存');
   }
   await setDefaultPermission('full-access');
+  await click('usagePage');
+  await click('compactionTab');
+  async function saveThreshold(container,percent,tokens){
+    await ev(`(()=>{const f=document.querySelector(${JSON.stringify(container)}+' .compaction-form'); f.elements.percent.value=${percent}; f.elements.tokens.value=${JSON.stringify(tokens)}; f.requestSubmit();})()`);
+  }
+  await saveThreshold('#settingsBody',72,'');
+  await until(async()=>(await snapshot()).settings.compaction.percent===72,'全局压缩阈值未保存');
   await click('returnChat');
+  await click('contextGauge');
+  await until(()=>ev('document.querySelector("#chatCompaction summary").textContent.includes("72%")'),'私聊未显示全局阈值');
+  await ev('document.querySelector("#chatCompaction summary").click()');
+  await saveThreshold('#chatCompaction',61,'120000');
+  await until(()=>ev('document.querySelector("#chatCompaction summary").textContent.includes("此私聊")'),'私聊覆盖未显示');
+  await ev('document.querySelector("#chatCompaction summary").click()');
+  await btn('#chatCompaction button','恢复跟随全局');
+  await until(()=>ev('document.querySelector("#chatCompaction summary").textContent.includes("72%")'),'私聊未恢复全局阈值');
+  await ev('document.querySelector("#contextMenu").hidePopover()');
   await click('add');
   assert.equal(await ev('document.querySelector("#form [name=mode]").value'),'full-access');
   await click('closeDialog');

@@ -21,7 +21,7 @@ const allowed = new Set([
   'goalControl','goalView','teamOverview','changeBranch','openSide','sendSide','stopSide','decideSide',
   'searchMessages','listDeliverables','listChatFiles','validateDelivery','validatedFile',
   'snapshot','sharedSkillsPath','refreshSkills','setReadingSize','setDefaultNewBotMode','usageSummary',
-  'dataSummary','exportBackup','exportChat',
+  'dataSummary','exportBackup','exportChat','setCompaction',
   'previewDelivery',
   'messageImage',
   'mentionFiles',

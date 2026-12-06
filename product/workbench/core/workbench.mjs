@@ -1,4 +1,5 @@
 import {chatExport} from './chat-export.mjs';
+import {compactionSettings} from './compaction-settings.mjs';
 import {teamGoals} from './team-goals.mjs';
 import {sideChats} from './side-chats.mjs';
 import {privateHistory} from './private-history.mjs';
@@ -95,6 +96,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     if (!closed) emit(payload);
   };
   const changed = () => event({ type: 'changed' });
+  const compaction = compactionSettings(s,changed);
   const botLifecycle=(bot,action)=>event({type:'bot_lifecycle',id:randomUUID(),bot,action});
   const queue = messageQueue(s);
   const steering = queueSteering(s,queue,changed);
@@ -395,7 +397,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   const execute = turnRunner({
     root, s, auth, active, liveSpeaker, speakerEvent, goals, parts, integrations, capabilities, skillsFor, extras, privatePaths, engineFor, modelSettings, memories, work, pending, assignments,
     management, bot, chat, botAdmin, permit, questions, activity, event, changed, clock, safeChatText,
-    extractDocument, usageEvents:usage.events,
+    extractDocument, usageEvents:usage.events, chatCompaction:compaction.forChat,
     onContextUsage(chat, usage) {
       const previous = contextUsage.get(chat);
       if (previous && previous.used === usage.used && previous.limit === usage.limit &&
@@ -849,6 +851,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     const archivedChat=s.one('SELECT c.* FROM chats c JOIN archived_bots a ON a.id=c.id WHERE c.id=?',id);
     return {
       checkpoints:checkpoints.list(id), contextUsage:contextUsage.get(id) ?? null,
+      chatCompaction:compaction.forChat(id),
       overviewBadge:overview.badge(),
       bots: work.roster(s.all(
         'SELECT id,name,role,connection,model,mode,engine,effort,avatarShape,avatarColor FROM bots WHERE id NOT IN (SELECT id FROM archived_bots)'
@@ -895,7 +898,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       integrations: integrations.visible(),
       judgeConnection: judge(),
       readingSize: s.one("SELECT v FROM settings WHERE k='readingSize'")?.v || '15',
-      settings: {defaultNewBotMode:defaultNewBotMode()},
+      settings: {defaultNewBotMode:defaultNewBotMode(),compaction:compaction.globalPolicy()},
     };
   }
   function prepareInput(v,catalog,dutyDecision=false) {
@@ -1175,7 +1178,7 @@ async function mcpTools({server,refresh}){
       return previewFile(canonical,validate,auth.redact);
     },
     ...modelSettings.api,
-    saveBot, setDefaultNewBotMode,
+    saveBot, setDefaultNewBotMode, setCompaction:compaction.save,
     submit,retryTurn,exportChat:chatExport(s,displayText,clock,root),
     run: ({chat,actor,text,prepared})=>run({chat,actor,text,prepared,fromComposer:true}),
     tick: scheduler.tick,

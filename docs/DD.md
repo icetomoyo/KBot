@@ -33,7 +33,7 @@ Bot 资料保存思考强度，默认继承模型配置。rc.7 用 `edit({edits}
 
 ### 历史、用量和诊断
 
-一对一私聊保留原 Host Session，自动压缩沿用该 Session 的 `compactionTriggerPercent` 与 `compactionTriggerTokens`。手动整理调用 `session.compact`，实际压缩后将 `tokensAfter` 显示在上下文水位中，并在时间线上登记检查点。短历史可能无需压缩。群聊继续按参与人的工作台消息生成摘要。
+一对一 KodaX 私聊保留原 Host Session。「软件设置 → 用量与数据 → 自动压缩」设置全局比例（默认 75%，可选 15%～90%）与可选的固定 Token 上限。私聊「上下文」弹层显示生效值，支持单独覆盖或恢复跟随全局。工作台持久化两级设置，在下一轮私聊开始时通过 `compactionTriggerPercent` 和 `compactionTriggerTokens` 更新 Host。先达到的阈值生效，受模型可用容量约束。手动整理调用 `session.compact`，实际压缩后将 `tokensAfter` 显示在上下文水位中，并在时间线上登记检查点。短历史可能无需压缩。群聊继续按参与人的工作台消息生成摘要。
 
 `stats.requests` 提供模型、请求开始时间与缓存用量，`usage_ledger` 按 Host 请求 ID 去重。`stats.tools` 的调用结果在临时 Session 释放前入库。用量页可按同事、模型、工具和日期查看。对话水位取自 Host 视图的 `contextBudget` 和 `stats.get` 的根上下文。
 

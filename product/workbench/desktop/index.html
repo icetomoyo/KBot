@@ -123,6 +123,7 @@
         <div id="contextMenu" popover aria-label="对话上下文">
           <strong>对话上下文</strong>
           <p id="contextUsageDetail"></p>
+          <details id="chatCompaction" hidden><summary></summary><div></div></details>
           <button id="compactChat">压缩历史</button>
           <small>把较早的对话整理成摘要，保留最近原文。</small>
           <details id="longItems"><summary>查看长输出</summary><div></div></details>
@@ -240,7 +241,7 @@
           <button id="connectionsTab">供应商</button><button id="judgeTab">工具权限</button>
         </div>
         <div id="dataTabs" class="tabs" hidden>
-          <button id="usageTab">Token 用量</button><button id="backupTab">数据与备份</button>
+          <button id="usageTab">Token 用量</button><button id="compactionTab">自动压缩</button><button id="backupTab">数据与备份</button>
         </div>
         <div id="settingsBody"></div>
       </div>

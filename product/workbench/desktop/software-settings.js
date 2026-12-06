@@ -1,4 +1,5 @@
 import {savedGrants} from './saved-grants.js';
+import {compactionForm} from './compaction-form.js';
 /** The software page manages shared connections. Bot assignments stay in the inspector. */
 import { modeLabels, connectionReady } from './view-elements.js';
 import { drawUsage, drawBackup } from './usage-settings.js';
@@ -58,7 +59,7 @@ export function softwareSettings({
       body = $('settingsBody');
     body.replaceChildren();
     const extensions = section === 'extensions';
-    const dataPage = section === 'usage' || section === 'backup';
+    const dataPage = ['usage','backup','compaction'].includes(section);
     $('softwareTitle').textContent = dataPage ? '用量与数据' : extensions ? '工具与技能' : '模型连接';
     $('softwareDescription').textContent = dataPage ? '' : extensions
       ? '管理工作台可用的 MCP 服务与本机技能。'
@@ -71,12 +72,18 @@ export function softwareSettings({
       ['modelPage', !extensions && !dataPage],
       ['usagePage', dataPage],
       ['usageTab', section === 'usage'],
+      ['compactionTab', section === 'compaction'],
       ['backupTab', section === 'backup'],
       ['connectionsTab', section === 'connections'],
       ['judgeTab', section === 'judge'],
     ])
       $(id).setAttribute('aria-pressed', String(active));
     if (section === 'usage') return drawUsage(body);
+    if (section === 'compaction') {
+      body.innerHTML='<section class="compaction-default"><h3>私聊自动压缩</h3><p>适用于跟随全局设置的 KodaX 私聊。默认在上下文用到 75% 时压缩，可在对话的「上下文」中单独调整。</p></section>';
+      body.firstElementChild.append(compactionForm(data.settings.compaction,refresh));
+      return;
+    }
     if (section === 'backup') return drawBackup(body,confirmAction);
     if (extensions) {
       integrations(body);
@@ -442,6 +449,7 @@ export function softwareSettings({
   $('returnChat').onclick = close;
   $('usagePage').onclick = $('usageTab').onclick = () => { section='usage'; draw(); };
   $('backupTab').onclick = () => { section='backup'; draw(); };
+  $('compactionTab').onclick = () => { section='compaction'; draw(); };
   $('modelPage').onclick = $('connectionsTab').onclick = () => {
     section = 'connections';
     draw();

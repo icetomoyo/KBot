@@ -763,7 +763,9 @@ aside > header {
 }
 #contextMenu:popover-open {
   position-anchor: --context-gauge;
-  width: min(260px, 85vw);
+  width: min(320px, 85vw);
+  max-height: 80vh;
+  overflow-y: auto;
   gap: 4px;
 }
 #contextUsageDetail, #contextMenu small {
@@ -779,6 +781,15 @@ aside > header {
   background: var(--bg-subtle);
 }
 #contextMenu button:hover:enabled { background: var(--accent-soft); }
+#chatCompaction { padding-block: 6px; border-block: 1px solid var(--border); }
+.compaction-default { max-width: 36em; }
+.compaction-default p, .compaction-form small { color: var(--text-muted); }
+.compaction-form { display: grid; gap: 10px; margin-block: 10px; }
+.compaction-form label { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.compaction-form input { width: 9em; }
+.compaction-form details label { margin-block: 8px; }
+.compaction-form > div { display: flex; gap: 8px; }
+.compaction-form summary, #chatCompaction > summary { cursor: pointer; }
 .topic-divider {
   display: flex;
   align-items: center;

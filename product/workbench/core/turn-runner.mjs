@@ -106,7 +106,7 @@ function withSkillReferences(messages,skills) {
 
 export function turnRunner({ root, s, auth, active, liveSpeaker, speakerEvent, goals, parts, integrations, capabilities, skillsFor, extras, privatePaths,
   engineFor, memories, work, pending, assignments, management, botAdmin, teamOperations, modelSettings: { connection, publicBot,judge:chosenJudge }, bot, chat,
-  permit, questions, activity, event, changed, clock, dutyActions, safeChatText, toolsVersion, onContextUsage, usageEvents, extractDocument }) {
+  permit, questions, activity, event, changed, clock, dutyActions, safeChatText, toolsVersion, onContextUsage, usageEvents, extractDocument, chatCompaction }) {
   const mk = (name, effect, description, fields, execute, required) => ({
     name,
     effect,
@@ -546,6 +546,7 @@ export function turnRunner({ root, s, auth, active, liveSpeaker, speakerEvent, g
     const currentConnection = connection(b);
     const kind = ctx.nested ? 'delegation' : ctx.assignment || ctx.synthesis ? 'assignment' : ctx.duty ? 'duty' : 'chat';
     const recordUsage = usageEvents?.(ctx.chat,b,kind,currentConnection);
+    const compaction = kind==='chat' && b.id===ctx.chat && engine.id==='kodax' && chatCompaction(ctx.chat);
     const judgeId=chosenJudge();
     const judge=judgeId && connection({connection:judgeId,engine:b.engine},true);
     const context = turnContext(clock(), memories.summary(b.id), notes,
@@ -556,6 +557,7 @@ export function turnRunner({ root, s, auth, active, liveSpeaker, speakerEvent, g
     ctx.signal.throwIfAborted();
     const answer = await engine.runTurn({
       workspace, workbenchRoot:root, engineHome: join(root, 'engine-state', b.id),
+      ...(compaction && {compactionTriggerPercent:compaction.percent,compactionTriggerTokens:compaction.tokens}),
       goalHold:ctx.longGoal && !ctx.nested ? ()=>[
         ...goals.children(ctx.longGoal.id).filter(w=>!w.reported).map(w=>w.name+' '+w.state),
         ...(ctx.assignment?.question?['等待用户补件']:[])
