@@ -239,7 +239,7 @@ const server = createServer(async (req, res) => {
   } else if (latest.role === 'tool' && history.findLast(m=>m.role==='user')?.content === '打开本地验收网页') {
     out = {content:'此轮答复没有内嵌引用。'};
   } else if (latest.content === '请先处理新指令') out = {content:'已单独处理新指令。'};
-  else if (groupRequest === '引导验收：先整理意见') {
+  else if (JSON.stringify(groupRequest)?.includes('引导验收：先整理意见')) {
     await finishGuidedReply.promise;
     out={content:'已按本轮补充调整。'};
   }
@@ -2138,12 +2138,23 @@ async function verifyOffline(ev) {
   await until(()=>ev('!document.querySelector("#delta") && document.querySelector("#messageQueue").hidden && [...document.querySelectorAll("#thread .message[data-seq] .message-body")].at(-1)?.textContent.includes("已收到预算金额。")'), '队列未在用户继续后完成');
   await send('检查命令审批');
   await until(()=>ev('!!document.querySelector("#delta #decisions .decision-actions")'),'引导测试没有进入工具等待');
-  await invoke('submit',{chat:'kbot',text:'引导验收：先整理意见'});
+  await ev(`(() => {
+    const input=document.querySelector('#input'), data=new DataTransfer();
+    const bytes=Uint8Array.from(atob(${JSON.stringify(expectedImage.split(',')[1])}),c=>c.charCodeAt(0));
+    data.items.add(new File([bytes],'guidance.png',{type:'image/png'}));
+    input.focus();
+    input.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+  })()`);
+  await until(()=>ev('!!document.querySelector("#input .ref-image")'),'引导截图没有插入输入框');
+  assert.equal(await ev('document.querySelector("#send").disabled'),false,'截图已经载入时应能立即排队');
+  await ev.typeText('引导验收：先整理意见');
+  await ev('document.querySelector("#input").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}))');
+  await until(()=>ev('!!document.querySelector(".queue-ordinary [data-queue-action^=steer]")'),'粘贴图片后的排队消息缺少引导按钮');
   await invoke('submit',{chat:'kbot',text:'这条留在普通队列'});
   await btn('#messageQueue button','引导');
   await until(()=>ev('document.querySelector(".queue-guidance")?.textContent.includes("先整理意见") && document.querySelector(".queue-ordinary")?.textContent.includes("这条留在普通队列")'),'本轮引导和普通队列未分开显示');
   await invoke('submit',{chat:'kbot',text:'整理成一份简短的对照表，最后列出需要我确认的事项。'});
-  await invoke('submit',{chat:'kbot',text:'按优先级列出下一步。'});
+  await invoke('submit',{chat:'kbot',parts:['按优先级列出下一步。',{kind:'file',value:notes}]});
   await until(()=>ev('document.querySelector("[data-queue-action=more-queued]")?.textContent==="查看其余 1 条"'),'多条排队没有收起');
   assert.equal(await ev('document.querySelectorAll(".queue-ordinary li:not([hidden])").length'),2);
   assert.equal(await ev('document.querySelector(".queue-guidance strong").textContent'),'引导待接收');
@@ -2151,6 +2162,7 @@ async function verifyOffline(ev) {
   await captureResearch('guidance-and-queue','#composer');
   await btn('.queue-ordinary button','查看其余');
   assert.equal(await ev('document.querySelectorAll(".queue-ordinary li:not([hidden])").length'),3);
+  assert.ok(await ev('document.querySelector(".queue-ordinary li:last-child").textContent.includes("需在下一轮载入") && !document.querySelector(".queue-ordinary li:last-child [data-queue-action^=steer]")'));
   await ev.screen(true);
   assert.ok(await ev('document.querySelector("#messageQueue").scrollWidth<=document.querySelector("#messageQueue").clientWidth+1'));
   await ev.screen(false);
@@ -2160,10 +2172,13 @@ async function verifyOffline(ev) {
   }
   await btn('#decisions button','拒绝');
   try {
-    await until(()=>ev('!document.querySelector(".queue-guidance") && document.querySelector("#delta .guidance-record p")?.textContent==="引导验收：先整理意见"'),'Bot 工作期间未显示已接收引导');
+    await until(()=>ev('!document.querySelector(".queue-guidance") && document.querySelector("#delta .guidance-record")?.textContent.includes("引导验收：先整理意见") && !!document.querySelector("#delta .guidance-record .ref-image img")'),'Bot 工作期间未显示已接收引导');
   } finally { finishGuidedReply.resolve(); }
   await until(()=>ev('!document.querySelector("#delta") && document.querySelector("#thread .message:last-child .guidance-record strong")?.textContent==="已接收引导" && document.querySelector("#thread .message:last-child .message-body")?.textContent.includes("已按本轮补充调整")'),'引导记录未保留在定版回复内');
   assert.equal(await ev('[...document.querySelectorAll(".message.mine")].some(el=>el.textContent.includes("引导验收：先整理意见"))'),false);
+  await ev('document.querySelector("#thread .message:last-child .guidance-record .ref-image button").click()');
+  await until(()=>ev('document.querySelector("#imageViewer").open && document.querySelector("#fullImage").src==='+JSON.stringify(expectedImage)),'引导记录未保存可打开的原图');
+  await click('closeImage');
   await click('primaryBot');
   await invoke('saveBot',{...(await snapshot()).bots.find(b=>b.id==='kbot'),mode:'full-access'});
   const originalGroup = await invoke('createGroup',{title:'重复群验收',members:[ids.writer]});

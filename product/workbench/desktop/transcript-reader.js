@@ -143,7 +143,7 @@ export function transcriptReader(thread, saveSize) {
     const term = query.value;
     const literal = term.replace(/[.*+?^\${}()|[\]\\]/g,'\\$&');
     hits = [];
-    if (term) for (const area of thread.querySelectorAll('.message-body, .worklog, .guidance-record p')) {
+    if (term) for (const area of thread.querySelectorAll('.message-body, .worklog, .guidance-content')) {
       // Search inline formatting as continuous prose, keeping block boundaries distinct.
       const walker = document.createTreeWalker(area,NodeFilter.SHOW_TEXT);
       const groups = new Map();

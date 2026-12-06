@@ -25,6 +25,7 @@ chatScrollbars([document.querySelector('.side-scroll'),$('thread')],()=>call('us
 observeAvatarLayout($('sidebar'),$('workspace'));
 let serial=0,timer,collapsed=false;
 const sending = new Set();
+let readyComposerChat;
 const drafts=composerDrafts(call,notice);
 let visibleSeq=-1,readOnEntry=true;
 function captureDraft(){
@@ -251,7 +252,7 @@ function render() {
     (c.kind === 'group' ? '发到' + c.title : '给' + c.title + '发消息') + '，@ 同事 · $ 文件、目录或 MCP · / 技能';
   $('modelChip').hidden = c.kind === 'group' && !$('speaker').value;
   renderContext();
-  renderChat(c);
+  readyComposerChat = renderChat(c) ? c.id : null;
   privateChat.render(c);goalUI.render(c);
   if (locate?.chat===c.id) {
     const hit=locate, seq=Number(hit.seq);
@@ -406,7 +407,7 @@ function updateSendActions() {
   send.dataset.queued = String(queued);
   send.title = queued ? '将这条消息加入本对话的待发送队列' : '发送';
   send.setAttribute('aria-label',queued ? '排队发送' : '发送');
-  if (sending.has(selected) || editor.pending || live?.stopping) send.disabled = true;
+  send.disabled = readyComposerChat!==selected || sending.has(selected) || !!editor.pending || !!live?.stopping;
   stop.hidden = !live; stop.dataset.turn = live?.turnId || '';
   stop.disabled = !!live?.stopping;
   stop.textContent = live?.stopping ? '正在停止…' : '■ 停止本轮';
@@ -415,8 +416,7 @@ function updateSendActions() {
     ? 'Enter 加入已暂停队列' : queued ? 'Enter 排队发送' : 'Enter 发送') + ' · Shift + Enter 换行';
   if ($('attachMenu').hidden) hint.textContent = hint.dataset.sendHint;
 }
-let preparing = false,
-  hintTimer,
+let hintTimer,
   hintVersion = 0;
 function checkImageInput() {
   clearTimeout(hintTimer);
@@ -492,12 +492,6 @@ const editor = composer({
     captureDraft();
     updateSendActions();
     checkImageInput();
-    const busy = !!editor.pending;
-    if (busy !== preparing) {
-      preparing = busy;
-      if (busy) $('send').disabled = true;
-      schedule();
-    }
   },
 });
 

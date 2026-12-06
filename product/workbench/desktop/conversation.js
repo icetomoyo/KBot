@@ -170,6 +170,17 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     }
     thread.dataset.chat = c.id;
     const layouts = new Map(state.messageParts.map((p) => [p.seq, p.layout]));
+    function renderReferences(message,layout) {
+      return messageWithRefs(layout,(p,pos)=>editor.chip(p,false,action(async ref=>{
+        if (ref.kind==='image') openImage(ref.label,await call('messageImage',{chat:c.id,seq:message.seq,pos}),ref.sourcePath);
+        else if (ref.kind==='file' && officeType(ref.value)) await showDelivery(c.id,ref.value);
+        else notice(ref.value);
+      })));
+    }
+    function renderGuidance(message) {
+      const layout=layouts.get(message.seq);
+      return guidanceRecord(message,layout?.some(p=>typeof p!=='string') && renderReferences(message,layout));
+    }
     const decisions = new Map(state.replyLinks.filter(link=>link.kind==='duty_decision').map(link=>[link.seq,link.ref]));
     const content = $('threadContent');
     content.innerHTML = visible
@@ -189,7 +200,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       if (receipts.has(m.seq)) {
         // The original run may predate work attribution. Keep its receipt at the recorded time.
         el.classList.remove('mine');
-        el.replaceChildren(guidanceRecord(m));
+        el.replaceChildren(renderGuidance(m));
         return;
       }
       const body = el.querySelector('.message-body'), previous = previousBodies.get(String(m.seq));
@@ -200,11 +211,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         const layout = layouts.get(m.seq);
         if (decisions.has(m.seq)) body.append(decisionCard(JSON.parse(decisions.get(m.seq))));
         else if (id === 'user' && layout?.some((p) => typeof p !== 'string')) {
-          body.append(messageWithRefs(layout, (p, pos) => editor.chip(p, false, action(async (ref) => {
-            if (ref.kind === 'image') openImage(ref.label, await call('messageImage', { chat: c.id, seq: m.seq, pos }), ref.sourcePath);
-            else if (ref.kind==='file' && officeType(ref.value)) await showDelivery(c.id,ref.value);
-            else notice(ref.value);
-          }))));
+          body.append(renderReferences(m,layout));
         } else body.append(renderMarkdown(m.body));
       }
       if (byId(id)) el.querySelector('small').prepend(botFace(id, authorSize, {animated: true, slot: 'message/'+c.id+'/'+m.seq}));
@@ -402,7 +409,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     for (const message of embedded) {
       const {reply,work} = receipts.get(message.seq);
       const body = messages.get(reply)?.querySelector(':scope > .message-body') || liveBodies.get(work);
-      body.before(guidanceRecord(message));
+      body.before(renderGuidance(message));
     }
     if (focusedPlan) {
       const card=[...thread.querySelectorAll('.work-plan')].find(el=>el.dataset.replyId===focusedPlan.dataset.replyId);
@@ -413,7 +420,6 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       (focusMore && log?.querySelector('button:not([hidden])') || log?.querySelector('summary'))?.focus({preventScroll:true});
     }
 
-    $('send').disabled = !c.members.length || !ready || !!editor.pending;
     checkImageInput();
     $('stop').hidden = !live;
     d.replaceChildren();
@@ -500,6 +506,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     if (bodyFocus?.isConnected) bodyFocus.focus({preventScroll:true});
     reader.search();
     reader.restore(position);
+    return c.members.length && ready && !c.archived;
   }
   function messageWithRefs(layout, chip) {
     const prefix = 'KBotRef' + crypto.randomUUID().replaceAll('-', '') + '_';

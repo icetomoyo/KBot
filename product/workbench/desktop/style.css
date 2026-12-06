@@ -1771,7 +1771,8 @@ aside > header {
 #messageQueue ol { margin: 0; padding: 0; list-style: none; }
 #messageQueue li { display: flex; align-items: baseline; gap: 8px; padding: 2px 0; }
 #messageQueue li[hidden] { display: none; }
-#messageQueue li span { flex: 1; min-width: 0; color: var(--text); overflow-wrap: anywhere; }
+#messageQueue .queue-preview { flex: 1; min-width: 0; color: var(--text); overflow-wrap: anywhere; }
+.queue-preview small { display: block; color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
 .queue-actions, .queue-paused { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; }
 .queue-paused { color: var(--status-warn-text); margin-top: 4px; }
 .guidance-record {
@@ -1782,7 +1783,8 @@ aside > header {
 }
 .guidance-record strong { color: var(--status-ok-text); }
 .guidance-record time { color: var(--text-muted); font-size: 12px; }
-.guidance-record p { flex-basis: 100%; margin: 0; white-space: pre-wrap; }
+.guidance-content { flex-basis: 100%; margin: 0; white-space: pre-wrap; }
+.guidance-content > p { margin: 0; }
 .group-speaker .guidance-record { margin-inline-start: 0; }
 #messageQueue button {
   background: transparent; color: var(--text-secondary); font-size: inherit; padding: 3px 5px;
@@ -1791,7 +1793,7 @@ aside > header {
 @container (max-width: 420px) {
   #messageQueue section { grid-template-columns: minmax(0,1fr); }
   #messageQueue li { flex-wrap: wrap; }
-  #messageQueue li span { flex-basis: 12em; }
+  #messageQueue .queue-preview { flex-basis: 12em; }
 }
 #imageHint {
   color: var(--status-warn-text);

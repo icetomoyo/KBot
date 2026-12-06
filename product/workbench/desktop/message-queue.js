@@ -8,7 +8,7 @@ function statusIcon(name) {
   return icon;
 }
 
-export function guidanceRecord(message) {
+export function guidanceRecord(message,content) {
   const record=document.createElement('aside'), label=document.createElement('strong');
   record.className='guidance-record';
   record.dataset.noteSeq=message.seq;
@@ -17,8 +17,9 @@ export function guidanceRecord(message) {
   time.dateTime=stamp.toISOString();
   time.title=stamp.toLocaleString();
   time.textContent=stamp.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
-  const text=document.createElement('p');
-  text.textContent=message.body;
+  const text=document.createElement(content?'div':'p');
+  text.className='guidance-content';
+  text.append(content || message.body);
   record.append(label,time,text);
   return record;
 }
@@ -60,7 +61,15 @@ export function renderQueue(panel, rows, busy, call, action, chat) {
     for (const row of items) {
       const li=document.createElement('li'), preview=document.createElement('span');
       preview.textContent=row.preview; preview.title=row.preview;
-      li.append(preview);
+      const message=document.createElement('div');
+      message.className='queue-preview';
+      message.append(preview);
+      if (row.queueReason) {
+        const reason=document.createElement('small');
+        reason.textContent=row.queueReason;
+        message.append(reason);
+      }
+      li.append(message);
       if (!guiding) {
         const actions=document.createElement('div');
         actions.className='queue-actions';

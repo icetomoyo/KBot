@@ -41,7 +41,7 @@ import { documentExtractor, isOfficeDocument } from './document-extract.mjs';
 import { skillPackages } from './skill-packages.mjs';
 import {hostIntegrations} from './host-integrations.mjs';
 import { integrationSettings } from './integration-settings.mjs';
-import { messageParts } from './message-parts.mjs';
+import { messageParts, withImageRefs } from './message-parts.mjs';
 import { latestFailedInput, recordFailure, recoverInterruptedTurns } from './retry-turns.mjs';
 import { messageQueue } from './message-queue.mjs';
 import { queueSteering } from './queue-steering.mjs';
@@ -99,7 +99,6 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   const compaction = compactionSettings(s,changed);
   const botLifecycle=(bot,action)=>event({type:'bot_lifecycle',id:randomUUID(),bot,action});
   const queue = messageQueue(s);
-  const steering = queueSteering(s,queue,changed);
   const memories = botMemories(s,changed,auth.redact,clock);
   function resetEngine(adapter,key,priorSession) {
     const id=key.chatId ?? key.botId;
@@ -116,6 +115,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     contextUsage.delete(id);
   },botLifecycle,clock,root);
   const parts = messageParts(s);
+  const steering = queueSteering(s,queue,changed,parts);
   const host=engines.list().find(e=>e.id==='kodax')?.hostSettings;
   const readSteer=host && (async(sessionId,inputId)=>(await host.query('input.get',{sessionId,inputId})).input);
   const packages=skillPackages(host?join(root,'kodax-host'):root,readablePathGuard(root,privatePaths));
@@ -222,7 +222,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         const mentions = m.layout && m.author === 'user' ? JSON.parse(m.layout).filter((p) => p.kind === 'bot') : [];
         let body = m.body;
         if (mentions.length) body += '\n[本条消息点名的同事] ' + JSON.stringify(mentions.map(({ label, value }) => ({ name: label, id: value })));
-        if (refs.length) body += '\n[工作台附件：原图已经保存在此会话，可按下列顺序将引用直接传入 delegate_to_bot.imageRefs。文件名是显示名称，请勿在磁盘中搜索。]\n' + refs.join(' ');
+        body = withImageRefs(body,refs);
         // Attribute the public statements in this debate, including the closer's own.
         if (debateStart && m.seq > debateStart && !['system','user'].includes(m.author))
           body = '[本议题发言 #' + m.seq + ' · ' + (bot(m.author)?.name ?? '原成员') + '] ' + (closing ? numberedStatement(m.seq,body) : body);
@@ -606,7 +606,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         const ctx = {
           chat: id,userSeq,speakerWork,guidedRetry,
           bindSteer: userSeq && !scheduled && !assignment && !synthesis && !groupReply && !fromSuggestion && !goalWake
-            ? control=>steering.bind(id,member.id,c.kind==='direct'?Number(userSeq):null,currentWork,control) : undefined,
+            ? control=>steering.bind(id,member.id,c.kind==='direct'?Number(userSeq):null,currentWork,{...control,vision:publicBot(member).capabilities.imageInput}) : undefined,
           onHostTurn: userSeq && !assignment && !scheduled && !synthesis && c.kind==='direct' ? receipt=>{ctx.hostTurn=receipt;} : undefined,
           workId: currentWork,
           assignment,synthesis,goalWake,groupReply:!!groupReply,userInitiated:!(scheduled||assignment||synthesis||fromSuggestion||groupReply||goalWake),
@@ -841,10 +841,11 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
     const catalog=hasSkillRef(input) ? await skillsFor(skillOwner(input)) : undefined;
     if(retryableTurn(chat)?.seq!==seq)throw Error('会话已更新，请重新选择');
     const request=prepareInput(input,catalog);
-    const guidance=s.one(`SELECT r.session FROM visible_messages m JOIN reply_links l USING(seq)
-      LEFT JOIN branch_receipts r USING(seq) WHERE m.chat=? AND m.seq>? AND l.kind='guidance' LIMIT 1`,chat,seq);
+    const guidance=s.one(`SELECT r.session,EXISTS(SELECT 1 FROM message_images i WHERE i.seq=m.seq) AS hasImages
+      FROM visible_messages m JOIN reply_links l USING(seq)
+      LEFT JOIN branch_receipts r USING(seq) WHERE m.chat=? AND m.seq>? AND l.kind='guidance' ORDER BY hasImages DESC,m.seq LIMIT 1`,chat,seq);
     void run({...request,text:input.text,retrySeq:seq,
-      guidedRetry:guidance && {session:guidance.session,hasImages:!!request.prepared?.images.length}}).catch(()=>{});
+      guidedRetry:guidance && {session:guidance.session,hasImages:!!(request.prepared?.images.length || guidance.hasImages)}}).catch(()=>{});
     return true;
   }
   function snapshot(id = 'kbot',knownDraftEpoch) {

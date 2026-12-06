@@ -155,7 +155,11 @@ async function execute(host,turn,instructions) {
     if (!runId) throw Error('Host 未启动本轮请求');
     const guidance=turn.bindSteer?.({
       session:sessionId,run:runId,
-      submit:async(requestId,text)=>(await client.call('input.submit',{sessionId,requestId,text,delivery:'steer',targetRunId:runId,...(leaseId && {leases:{hostTools:leaseId}})})).input,
+      submit:async(requestId,text,images=[])=>{
+        const attachments=await uploadImages(images,{client,command,sessionId,signal:turn.signal});
+        return (await client.call('input.submit',{sessionId,requestId,text,delivery:'steer',targetRunId:runId,
+          ...(attachments.length && {attachments}),...(leaseId && {leases:{hostTools:leaseId}})})).input;
+      },
       read:async(sessionId,inputId)=>(await client.call('input.get',{sessionId,inputId})).input,
     });
     const stop=()=>{void command('run.stop',{runId}).catch(()=>{});};

@@ -1,5 +1,9 @@
 import { isAbsolute, basename } from 'node:path';
 
+export function withImageRefs(text,refs) {
+  return refs.length ? text+'\n[工作台附件：原图已经保存在此会话，可按下列顺序将引用直接传入 delegate_to_bot.imageRefs。文件名是显示名称，请勿在磁盘中搜索。]\n'+refs.join(' ') : text;
+}
+
 // Keep the transcript searchable. Typed references survive a restart independently of Markdown.
 export function messageParts(store) {
   store.db
@@ -119,8 +123,8 @@ export function messageParts(store) {
     },
     save(seq, { layout, images }) {
       store.run('INSERT INTO message_parts VALUES(?,?)', seq, JSON.stringify(layout));
-      for (const { pos, bytes } of images)
-        store.run("INSERT INTO message_images(seq,pos,bytes,ref) VALUES(?,?,?,'img:' || lower(hex(randomblob(16))))", seq, pos, bytes);
+      for (const { pos, bytes, ref } of images)
+        store.run("INSERT INTO message_images(seq,pos,bytes,ref) VALUES(?,?,?,coalesce(?,'img:' || lower(hex(randomblob(16)))))", seq, pos, bytes, ref ?? null);
     },
     list(chat) {
       return store

@@ -36,6 +36,42 @@ test('自动路由使用群主的模型；群主无可用凭据时回退到首�
   assert.deepEqual(speakers,[author,author]);
 });
 
+test('并行发言时引导送给指定同事，另一位结束后仍能接收补充',async t=>{
+  const gates=new Map(), ready=Promise.withResolvers(), deliveries=[];
+  const {app,chat,author,reviewer}=await office(t,async turn=>{
+    if(turn.lightweight)return JSON.stringify({members:[author,reviewer],execution:'parallel',discussion:true});
+    const actor=turn.bot.id;
+    const binding=turn.bindSteer({session:actor,run:'run-'+actor,
+      submit:async(_,text)=>{deliveries.push([actor,text]);return {state:'submitted'};}});
+    const gate=Promise.withResolvers();
+    gates.set(actor,gate);
+    if(gates.size===2)ready.resolve();
+    await gate.promise;
+    await binding.close();
+    return '完成';
+  });
+  const running=app.run({chat,text:'分别核对'});
+  try {
+    await Promise.race([ready.promise,running.then(()=>assert.fail('两人未同时发言'))]);
+    app.submit({chat,text:'共同补充'});
+    app.submit({chat,actor:author,text:'给作者的补充'});
+    let [shared,named]=app.snapshot(chat).queue;
+    assert.match(shared.queueReason,/多位同事/);
+    assert.equal(named.steerRun,'run-'+author);
+    await app.steerQueued({chat,id:named.id,run:named.steerRun});
+    gates.get(reviewer).resolve();
+    for(let i=0;i<100 && !app.snapshot(chat).queue[0].steerRun;i++)await delay(10);
+    [shared]=app.snapshot(chat).queue;
+    assert.equal(shared.steerRun,'run-'+author);
+    await app.steerQueued({chat,id:shared.id,run:shared.steerRun});
+    assert.deepEqual(deliveries,[[author,'给作者的补充'],[author,'共同补充']]);
+  } finally {
+    for(const row of app.snapshot(chat).queue)app.removeQueued({chat,id:row.id});
+    for(const gate of gates.values())gate.resolve();
+    await running;
+  }
+});
+
 test('群内全员点名按成员 ID 去重，私聊拒绝全员芯片，Bot 回文不接力',async t=>{
   const speakers=[];
   const {app,chat,author,reviewer}=await office(t,turn=>{
