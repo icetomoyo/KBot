@@ -54,19 +54,19 @@ export function transcriptReader(thread, saveSize) {
   resizeObserver.observe(thread);
   resizeObserver.observe(get('threadContent'));
   function point(node,offset) {
-    const body = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest('.message-body');
+    const body = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest('.message-body, .guidance-record');
     const row = body?.closest('.message');
     if (!row) return;
     const r = document.createRange();
     r.selectNodeContents(body); r.setEnd(node,offset);
-    return {row:row.dataset.seq, actor:row.dataset.actor, node, offset, chars:r.toString().length};
+    return {row:row.dataset.seq, note:body.dataset.noteSeq, actor:row.dataset.actor, node, offset, chars:r.toString().length};
   }
   function resolve(p) {
     if (p.node.isConnected) return [p.node,p.offset];
     const row = p.row ? thread.querySelector('[data-seq="'+p.row+'"]')
       : thread.querySelector('#delta') || [...thread.querySelectorAll('.message[data-seq]')].at(-1);
-    const body = row?.querySelector('.message-body');
-    if (!body || (p.actor && row.dataset.actor !== p.actor)) return;
+    const body = p.note ? thread.querySelector('.guidance-record[data-note-seq="'+p.note+'"]') : row?.querySelector('.message-body');
+    if (!body || (!p.note && p.actor && row.dataset.actor !== p.actor)) return;
     const walker = document.createTreeWalker(body,NodeFilter.SHOW_TEXT);
     let n, offset = p.chars;
     while ((n = walker.nextNode())) {
@@ -143,7 +143,7 @@ export function transcriptReader(thread, saveSize) {
     const term = query.value;
     const literal = term.replace(/[.*+?^\${}()|[\]\\]/g,'\\$&');
     hits = [];
-    if (term) for (const area of thread.querySelectorAll('.message-body, .worklog')) {
+    if (term) for (const area of thread.querySelectorAll('.message-body, .worklog, .guidance-record p')) {
       // Search inline formatting as continuous prose, keeping block boundaries distinct.
       const walker = document.createTreeWalker(area,NodeFilter.SHOW_TEXT);
       const groups = new Map();

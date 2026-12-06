@@ -1,3 +1,28 @@
+function statusIcon(name) {
+  const ns='http://www.w3.org/2000/svg';
+  const icon=document.createElementNS(ns,'svg'), use=document.createElementNS(ns,'use');
+  icon.setAttribute('class','ico');
+  icon.setAttribute('aria-hidden','true');
+  use.setAttribute('href','#team-icon-'+name);
+  icon.append(use);
+  return icon;
+}
+
+export function guidanceRecord(message) {
+  const record=document.createElement('aside'), label=document.createElement('strong');
+  record.className='guidance-record';
+  record.dataset.noteSeq=message.seq;
+  label.append(statusIcon('circle-check'),'已接收引导');
+  const time=document.createElement('time'), stamp=new Date(message.stamp);
+  time.dateTime=stamp.toISOString();
+  time.title=stamp.toLocaleString();
+  time.textContent=stamp.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
+  const text=document.createElement('p');
+  text.textContent=message.body;
+  record.append(label,time,text);
+  return record;
+}
+
 export function renderQueue(panel, rows, busy, call, action, chat) {
   const signature = JSON.stringify([chat,busy,rows]);
   if (panel.queueSignature===signature) return;
@@ -23,13 +48,9 @@ export function renderQueue(panel, rows, busy, call, action, chat) {
     const box=document.createElement('section'), title=document.createElement('strong');
     box.className=guiding?'queue-guidance':'queue-ordinary';
     const paused=!guiding && items[0].paused;
-    const label=guiding?'本轮引导':paused?'队列暂停':'排队中';
+    const label=guiding?'引导待接收':paused?'队列暂停':'排队中';
     title.textContent=label+(items.length>1?' · '+items.length:'');
-    if(!guiding){
-      const ns='http://www.w3.org/2000/svg',icon=document.createElementNS(ns,'svg'),use=document.createElementNS(ns,'use');
-      icon.setAttribute('class','ico');icon.setAttribute('aria-hidden','true');
-      use.setAttribute('href','#team-icon-layers');icon.append(use);title.prepend(icon);
-    }
+    title.prepend(statusIcon(guiding?'clock':paused?'pause':'layers'));
     title.title=guiding?'等待本轮接收':paused || '本轮结束后按顺序发送';
     box.setAttribute('aria-label',label);
     const body=document.createElement('div');

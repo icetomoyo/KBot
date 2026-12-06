@@ -9,6 +9,8 @@ export function messageQueue(store) {
       id INTEGER PRIMARY KEY REFERENCES queued_inputs(id) ON DELETE CASCADE,
       request TEXT UNIQUE NOT NULL, session TEXT NOT NULL, run TEXT NOT NULL, anchor INTEGER);
     UPDATE queued_inputs SET paused='重新打开后待继续' WHERE paused='';`);
+  if (!store.all('PRAGMA table_info(queued_steers)').some(column=>column.name==='work'))
+    store.db.exec('ALTER TABLE queued_steers ADD COLUMN work TEXT');
   const head = chat => store.one('SELECT id,paused,preview FROM queued_inputs WHERE chat=? AND id NOT IN (SELECT id FROM queued_steers) ORDER BY id LIMIT 1',chat);
   return {
     head,

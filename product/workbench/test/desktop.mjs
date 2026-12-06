@@ -94,6 +94,7 @@ const firstConsult = new Promise((resolve) => {
 });
 const waitFrame = Promise.withResolvers(), thinkFrame = Promise.withResolvers(), groupFrame = Promise.withResolvers();
 const finishWave=Promise.withResolvers(), waveRequests=[];
+const finishGuidedReply = Promise.withResolvers();
 const finishRichReply = Promise.withResolvers();
 const finishSearch = Promise.withResolvers();
 const topics = ['协作工作台 发布记录', '团队检索 来源引用', '本地助理 支持平台'];
@@ -238,7 +239,10 @@ const server = createServer(async (req, res) => {
   } else if (latest.role === 'tool' && history.findLast(m=>m.role==='user')?.content === '打开本地验收网页') {
     out = {content:'此轮答复没有内嵌引用。'};
   } else if (latest.content === '请先处理新指令') out = {content:'已单独处理新指令。'};
-  else if (groupRequest === '引导验收：先整理意见') out={content:'已按本轮补充调整。'};
+  else if (groupRequest === '引导验收：先整理意见') {
+    await finishGuidedReply.promise;
+    out={content:'已按本轮补充调整。'};
+  }
   else if (latest.content === '请分别查证三项产品信息。') {
     out = {content:'我会分别核对发布记录、来源引用和支持平台。',tool_calls:topics.map((query,index)=>({
       index,id:'lookup-'+index,type:'function',function:{name:'web_search',arguments:JSON.stringify({query})}
@@ -2142,6 +2146,8 @@ async function verifyOffline(ev) {
   await invoke('submit',{chat:'kbot',text:'按优先级列出下一步。'});
   await until(()=>ev('document.querySelector("[data-queue-action=more-queued]")?.textContent==="查看其余 1 条"'),'多条排队没有收起');
   assert.equal(await ev('document.querySelectorAll(".queue-ordinary li:not([hidden])").length'),2);
+  assert.equal(await ev('document.querySelector(".queue-guidance strong").textContent'),'引导待接收');
+  assert.equal(await ev('!!document.querySelector("#delta .guidance-record")'),false);
   await captureResearch('guidance-and-queue','#composer');
   await btn('.queue-ordinary button','查看其余');
   assert.equal(await ev('document.querySelectorAll(".queue-ordinary li:not([hidden])").length'),3);
@@ -2153,7 +2159,11 @@ async function verifyOffline(ev) {
     await until(()=>ev('document.querySelectorAll(".queue-ordinary li").length==='+String(2-i)),'移除后队列没有更新');
   }
   await btn('#decisions button','拒绝');
-  await until(()=>ev('!document.querySelector("#delta") && !!document.querySelector(".mine .steer-receipt") && document.querySelector("#thread .message:last-child .message-body")?.textContent.includes("已按本轮补充调整")'),'本轮送达后未展示引导标记或定版回答');
+  try {
+    await until(()=>ev('!document.querySelector(".queue-guidance") && document.querySelector("#delta .guidance-record p")?.textContent==="引导验收：先整理意见"'),'Bot 工作期间未显示已接收引导');
+  } finally { finishGuidedReply.resolve(); }
+  await until(()=>ev('!document.querySelector("#delta") && document.querySelector("#thread .message:last-child .guidance-record strong")?.textContent==="已接收引导" && document.querySelector("#thread .message:last-child .message-body")?.textContent.includes("已按本轮补充调整")'),'引导记录未保留在定版回复内');
+  assert.equal(await ev('[...document.querySelectorAll(".message.mine")].some(el=>el.textContent.includes("引导验收：先整理意见"))'),false);
   await click('primaryBot');
   await invoke('saveBot',{...(await snapshot()).bots.find(b=>b.id==='kbot'),mode:'full-access'});
   const originalGroup = await invoke('createGroup',{title:'重复群验收',members:[ids.writer]});

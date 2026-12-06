@@ -172,7 +172,9 @@ async function execute(host,turn,instructions) {
       const render=view=>{
         questions?.sync(view.interactions);
         for (const item of view.items) {
-          if (item.type==='user' && item.inputId) guidance?.delivered(item.inputId);
+          if (item.type==='user' && guidance) {
+            for (const inputId of item.inputIds ?? []) guidance.delivered(inputId);
+          }
           if (item.runId!==runId) continue;
           if (!outputLimit && item.notice?.code==='output_limit') {
             outputLimit=true;

@@ -53,6 +53,27 @@ test('引导没有抵达模型时保留为暂停的队列项，重开后也不�
   assert.equal(runs,1);
 });
 
+test('早期私聊引导按原问题归到历史回复，缺少关联的记录保留在原位',async t=>{
+  const {app,root,reopen}=await fixture(t);
+  const store=openStore(root);
+  const seq=(author,body)=>Number(store.append('kbot',author,body).lastInsertRowid);
+  let guide,reply,orphan;
+  try {
+    store.sessionBinding('kbot','kbot').save('old-session');
+    const input=seq('user','原问题');
+    guide=seq('user','补充说明');
+    reply=seq('kbot','早期答复');
+    store.run("INSERT INTO reply_links VALUES(?,'guidance','old-request')",guide);
+    store.run("INSERT INTO branch_receipts VALUES(?,'old-session',?)",guide,input);
+    store.run("INSERT INTO branch_turns(seq,reply,family,session,parent,head) VALUES(?,?,'family','old-session',0,'end')",input,reply);
+    orphan=seq('user','另一条引导');
+    store.run("INSERT INTO reply_links VALUES(?,'guidance','other-request')",orphan);
+  } finally {store.db.close();}
+  const expected=[{seq:guide,reply,work:null},{seq:orphan,reply:null,work:null}];
+  assert.deepEqual(app.snapshot().guidance.map(row=>({...row})),expected);
+  assert.deepEqual(reopen().snapshot().guidance.map(row=>({...row})),expected);
+});
+
 test('排队按提交顺序只发送一次；可移除，其他私聊独立，过期停止键不影响下一轮',async t=>{
   const {app,calls} = await fixture(t);
   const peer = app.saveBot({name:'审阅员',mode:'ask-on-write'});

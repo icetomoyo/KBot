@@ -1757,30 +1757,39 @@ aside > header {
   padding-bottom: 4px;
   margin-bottom: 6px;
   border-bottom: 1px solid var(--border);
-  font-size: 12px;
+  font-size: 14px;
+  line-height: 1.55;
   color: var(--text-secondary);
 }
-#messageQueue section { display: grid; grid-template-columns: 8em minmax(0,1fr); align-items: baseline; gap: 0 8px; padding: 4px 2px; }
+#messageQueue section { display: grid; grid-template-columns: max-content minmax(0,1fr); align-items: start; gap: 4px 8px; padding: 6px 0; }
 #messageQueue section + section, #messageQueue li + li { border-top: 1px solid var(--border); }
-#messageQueue strong { font-weight: 550; line-height: 1.5; }
+#messageQueue strong, .guidance-record strong { display: inline-flex; align-items: center; gap: 6px; font-weight: 550; }
+#messageQueue strong { min-width: 6.7em; padding-block: 2px; }
+#messageQueue strong .ico, .guidance-record .ico { width: 16px; height: 16px; flex: none; }
 .queue-guidance strong { color: var(--text-active); }
-.queue-guidance strong::before, .steer-receipt::before { content: '↳ '; }
-.queue-ordinary strong .ico { width: 12px; height: 12px; margin-inline-end: 4px; vertical-align: -1px; }
-.queue-messages { min-width: 0; border-inline-start: 1px solid var(--border); padding-inline-start: 10px; }
+.queue-messages { min-width: 0; }
 #messageQueue ol { margin: 0; padding: 0; list-style: none; }
-#messageQueue li { display: flex; align-items: baseline; gap: 8px; padding: 3px 0; }
+#messageQueue li { display: flex; align-items: baseline; gap: 8px; padding: 2px 0; }
 #messageQueue li[hidden] { display: none; }
-#messageQueue li span { flex: 1; min-width: 0; color: var(--text); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+#messageQueue li span { flex: 1; min-width: 0; color: var(--text); overflow-wrap: anywhere; }
 .queue-actions, .queue-paused { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; }
 .queue-paused { color: var(--status-warn-text); margin-top: 4px; }
-.steer-receipt { color: var(--text-active); background: var(--accent-soft); border-radius: 4px; padding: 1px 6px; font-size: 11px; }
+.guidance-record {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 2px 10px;
+  margin: 6px 0 10px var(--reply-indent); padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--border); color: var(--text-secondary);
+  font-size: 14px; line-height: 1.55;
+}
+.guidance-record strong { color: var(--status-ok-text); }
+.guidance-record time { color: var(--text-muted); font-size: 12px; }
+.guidance-record p { flex-basis: 100%; margin: 0; white-space: pre-wrap; }
+.group-speaker .guidance-record { margin-inline-start: 0; }
 #messageQueue button {
   background: transparent; color: var(--text-secondary); font-size: inherit; padding: 3px 5px;
 }
 #messageQueue button:hover, #messageQueue button:focus-visible { color: var(--text-active); background: var(--bg-hover); }
 @container (max-width: 420px) {
   #messageQueue section { grid-template-columns: minmax(0,1fr); }
-  .queue-messages { border: 0; padding: 0; }
   #messageQueue li { flex-wrap: wrap; }
   #messageQueue li span { flex-basis: 12em; }
 }

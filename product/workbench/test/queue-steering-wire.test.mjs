@@ -11,6 +11,7 @@ import * as engine from '../engines/kodax/index.mjs';
 for(const outcome of ['完成','失败','停止'])test('咨询同事后'+outcome+'的轮次只投递一次补充引导', {timeout:25000}, async t=>{
   const root=await mkdtemp(join(tmpdir(),'kbot-steer-'));
   const waiting=Promise.withResolvers(), release=Promise.withResolvers(), requests=[];
+  const nextRequest=Promise.withResolvers(), finishReply=Promise.withResolvers();
   let peer,retried=false;
   const server=createServer(async(req,res)=>{
     const chunks=[];
@@ -18,6 +19,10 @@ for(const outcome of ['完成','失败','停止'])test('咨询同事后'+outcome
     if (!chunks.length) {res.writeHead(404).end();return;}
     const request=JSON.parse(Buffer.concat(chunks));
     requests.push(request);
+    if(!retried && requests.length===3 && outcome==='完成') {
+      nextRequest.resolve();
+      await finishReply.promise;
+    }
     if(!retried && requests.length>=3){
       if(outcome==='停止'){app.stop('kbot');return;}
       if(outcome==='失败'){
@@ -45,6 +50,7 @@ for(const outcome of ['完成','失败','停止'])test('咨询同事后'+outcome
   app.saveBot({id:'kbot',name:'主 Bot',mode:'full-access',connection:connection('parent')});
   peer=app.saveBot({name:'评审',mode:'full-access',connection:connection('peer')});
   const turn=app.run({chat:'kbot',text:'请同事评审'}), guidance='先建群再讨论';
+  const expectedGuides=outcome==='完成' ? [guidance,'最后给出摘要'] : [guidance];
   try {
     await Promise.race([waiting.promise,turn.then(()=>assert.fail('没有进入同事咨询'))]);
     app.submit({chat:'kbot',text:guidance});
@@ -55,8 +61,26 @@ for(const outcome of ['完成','失败','停止'])test('咨询同事后'+outcome
     await assert.rejects(app.steerQueued({...params,chat:peer}));
     await Promise.all([app.steerQueued(params),app.steerQueued(params)]);
     assert.ok(app.snapshot().queue[0].guiding);
+    if(expectedGuides.length>1) {
+      app.submit({chat:'kbot',text:expectedGuides[1]});
+      const next=app.snapshot().queue.find(row=>!row.guiding);
+      await app.steerQueued({chat:'kbot',id:next.id,run:next.steerRun});
+    }
   } finally {release.resolve();}
-  if(outcome==='完成')await turn;
+  if(outcome==='完成'){
+    try {
+      await Promise.race([nextRequest.promise,turn.then(()=>assert.fail('未进入引导后的请求'))]);
+      for(let i=0;i<80 && app.snapshot().guidance.length<expectedGuides.length;i++)await new Promise(resolve=>setTimeout(resolve,25));
+      const live=app.snapshot();
+      assert.deepEqual(live.queue,[]);
+      assert.equal(live.guidance.length,expectedGuides.length);
+      for(const receipt of live.guidance) {
+        assert.equal(receipt.work,live.live[0].workId);
+        assert.equal(receipt.reply,null);
+      }
+    } finally { finishReply.resolve(); }
+    await turn;
+  }
   else await assert.rejects(turn);
   assert.deepEqual(requests.slice(0,3).map(r=>r.model),['parent','peer','parent']);
   assert.equal(requests[2].messages.filter(m=>m.role==='user' && JSON.stringify(m.content).includes(guidance)).length,1);
@@ -64,6 +88,8 @@ for(const outcome of ['完成','失败','停止'])test('咨询同事后'+outcome
   assert.deepEqual(state.queue,[]);
   assert.equal(state.messages.filter(m=>m.body===guidance).length,1);
   assert.equal(state.replyLinks.find(l=>l.kind==='guidance').seq,state.messages.find(m=>m.body===guidance).seq);
+  assert.deepEqual(state.guidance.map(receipt=>state.messages.find(message=>message.seq===receipt.seq).body),expectedGuides);
+  assert.ok(state.guidance.every(receipt=>receipt.reply===state.messages.at(-1).seq && receipt.work));
   if(outcome==='完成')assert.equal(requests.length,3);
   else{
     const seq=state.messages[0].seq;

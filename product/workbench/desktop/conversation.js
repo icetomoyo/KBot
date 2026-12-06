@@ -1,3 +1,4 @@
+import { guidanceRecord } from './message-queue.js';
 import { grantChoices } from './grant-choices.mjs';
 import {questionDock} from './questions.js';
 import { formatElapsed } from './elapsed.mjs';
@@ -142,7 +143,15 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     const live = state.live.find((l) => l.chat === selected);
     const progressByReply = progressForReplies(c, state.messages, state.replyLinks);
     const folded = foldedNoteIds([live?.progress,...progressByReply.values()]);
-    const visible = state.messages.filter(m => !folded.has(m.seq));
+    const receipts = new Map(state.guidance.map(row=>[row.seq,row]));
+    const messageIds = new Set(state.messages.map(m=>m.seq));
+    const liveWorks = new Set((live?.queuePlan ? live.speakers : live ? [live] : []).map(slot=>slot.workId));
+    const embedded = [], visible = [];
+    for (const message of state.messages) {
+      const receipt = receipts.get(message.seq);
+      if (receipt && (messageIds.has(receipt.reply) || liveWorks.has(receipt.work))) embedded.push(message);
+      else if (!folded.has(message.seq)) visible.push(message);
+    }
     const thread = $('thread'), sameChat = thread.dataset.chat === c.id;
     const position = sameChat ? reader.capture() : null;
     const bodyFocus = sameChat && document.activeElement.closest('.chat-table-scroll, .duty-decision-card') && document.activeElement;
@@ -161,7 +170,6 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     }
     thread.dataset.chat = c.id;
     const layouts = new Map(state.messageParts.map((p) => [p.seq, p.layout]));
-    const guided = new Set(state.replyLinks.filter(link=>link.kind==='guidance').map(link=>link.seq));
     const decisions = new Map(state.replyLinks.filter(link=>link.kind==='duty_decision').map(link=>[link.seq,link.ref]));
     const content = $('threadContent');
     content.innerHTML = visible
@@ -178,10 +186,11 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       const m = visible[i], id = m.author;
       el.dataset.seq = m.seq;
       el.dataset.actor = id;
-      if (guided.has(m.seq)) {
-        const receipt=document.createElement('span');
-        receipt.className='steer-receipt'; receipt.textContent='本轮引导';
-        el.querySelector('small').append(receipt);
+      if (receipts.has(m.seq)) {
+        // The original run may predate work attribution. Keep its receipt at the recorded time.
+        el.classList.remove('mine');
+        el.replaceChildren(guidanceRecord(m));
+        return;
       }
       const body = el.querySelector('.message-body'), previous = previousBodies.get(String(m.seq));
       if (previous?.messageSource === m.body && previous.messageStamp === m.stamp) body.replaceWith(previous);
@@ -386,6 +395,15 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     }
     const waiting = state.pending.length > 0;
     if (live && !live.queuePlan) showLiveActivity(live);
+    const stream = $('delta');
+    const liveBodies = new Map([...stream?.querySelectorAll('.group-speaker') || []]
+      .map(row=>[row.dataset.workId,row.lastElementChild]));
+    if (live && !live.queuePlan) liveBodies.set(live.workId,stream.querySelector('.stream-text'));
+    for (const message of embedded) {
+      const {reply,work} = receipts.get(message.seq);
+      const body = messages.get(reply)?.querySelector(':scope > .message-body') || liveBodies.get(work);
+      body.before(guidanceRecord(message));
+    }
     if (focusedPlan) {
       const card=[...thread.querySelectorAll('.work-plan')].find(el=>el.dataset.replyId===focusedPlan.dataset.replyId);
       (card?.querySelector(planControl==='button' && card.open?'button:not([hidden])':'summary') || card?.querySelector('summary'))?.focus({preventScroll:true});

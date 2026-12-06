@@ -606,7 +606,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
         const ctx = {
           chat: id,userSeq,speakerWork,guidedRetry,
           bindSteer: userSeq && !scheduled && !assignment && !synthesis && !groupReply && !fromSuggestion && !goalWake
-            ? control=>steering.bind(id,member.id,c.kind==='direct'?Number(userSeq):null,control) : undefined,
+            ? control=>steering.bind(id,member.id,c.kind==='direct'?Number(userSeq):null,currentWork,control) : undefined,
           onHostTurn: userSeq && !assignment && !scheduled && !synthesis && c.kind==='direct' ? receipt=>{ctx.hostTurn=receipt;} : undefined,
           workId: currentWork,
           assignment,synthesis,goalWake,groupReply:!!groupReply,userInitiated:!(scheduled||assignment||synthesis||fromSuggestion||groupReply||goalWake),
@@ -878,6 +878,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
       ),
       busyChats: [...live.keys()],
       queue: steering.list(id),
+      guidance: steering.receipts(id),
       ...modelSettings.snapshot(),
       pending: [...pending.values()]
         .filter((p) => p.chat === id)
