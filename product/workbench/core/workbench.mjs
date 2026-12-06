@@ -128,7 +128,7 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   const usage = tokenUsage(s,clock,auth.redact);
   const modelSettings = modelConnections({ s, auth, engines, root, changed, usageEvents:usage.events });
   const {safeText:safeChatText,displayText}=chatRedactor(auth.redact,privatePaths);
-  const chatStatus=chatState(s,changed,displayText,safeChatText,clock);
+  const chatStatus=chatState(s,event,displayText,safeChatText,clock);
   const dataGuard = readablePathGuard(root,privatePaths);
   const {dataSummary,exportBackup,workspaceSize}=backupData(root,dataGuard,integrations.backup);
   const discovery=engines.list().find(e=>e.discoverSkillCatalog);

@@ -106,14 +106,26 @@ $('exportChat').onclick=()=>{
   $('readingMenu').hidePopover();
   exportChat(current());
 };
-const renderChatList=chatList({switchChat,refresh,chatOperations:drawer.chatOperations,exportChat,
+const {render:renderChatList,renderDraft}=chatList({switchChat,refresh,chatOperations:drawer.chatOperations,exportChat,
   openProfile:id=>{switchChat(id);panel('profile');}});
 const center=teamCenter({switchChat,openQuestion:(chat,key)=>{locateQuestion(chat,key);switchChat(chat);},hideInspector:()=>{theatre.close();panel('');},refresh,editDuty:row=>forms.dutyEditor(row.bot,row),
   previewFile:(chat,path)=>showDelivery(chat,path,()=>center.visible())});
+// A snapshot already in flight can arrive after a newer draft notification.
+let draftUpdates;
+function applyDraft(chats,{chat,preview,epoch}) {
+  const row=chats?.find(c=>c.id===chat);
+  if(row?.draftEpoch!==epoch)return;
+  row.draftPreview=preview;
+  row.hasDraft=!!preview;
+  return row;
+}
 async function refresh() {
   const token = ++serial;
+  const updates=draftUpdates=new Map();
   const v = await call('snapshot', {chat:selected,knownDraftEpoch:drafts.get(selected)?.epoch,actor:$('speaker').dataset.chat===selected ? $('speaker').value : undefined});
   if (token !== serial) return;
+  for(const update of updates.values())applyDraft(v.chats,update);
+  draftUpdates=null;
   const previous=renderedChat===selected ? state : null;
   setSnapshot(v);
   if (!current() && selected !== 'kbot') {
@@ -267,6 +279,12 @@ function render() {
   bindPresence();
 }
 window.kbot.on((e) => {
+  if(e.type==='draft_saved'){
+    draftUpdates?.set(e.chat,e);
+    const row=applyDraft(state?.chats,e);
+    if(row)renderDraft(row);
+    return;
+  }
   if(e.type==='bot_lifecycle'){lifecycle.set(e.id,e);return;}
   if(e.type==='work_outcome'){
     reactions.record(e);

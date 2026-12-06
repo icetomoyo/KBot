@@ -16,10 +16,13 @@ export function chatList({switchChat,refresh,openProfile,chatOperations,exportCh
     parent.append(time,badge,preview);
     return {preview,badge,time};
   }
-  function updateMeta({preview,badge,time},chat) {
+  function updatePreview(preview,chat) {
     preview.textContent=chat.hasDraft?'[草稿] '+chat.draftPreview:chat.lastMessagePreview;
     preview.classList.toggle('is-draft',chat.hasDraft);
     preview.hidden=!preview.textContent;
+  }
+  function updateMeta({preview,badge,time},chat) {
+    updatePreview(preview,chat);
     badge.hidden=!chat.unreadCount && !chat.markedUnread;
     badge.textContent=chat.unreadCount?String(chat.unreadCount):'';
     badge.ariaLabel=chat.unreadCount?chat.unreadCount+' 条未读消息':'未读';
@@ -91,7 +94,7 @@ export function chatList({switchChat,refresh,openProfile,chatOperations,exportCh
     pin.setAttribute('aria-pressed',String(chat.pinned));
   }
 
-  return function render() {
+  function render() {
     updateMeta(primaryMeta,state.chats.find(chat=>chat.id==='kbot'));
     const chats=state.chats.filter(chat=>chat.id!=='kbot');
     const present=new Set(chats.map(chat=>chat.id));
@@ -110,5 +113,10 @@ export function chatList({switchChat,refresh,openProfile,chatOperations,exportCh
       else list.insertBefore(entry.row,next);
     }
     renderSections();
-  };
+  }
+  function renderDraft(chat) {
+    const meta=chat.id==='kbot'?primaryMeta:rows.get(chat.id)?.meta;
+    if(meta)updatePreview(meta.preview,chat);
+  }
+  return {render,renderDraft};
 }

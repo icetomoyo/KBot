@@ -120,6 +120,37 @@ export async function verifyLayout(ev, until, baseUrl) {
   const frames = () => ev('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))))');
   await frames();
   assert.ok(await gap() <= 2, '从历史位置发送消息后应持续追到最新');
+  const threadTop=()=>ev('document.getElementById("thread").scrollTop');
+  const draftPreview=()=>ev('document.querySelector("#chat-"+document.querySelector("#thread").dataset.chat+" .chat-preview").textContent');
+  await ev('document.getElementById("input").focus();document.getElementById("thread").scrollTop-=1');
+  await frames();
+  const nearBottom=await threadTop();
+  await ev.typeText('先');
+  await until(async()=>await draftPreview()==='[草稿] 先','草稿未显示');
+  await frames();
+  assert.equal(await threadTop(),nearBottom,'单行输入不应把接近底部的记录挪动一个像素');
+  await ev('document.getElementById("thread").scrollTop-=140');
+  await frames();
+  const beforeTyping=await threadTop();
+  await ev('window.typingRow=document.querySelector("#thread .message")');
+  for(const character of '起草回复'){
+    await ev.typeText(character);
+    await until(async()=>(await draftPreview()).endsWith(character),'草稿未更新到会话列表');
+    await frames();
+    assert.equal(await threadTop(),beforeTyping,'打字或草稿保存不应挪动历史阅读位置');
+  }
+  assert.ok(await ev('window.typingRow.isConnected'),'草稿自动保存不应重建聊天记录');
+  const inputHeight=await ev('document.getElementById("input").clientHeight');
+  await ev.typeText('测量输入栏自动换行时的位置。'.repeat(15));
+  await frames();
+  assert.ok(await ev('document.getElementById("input").clientHeight')>inputHeight);
+  assert.equal(await threadTop(),beforeTyping,'上翻时输入栏换行应保留阅读位置');
+  await click('#goLatest');
+  await ev('document.getElementById("input").replaceChildren();document.getElementById("input").dispatchEvent(new InputEvent("input",{bubbles:true}))');
+  await until(async()=>!(await draftPreview()).startsWith('[草稿]'),'清空后侧栏仍显示草稿');
+  await frames();
+  assert.ok(await gap()<=2,'输入栏收缩后应保持追底');
+  await ev('delete window.typingRow');
   const growLastReply = () => ev('document.querySelector("#thread .message:last-child .message-body").append(Object.assign(document.createElement("div"),{style:"height:240px"}))');
   await growLastReply();
   await frames();

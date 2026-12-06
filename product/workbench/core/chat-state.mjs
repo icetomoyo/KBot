@@ -1,7 +1,7 @@
 import {isAbsolute} from 'node:path';
 const imageBudget=4*1024*1024;
 
-export function chatState(s,changed,displayText,safeText,clock) {
+export function chatState(s,emit,displayText,safeText,clock) {
   function preview(text) {
     return Array.from(displayText(text).replace(/\s+/g,' ').trim()).slice(0,60).join('');
   }
@@ -59,7 +59,7 @@ export function chatState(s,changed,displayText,safeText,clock) {
     else s.run(`INSERT INTO chat_drafts(chat,parts,speaker,updatedAt,preview,omittedImages) VALUES(?,?,?,?,?,?)
       ON CONFLICT(chat) DO UPDATE SET parts=excluded.parts,speaker=excluded.speaker,updatedAt=excluded.updatedAt,
       preview=excluded.preview,omittedImages=excluded.omittedImages`,chat,JSON.stringify(saved),speaker,clock(),summary,omittedImages);
-    changed();
+    emit({type:'draft_saved',chat,epoch:c.draftEpoch,preview:summary});
     return true;
   }
   function sent(chat) {
@@ -75,5 +75,5 @@ export function chatState(s,changed,displayText,safeText,clock) {
       ON CONFLICT(chat) DO UPDATE SET lastReadSeq=MAX(lastReadSeq,excluded.lastReadSeq),
       markedUnread=excluded.markedUnread`,chat,Math.min(seq??latest,latest),Number(unread));
   }
-  return {rows,markChatRead(request){writeRead(request);changed();},saveDraft,draft,sent};
+  return {rows,markChatRead(request){writeRead(request);emit({type:'changed'});},saveDraft,draft,sent};
 }
