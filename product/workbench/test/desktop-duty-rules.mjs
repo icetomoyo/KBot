@@ -167,4 +167,54 @@ export async function verify(ev, until, {restart,baseUrl,notes}) {
   assert.equal(reset.state,'就绪');
   assert.equal(reset.triggers[0].id,consumed.triggers[0].id);
   assert.equal(reset.triggers[0].firedAt,undefined);
+
+  await click('#configClose');
+  const other=await api('saveBot',{name:'档案员',connection});
+  const future=Date.now()+86400000;
+  const goals=['归档日报附件','核对日报数据','归档每周纪要','校验日报交付目录','归档会议记录',
+    '整理客户回访','整理月度汇总','核对会议待办','季末复核'];
+  for(const [n,goal] of goals.entries()){
+    const bot=n%2?'kbot':other;
+    await api('createDuty',{chat:bot,bot,goal,triggers:[{kind:'once',at:future+n*60000}]});
+  }
+  const mixed=await api('createDuty',{chat:other,bot:other,goal:'同步资料库',triggers:[
+    {kind:'timer',seconds:86400},{kind:'watch',path:notes}]});
+  await api('toggleDuty',{id:mixed,enabled:false});
+  await click('#openTeamCenter');
+  const directory='#team-section-duties', find=directory+' input[type=search]';
+  const select=label=>directory+' select[aria-label="'+label+'"]';
+  const ids=()=>ev('[...document.querySelectorAll('+JSON.stringify(team)+')].map(el=>el.dataset.id)');
+  await until(async()=> (await ids()).length===8,'职责首页没有按页加载');
+  assert.equal(await ev('document.querySelectorAll("#team-section-duties h3").length'),2);
+  await click(directory+' footer button:last-child');
+  assert.equal((await ids()).length,3);
+  await fill(find,'季末复核');
+  assert.equal((await ids()).length,1,'搜索应覆盖全部页面');
+  await fill(find,'');
+  await click(directory+' [aria-controls="team-duty-filters"]');
+  await fill(select('负责 Bot'),other);
+  await fill(select('职责状态'),'暂停');
+  await fill(select('触发方式'),'watch');
+  assert.deepEqual(await ids(),[mixed],'组合筛选漏掉非首个触发规则');
+  await fill(find,'不可能命中');
+  assert.equal((await ids()).length,0);
+  assert.equal(await read(directory+' .team-empty','hidden'),false);
+  await click(directory+' .duty-toolbar button:last-child');
+  await fill(select('职责排序'),'time');
+  await fill(select('触发方式'),'once');
+  assert.deepEqual(await ev('[...document.querySelectorAll("#team-section-duties article > div > strong:first-of-type")].map(e=>e.textContent)'),
+    goals.slice(0,8));
+  await fill(select('职责排序'),'owner');
+  await fill(find,'日报');
+  await fill(select('负责 Bot'),other);
+  await click('#returnFromTeam');
+  await click('#openTeamCenter');
+  await until(async()=> (await ids()).length===1,'返回总控未恢复搜索与负责人筛选');
+  assert.equal(await read(find,'value'),'日报');
+  assert.equal(await read(select('负责 Bot'),'value'),other);
+  await ev.screen(true);
+  assert.ok(await ev('document.querySelector("#teamCenterContent").scrollWidth<=document.querySelector("#teamCenterContent").clientWidth+1'),'窄窗口的职责目录出现横向溢出');
+  await ev.screen(false);
+  await fill(select('负责 Bot'),'');
+  await ev.capture('team-duty-directory');
 }

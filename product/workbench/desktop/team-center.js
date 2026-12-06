@@ -6,6 +6,7 @@ import {showPlan} from './work-plan.js';
 import {dutyTrigger,nextDutyRun} from './duty-schedule.mjs';
 import {recoveryModes,reviewDescription} from './duty-recovery.js';
 import {visibleSteps} from './work-progress.js';
+import {dutyDirectory} from './team-duties.js';
 
 const labels={pending:'待我处理',suggestion:'建议',running:'运行中'};
 const time=value=>value ? new Date(value).toLocaleString([], {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}) : '';
@@ -26,7 +27,7 @@ function shortGoal(goal) {
 }
 export function teamCenter({switchChat,openQuestion,hideInspector,refresh,previewFile,editDuty}) {
   const center=$('teamCenter'), content=$('teamCenterContent'), launcher=$('openTeamCenter');
-  let revision=0, fileRevision=0, timer, ticker, day, showCompleted=false, filesDirty=false;
+  let revision=0, fileRevision=0, timer, ticker, day, directory, directorySelection, showCompleted=false, filesDirty=false;
   const busy=new Set(), sections=new Map(), counts=new Map(), choices=new Map();
   function badges(counts={}) {
     for(const [key,id] of [['pending','teamPendingCount'],['running','teamRunningCount'],['suggestion','teamSuggestionCount']]) {
@@ -44,6 +45,7 @@ export function teamCenter({switchChat,openQuestion,hideInspector,refresh,previe
     clearInterval(ticker);
     choices.clear();showCompleted=false;filesDirty=false;
     center.hidden=true;content.replaceChildren();sections.clear();counts.clear();
+    directorySelection=directory?.selection();directory=null;
     launcher.setAttribute('aria-pressed','false');
     $('workspace').hidden=false;
   }
@@ -119,7 +121,7 @@ export function teamCenter({switchChat,openQuestion,hideInspector,refresh,previe
     }
     if(!row.steps?.length) tools.remove();
   }
-  function renderRow(kind,row,id,workingChats) {
+  function renderRow(kind,row,id,workingChats,grouped) {
     if(kind==='file') {
       const file=element('button'), text=element('span');
       file.className='team-file';file.dataset.path=row.path;
@@ -212,8 +214,11 @@ export function teamCenter({switchChat,openQuestion,hideInspector,refresh,previe
       meta.push(row.state,time(row.ended),row.durationMs!=null && '耗时 '+formatElapsed(row.durationMs));
     }
     if(chat && kind!=='question' && !row.form) button('open','打开会话',()=>switchChat(chat));
-    const owner=kind==='pending' ? [row.chatTitle!==row.botName && row.chatTitle] : [row.botName,row.chatTitle];
-    body.append(element('strong',title),element('small',[...new Set([...owner,...meta].filter(Boolean))].join(' · ')));
+    const owner=grouped ? [row.chat!==row.bot && row.chatTitle] :
+      kind==='pending' ? [row.chatTitle!==row.botName && row.chatTitle] : [row.botName,row.chatTitle];
+    const metadata=element('small',[...new Set([...owner,...meta].filter(Boolean))].join(' · '));
+    body.append(element('strong',title));
+    if(!grouped)body.append(metadata);
     if(kind==='duty') {
       const edit=element('button','编辑职责');
       edit.dataset.action='edit';
@@ -227,6 +232,7 @@ export function teamCenter({switchChat,openQuestion,hideInspector,refresh,previe
       }
       const rule=element('p');
       rule.className='team-duty-trigger';
+      if(grouped)rule.append(metadata);
       rule.append(element('span',dutyTrigger(row)));
       body.append(rule);
       const next=nextDutyRun(row);
@@ -235,15 +241,15 @@ export function teamCenter({switchChat,openQuestion,hideInspector,refresh,previe
     }
     if(extra) body.append(extra);
     if(kind==='queued') body.prepend(icon('layers'));
-    if(kind==='duty') body.prepend(icon('calendar-days'));
+    if(kind==='duty' && !grouped) body.prepend(icon('calendar-days'));
     if(['pending','suggestion','input'].includes(kind)) body.prepend(icon('folder'));
     el.append(body);
     if(kind==='pending' || (kind==='duty' && row.state!=='待核对')) extra.append(buttons);
     else el.append(buttons);
     return el;
   }
-  function renderGroup(id,parts,workingChats=new Set()) {
-    const {group,rows,hint}=sections.get(id), existing=new Map([...rows.children].map(el=>[el.dataset.key,el]));
+  function renderRows(rows,parts,workingChats,grouped=false) {
+    const existing=new Map([...rows.children].map(el=>[el.dataset.key,el]));
     let i=0;
     for(const [kind,items] of parts) for(const row of items) {
       const id=row.id ?? row.turnId ?? JSON.stringify([row.duty,row.topic]);
@@ -254,9 +260,10 @@ export function teamCenter({switchChat,openQuestion,hideInspector,refresh,previe
       if(el?.teamSignature!==signature) {
         // Release the slot before building the new row so the task keeps its animation.
         if(kind==='running') el?.querySelector('kbot-avatar')?.remove();
-        const replacement=renderRow(kind,row,id,workingChats);
+        const replacement=renderRow(kind,row,id,workingChats,grouped);
         replacement.dataset.key=key;replacement.teamSignature=signature;
-        const focus=kind==='running' && el?.contains(document.activeElement) && document.activeElement.dataset.action;
+        const focus=el?.contains(document.activeElement) && document.activeElement.dataset.action;
+        if(kind==='duty' && el?.querySelector('details[open]')) replacement.querySelector('details').open=true;
         if(el) el.replaceWith(replacement);
         if(focus) replacement.querySelector('[data-action="'+focus+'"]')?.focus({preventScroll:true});
         el=replacement;
@@ -265,6 +272,11 @@ export function teamCenter({switchChat,openQuestion,hideInspector,refresh,previe
       i++;
     }
     for(const stale of existing.values()) stale.remove();
+    return i;
+  }
+  function renderGroup(id,parts,workingChats=new Set()) {
+    const {group,rows,hint}=sections.get(id);
+    const i=renderRows(rows,parts,workingChats);
     hint.hidden=i>0;
     group.hidden=i===0 && id!=='completed';
   }
@@ -283,7 +295,7 @@ export function teamCenter({switchChat,openQuestion,hideInspector,refresh,previe
     renderGroup('pending',[['pending',data.pending],['question',questions],['input',input],['suggestion',data.suggestions],['duty',reviews]],workingChats);
     renderGroup('active',[['running',data.running]]);
     renderGroup('queued',[['queued',queue]]);
-    renderGroup('duties',[['duty',data.duties]],workingChats);
+    directory.update(data.duties,workingChats);
     renderGroup('recent',[['recent',data.recentWork]]);
     sections.get('completed').group.hidden=!showCompleted;
     if(showCompleted) renderGroup('completed',[['completed',data.completed || []]]);
@@ -351,6 +363,7 @@ export function teamCenter({switchChat,openQuestion,hideInspector,refresh,previe
     section(feed,'recent','近期后台记录','还没有已结束的后台工作。');
     grid.append(feed);
     section(grid,'duties','长期职责','还没有长期职责。');
+    directory=dutyDirectory(sections.get('duties'),{element,botFace,renderRows},directorySelection);
     const empty=element('p','暂无团队活动。开始会话或安排职责后，可在这里查看进展。');
     empty.className='team-idle';
     for(const [id,{group}] of sections) group.hidden=id!=='files';

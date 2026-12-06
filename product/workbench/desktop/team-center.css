@@ -135,6 +135,31 @@ body:has(#teamCenter:not([hidden])) #primaryBot .primary-meta { display: grid; j
   margin: 6px 0 2px; color: var(--text-secondary); font-size: 13px;
 }
 .team-duty-trigger small { margin: 0; }
+#team-section-duties > header, .duty-toolbar, .duty-filter-fields, #team-section-duties > footer {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px;
+}
+#team-section-duties > header { min-height: 0; padding: 0; justify-content: flex-start; margin-bottom: 10px; }
+#team-section-duties h2 { margin: 0; }
+.duty-total, #team-section-duties footer span { color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+#team-section-duties header select { margin-left: auto; }
+#team-section-duties :is(.duty-toolbar,.duty-filter-fields) { border: 0; overflow: visible; border-radius: 0; margin-bottom: 8px; }
+#team-section-duties select, .duty-toolbar input, .duty-toolbar button, #team-section-duties footer button {
+  width: auto; max-width: 100%; min-width: 0; margin: 0; border: var(--team-rule);
+  background: var(--bg-elevated); color: var(--text-secondary); border-radius: 6px; padding: 5px 8px; font-size: 12px;
+}
+.duty-toolbar input { flex: 1 1 9rem; }
+.duty-toolbar button[aria-expanded="true"] { background: var(--bg-active); color: var(--team-blue); }
+.duty-filter-fields select { flex: 1 1 6rem; }
+.duty-results h3 {
+  display: flex; align-items: center; gap: 7px; margin: 0; padding: 6px 12px;
+  background: var(--bg-panel); border-bottom: var(--team-rule); font-size: 13px; overflow-wrap: anywhere;
+}
+.duty-results [data-kind="duty"] { padding: 10px 14px; }
+.duty-results > div + div { border-top: var(--team-rule); }
+.duty-results[data-view="time"] .team-duty-trigger small { order: -1; font-weight: 600; color: var(--text); }
+#team-section-duties > footer { justify-content: flex-end; margin-top: 8px; }
+#team-section-duties > footer span { margin-right: auto; }
+#team-section-duties [hidden] { display: none; }
 @media (max-width: 740px) {
   body:has(#teamCenter:not([hidden])) #findChat kbd { display: none; }
   body:has(#teamCenter:not([hidden])) #primaryBot { padding-inline: 4px; }
