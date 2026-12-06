@@ -59,10 +59,17 @@ test('并行发言时引导送给指定同事，另一位结束后仍能接收�
     assert.match(shared.queueReason,/多位同事/);
     assert.equal(named.steerRun,'run-'+author);
     await app.steerQueued({chat,id:named.id,run:named.steerRun});
+    app.submit({chat,text:'＠审阅员 请核对附件'});
+    app.submit({chat,text:'@所有人 再看一次'});
+    let [,addressed,everyone]=app.snapshot(chat).queue;
+    assert.equal(addressed.steerRun,'run-'+reviewer);
+    assert.equal(everyone.steerRun,undefined);
     gates.get(reviewer).resolve();
     for(let i=0;i<100 && !app.snapshot(chat).queue[0].steerRun;i++)await delay(10);
     [shared]=app.snapshot(chat).queue;
     assert.equal(shared.steerRun,'run-'+author);
+    assert.equal(app.snapshot(chat).queue.find(row=>row.id===addressed.id).steerRun,undefined);
+    await assert.rejects(app.steerQueued({chat,id:addressed.id,run:shared.steerRun}));
     await app.steerQueued({chat,id:shared.id,run:shared.steerRun});
     assert.deepEqual(deliveries,[[author,'给作者的补充'],[author,'共同补充']]);
   } finally {

@@ -12,6 +12,31 @@ export async function verify(ev,until,{baseUrl,notes,restart}) {
     await until(()=>ev('document.querySelector("#speaker").dataset.chat==='+JSON.stringify(id)),'未打开会话');
   };
   await until(()=>ev('!!'+row(chat)),'未显示群聊');
+  await open('kbot');
+  await ev(`(() => {
+    const input=document.querySelector('#input'), data=new DataTransfer();
+    const png=document.createElement('canvas').toDataURL().split(',')[1];
+    data.items.add(new File([Uint8Array.from(atob(png),c=>c.charCodeAt(0))],'async.png',{type:'image/png'}));
+    const decode=window.createImageBitmap;
+    window.createImageBitmap=async blob=>{
+      await new Promise(done=>window.finishPaste=done);
+      window.createImageBitmap=decode;
+      return decode.call(window,blob);
+    };
+    input.focus();
+    input.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+  })()`);
+  await until(()=>ev('typeof window.finishPaste==="function"'),'未进入图片解码');
+  await open(bot);
+  await ev('document.querySelector("#input").focus()');
+  await ev.typeText('另一会话的草稿');
+  assert.equal(await ev('document.querySelector("#send").disabled'),false,'其他会话的图片加载不应阻止发送');
+  await ev('window.finishPaste();true');
+  await open('kbot');
+  await until(()=>ev('!!document.querySelector("#input .ref-image")'),'切换会话后图片没有归还原草稿')
+    .catch(async error=>{throw Error(error.message+await ev('document.querySelector("#notice").textContent'));});
+  await ev('document.querySelector("#input").replaceChildren();document.querySelector("#input").dispatchEvent(new Event("input"))');
+  assert.equal(await ev('document.querySelector("#send").disabled'),true,'空白草稿显示可发送');
   await api('submit',{chat:bot,text:'预算 $500'});
   await until(()=>ev(row(bot)+'.querySelector(".chat-unread")?.textContent==="1"'),'后台回复未显示未读计数');
   assert.ok(await ev(row(bot)+'.querySelector(".chat-preview").textContent'));

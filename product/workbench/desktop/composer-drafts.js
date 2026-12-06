@@ -1,11 +1,11 @@
 // Keep the editable copy while switching views. Each write carries the epoch from
 // its original conversation, so a delayed timer cannot undo a send or clear.
 export function composerDrafts(call,notice) {
-  const entries=new Map(),pending=new Map(),inFlight=new Set();
+  const entries=new Map(),pending=new Map(),submissions=new Map(),inFlight=new Set();
   let timer;
   function restore(chat,saved) {
     let entry=entries.get(chat.id);
-    if(entry?.epoch===chat.draftEpoch)return entry;
+    if(entry && entry.epoch>=chat.draftEpoch)return entry;
     entry={parts:saved?.parts || [],speaker:saved?.speaker || '',epoch:chat.draftEpoch};
     entries.set(chat.id,entry);
     if(saved?.omittedImages)notice(saved.omittedImages+' 张图片超出草稿的 4 MB 上限，请重新添加。');
@@ -25,7 +25,9 @@ export function composerDrafts(call,notice) {
     clearTimeout(timer);
     for(const [chat,entry] of pending) {
       pending.delete(chat);
-      const write=call('saveDraft',{chat,...entry}).catch(error=>{
+      const submitted=submissions.get(chat);
+      const saved=submitted && entry!==submitted ? restoreInput(submitted,entry) : entry;
+      const write=call('saveDraft',{chat,...saved}).catch(error=>{
         if(entries.get(chat)===entry)pending.set(chat,entry);
         throw error;
       }).finally(()=>inFlight.delete(write));
@@ -36,14 +38,25 @@ export function composerDrafts(call,notice) {
   function forget(chat) {
     pending.delete(chat);
     entries.delete(chat);
+    submissions.delete(chat);
   }
-  function sent(chat,submitted) {
-    const latest=entries.get(chat);
+  function beginSend(chat) {
+    const submitted=entries.get(chat);
+    submissions.set(chat,submitted);
+    entries.set(chat,{parts:[],speaker:'',epoch:submitted.epoch});
+    return submitted;
+  }
+  function restoreInput(submitted,next) {
+    const parts=next.parts.length ? [...submitted.parts,'\n',...next.parts] : submitted.parts;
+    return {...submitted,parts};
+  }
+  function finishSend(chat,submitted,accepted) {
+    if(submissions.get(chat)!==submitted)return;
+    const next=entries.get(chat);
+    const draft=accepted ? next : restoreInput(submitted,next);
     forget(chat);
-    if(!submitted)return;
-    const empty={parts:[],speaker:'',epoch:submitted.epoch+1};
-    entries.set(chat,empty);
-    if(latest && latest!==submitted)update(chat,latest.parts,latest.speaker);
+    entries.set(chat,{parts:[],speaker:'',epoch:accepted ? submitted.epoch+1 : submitted.epoch});
+    update(chat,draft.parts,draft.speaker);
   }
-  return {get:id=>entries.get(id),restore,update,flush,forget,sent};
+  return {get:id=>entries.get(id),restore,update,flush,forget,beginSend,finishSend};
 }

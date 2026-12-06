@@ -53,6 +53,23 @@ test('引导没有抵达模型时保留为暂停的队列项，重开后也不�
   assert.equal(runs,1);
 });
 
+test('移除单独暂停的队首会继续发送下一条待发消息',async t=>{
+  const {app,calls,root} = await fixture(t);
+  send(app,'原问题'); await flush();
+  send(app,'未送达的引导'); send(app,'后续问题');
+  const [head]=app.snapshot().queue;
+  const db=openStore(root);
+  try {
+    db.run("UPDATE queued_inputs SET paused=? WHERE id=?", '引导未送达，待继续', head.id);
+  } finally { db.db.close(); }
+  calls[0].resolve('完成'); await flush();
+  assert.equal(calls.length,1);
+  app.removeQueued({chat:'kbot',id:head.id}); await flush();
+  assert.equal(calls[1]?.input,'后续问题');
+  calls[1].resolve('完成'); await flush();
+  assert.deepEqual(app.snapshot().queue,[]);
+});
+
 test('早期私聊引导按原问题归到历史回复，缺少关联的记录保留在原位',async t=>{
   const {app,root,reopen}=await fixture(t);
   const store=openStore(root);

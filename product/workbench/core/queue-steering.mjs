@@ -65,11 +65,12 @@ export function queueSteering(store, queue, changed, parts) {
   }
   function list(chat) {
     const runs=[...(targets.get(chat)?.values() ?? [])];
-    return store.all(`SELECT q.id,q.preview,q.paused,q.guidanceKind,q.actor,g.request IS NOT NULL AS guiding
+    return store.all(`SELECT q.id,q.preview,q.paused,q.guidanceKind,q.steerActor AS actor,g.request IS NOT NULL AS guiding
       FROM queued_inputs q LEFT JOIN queued_steers g USING(id) WHERE q.chat=? ORDER BY q.id`,chat)
       .map(({actor,guidanceKind,guiding,...row})=>{
         if (guiding) return {...row,guiding:true};
         if (row.paused) return row;
+        if (guidanceKind==='group') return {...row,queueReason:'消息发给多位同事，将在下一轮处理'};
         if (guidanceKind==='references') return {...row,queueReason:'含引用，需在下一轮载入'};
         if (guidanceKind==='task' || !guidanceKind) return {...row,queueReason:'独立任务，按队列执行'};
         if (!runs.length) return {...row,queueReason:'当前没有可接收引导的回合'};

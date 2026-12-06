@@ -64,9 +64,10 @@ export function renderQueue(panel, rows, busy, call, action, chat) {
       const message=document.createElement('div');
       message.className='queue-preview';
       message.append(preview);
-      if (row.queueReason) {
+      const reasonText=row.queueReason || (!guiding && row.paused!==paused && row.paused);
+      if (reasonText) {
         const reason=document.createElement('small');
-        reason.textContent=row.queueReason;
+        reason.textContent=reasonText;
         message.append(reason);
       }
       li.append(message);

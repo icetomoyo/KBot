@@ -22,7 +22,7 @@ export async function verifyManagedDesktop(ev, root) {
     await ev(
       "document.querySelector('#input').textContent=" +
         JSON.stringify(text) +
-        ";document.querySelector('#send').click()"
+        ";document.querySelector('#input').dispatchEvent(new Event('input'));document.querySelector('#send').click()"
     );
     await delay(400);
     assert.ok((await call('snapshot', 'kbot')).messages.length > before, '输入框没有提交');

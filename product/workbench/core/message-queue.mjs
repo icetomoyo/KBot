@@ -7,7 +7,19 @@ function guidanceKind(input) {
 
 // Only a claimed message enters the transcript. The caller claims it in the same
 // SQLite transaction that appends the user input and creates the inflight record.
-export function messageQueue(store) {
+export function messageQueue(store,groupRecipients) {
+  function guidance(chat,input) {
+    const kind=guidanceKind(input), actor=input.actor ?? null;
+    if (kind==='text' || kind==='images') {
+      const address=input.parts?.filter(part=>typeof part==='string').join(' ') ?? input.text;
+      if (/[@＠]/u.test(address)) {
+        const audience=groupRecipients(chat,address,actor);
+        if (audience?.all || audience?.members.length>1) return ['group',null];
+        if (audience?.members.length===1) return [kind,audience.members[0]];
+      }
+    }
+    return [kind,actor];
+  }
   store.db.exec(`CREATE TABLE IF NOT EXISTS queued_inputs(
     id INTEGER PRIMARY KEY AUTOINCREMENT,chat TEXT REFERENCES chats(id) ON DELETE CASCADE,
     payload TEXT NOT NULL,preview TEXT NOT NULL,paused TEXT NOT NULL DEFAULT '');
@@ -21,19 +33,26 @@ export function messageQueue(store) {
   if (!store.all('PRAGMA table_info(queued_steers)').some(column=>column.name==='media'))
     store.db.exec('ALTER TABLE queued_steers ADD COLUMN media TEXT');
   // Snapshots only need eligibility and recipient, never the queued image bytes.
-  if (!store.all('PRAGMA table_info(queued_inputs)').some(column=>column.name==='guidanceKind')) store.atomic(()=>{
-    store.db.exec("ALTER TABLE queued_inputs ADD COLUMN guidanceKind TEXT; ALTER TABLE queued_inputs ADD COLUMN actor TEXT");
-    for(const {id} of store.all('SELECT id FROM queued_inputs')){
+  store.atomic(()=>{
+    const columns=store.all('PRAGMA table_info(queued_inputs)').map(c=>c.name);
+    if (!columns.includes('guidanceKind'))
+      store.db.exec('ALTER TABLE queued_inputs ADD COLUMN guidanceKind TEXT; ALTER TABLE queued_inputs ADD COLUMN actor TEXT');
+    if (!columns.includes('steerActor')) store.db.exec('ALTER TABLE queued_inputs ADD COLUMN steerActor TEXT');
+    // Older writers recorded only the dropdown recipient. Reuse the same routing
+    // rule on upgrade, keeping the original payload for normal queue delivery.
+    for(const {id,chat} of store.all('SELECT id,chat FROM queued_inputs WHERE steerActor IS NULL')){
       const input=JSON.parse(store.one('SELECT payload FROM queued_inputs WHERE id=?',id).payload);
-      store.run('UPDATE queued_inputs SET guidanceKind=?,actor=? WHERE id=?',guidanceKind(input),input.actor ?? null,id);
+      const [kind,recipient]=guidance(chat,input);
+      store.run('UPDATE queued_inputs SET guidanceKind=?,steerActor=? WHERE id=?',kind,recipient ?? '',id);
     }
   });
   const head = chat => store.one('SELECT id,paused,preview FROM queued_inputs WHERE chat=? AND id NOT IN (SELECT id FROM queued_steers) ORDER BY id LIMIT 1',chat);
   return {
     head,
     add(chat,payload,preview,reason) {
-      store.run('INSERT INTO queued_inputs(chat,payload,preview,paused,guidanceKind,actor) VALUES(?,?,?,?,?,?)',
-        chat,JSON.stringify(payload),preview.slice(0,180),reason,guidanceKind(payload),payload.actor ?? null);
+      const [kind,recipient]=guidance(chat,payload);
+      store.run('INSERT INTO queued_inputs(chat,payload,preview,paused,guidanceKind,actor,steerActor) VALUES(?,?,?,?,?,?,?)',
+        chat,JSON.stringify(payload),preview.slice(0,180),reason,kind,payload.actor ?? null,recipient ?? '');
     },
     list: chat => store.all('SELECT id,preview,paused FROM queued_inputs WHERE chat=? ORDER BY id',chat),
     input: id => JSON.parse(store.one('SELECT payload FROM queued_inputs WHERE id=?',id).payload),

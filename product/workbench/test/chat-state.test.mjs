@@ -4,7 +4,32 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {DatabaseSync} from 'node:sqlite';
+import {composerDrafts} from '../desktop/composer-drafts.js';
 import {workbench} from '../core/workbench.mjs';
+
+test('发送回执保留下一条草稿；失败恢复原附件，过期快照不会恢复已发送内容',async()=>{
+  const writes=[];
+  const drafts=composerDrafts(async(_,input)=>writes.push(input),assert.fail);
+  const chat={id:'group',draftEpoch:3}, image={kind:'image',value:'图.png'};
+  drafts.restore(chat);
+  drafts.update(chat.id,['核对',image],'author');
+  const first=drafts.beginSend(chat.id);
+  assert.deepEqual(drafts.get(chat.id).parts,[]);
+  drafts.update(chat.id,['核对第二项'],'reviewer');
+  drafts.finishSend(chat.id,first,true);
+  assert.deepEqual(drafts.restore(chat,first),{parts:['核对第二项'],speaker:'reviewer',epoch:4});
+  const second=drafts.beginSend(chat.id);
+  drafts.update(chat.id,[image],'');
+  await drafts.flush();
+  drafts.finishSend(chat.id,second,false);
+  assert.deepEqual(drafts.get(chat.id),{parts:['核对第二项','\n',image],speaker:'reviewer',epoch:4});
+  await drafts.flush();
+  assert.deepEqual(writes.at(-1).parts,drafts.get(chat.id).parts);
+  const cleared=drafts.beginSend(chat.id);
+  drafts.forget(chat.id);
+  drafts.finishSend(chat.id,cleared,false);
+  assert.equal(drafts.get(chat.id),undefined);
+});
 
 async function profile(t) {
   const root=await mkdtemp(join(tmpdir(),'kbot-chat-state-'));

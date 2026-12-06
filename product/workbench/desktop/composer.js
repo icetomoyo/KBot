@@ -38,12 +38,11 @@ async function imageRef(source, label) {
 
 export function composer({ input, menu, call, skills, servers, colleagues, memberRow, group, manageMembers, recentFiles, actor, manage, chat, notice, inspect, changed, keepDraft, onAttachment, onTyping, onDrag }) {
   const refs = new WeakMap();
-  const discarded=new Map();
+  const discarded=new Map(), pendingByChat=new Map();
   const paths = pathReference({call, loadPaths});
   const keyHint = document.querySelector('.keyhint');
   const sendHint = () => keyHint.dataset.sendHint || 'Enter 发送 · Shift + Enter 换行';
   let anchor,
-    pending = 0,
     generation = 0,
     trigger, searchTimer;
   function range() {
@@ -314,12 +313,12 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
       version = discarded.get(id),
       r = insertion;
     hide();
-    pending++;
+    pendingByChat.set(id,(pendingByChat.get(id) || 0)+1);
     changed();
     try {
       const items = await work();
       if (!items.length || discarded.get(id)!==version) return;
-      if (id !== chat()) keepDraft(id, items);
+      if (id !== chat() || input.inert) keepDraft(id, items);
       else if (marker && input.contains(marker)) {
         if (insertion.collapsed) r.setStartBefore(marker);
         r.setEndBefore(marker);
@@ -331,7 +330,9 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
       notice(e.message);
     } finally {
       marker?.remove();
-      pending--;
+      const count=pendingByChat.get(id)-1;
+      if (count) pendingByChat.set(id,count);
+      else {pendingByChat.delete(id);discarded.delete(id);}
       changed();
     }
   }
@@ -535,12 +536,12 @@ export function composer({ input, menu, call, skills, servers, colleagues, membe
   document.getElementById('attachments').onclick = () => (menu.hidden ? show() : hide());
   return {
     parts,
-    discardPending(id){if(pending)discarded.set(id,(discarded.get(id) || 0)+1);},
+    discardPending(id){if(pendingByChat.has(id))discarded.set(id,(discarded.get(id) || 0)+1);},
     set,
     chip,
     hide,
     get pending() {
-      return pending;
+      return pendingByChat.get(chat()) || 0;
     },
   };
 }

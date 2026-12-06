@@ -1057,18 +1057,18 @@ async function verifyOffline(ev) {
   ids.writer = await addBot('图文专员', 'writer', 'ask-on-write');
   await ev('window.kbot.call("setBotCapabilities",{botId:'+JSON.stringify(ids.writer)+',kind:"skill",enabledNames:["会议速记","shared-summary"]})');
   async function send(text) {
-    await until(()=>ev('!document.querySelector("#delta") && !document.querySelector("#send").disabled'), '对话尚未就绪');
+    await until(()=>ev('!document.querySelector("#delta") && !document.querySelector("#input").inert'), '对话尚未就绪');
     await ev(
       'document.querySelector("#input").textContent=' +
         JSON.stringify(text) +
-        ';document.querySelector("#send").click()'
+        ';document.querySelector("#input").dispatchEvent(new Event("input"));document.querySelector("#send").click()'
     );
   }
   const idle = () =>
     until(
       () =>
         ev(
-          '!document.querySelector("#delta") && !document.querySelector("#send").disabled && !document.querySelector("#input").textContent && document.querySelector("#thread").querySelector(".message:not(.mine)")'
+          '!document.querySelector("#delta") && document.querySelector("#send").disabled && !document.querySelector("#input").textContent && document.querySelector("#thread").querySelector(".message:not(.mine)")'
         ),
       '对话未完成'
     );
@@ -1246,7 +1246,7 @@ async function verifyOffline(ev) {
         await click('returnFromTeam');
       }
       const expected = allow ? 'shell-ok [已隐藏]' : '命令未执行';
-      await until(() => ev('document.querySelector("#thread").innerText.includes(' + JSON.stringify(expected) + ') && !document.querySelector("#send").disabled'), '未显示命令结果');
+      await until(() => ev('document.querySelector("#thread").innerText.includes(' + JSON.stringify(expected) + ') && !document.querySelector("#delta")'), '未显示命令结果');
     }
     assert.equal((await readFile(marker, 'utf8')).trim(), 'approved');
     await writeFile(join(workspace, 'shell-long.txt'), 'sample warning\r\n'.repeat(700));
@@ -1869,7 +1869,7 @@ async function verifyOffline(ev) {
     await invoke('saveBot', { ...proposer, mode: 'ask-on-write' });
     if (requester === 'kbot') await click('primaryBot');
     else await btn('#recentList .chat', proposer.name);
-    await until(() => ev('document.querySelector("#head").innerText.includes(' + JSON.stringify(proposer.name) + ') && !document.querySelector("#send").disabled'), '提议人的私聊未就绪');
+    await until(() => ev('document.querySelector("#head").innerText.includes(' + JSON.stringify(proposer.name) + ') && !document.querySelector("#input").inert'), '提议人的私聊未就绪');
     await ev('document.getElementById("input").focus()');
     await ev.typeText('请创建同事：' + name);
     await until(() => ev('document.getElementById("input").textContent.includes(' + JSON.stringify(name) + ') && !document.getElementById("send").disabled'), '创建请求尚未就绪');

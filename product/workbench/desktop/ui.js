@@ -156,6 +156,7 @@ function switchChat(id) {
   const previous=selected;
   selectChat(id);
   if(previous!==id){
+    $('composer').inert=true;
     $('input').inert=true;
     editor.set(drafts.get(id)?.parts,false);
   }
@@ -168,6 +169,7 @@ function render() {
   const draft=sending.has(c.id) && cached?cached:drafts.restore(c,state.drafts[c.id]);
   if($('input').inert || cached!==draft)editor.set(draft.parts,false);
   $('input').inert=false;
+  $('composer').inert=false;
   if(!c.archived && !$('workspace').hidden && !document.hidden && document.hasFocus()){
     const seq=state.messages.at(-1)?.seq ?? 0;
     if((readOnEntry && c.markedUnread) || (c.unreadCount && (readOnEntry || visibleSeq!==seq)))
@@ -333,11 +335,14 @@ const send = action(async () => {
   const act=current().kind==='direct' && parts.every(p=>typeof p==='string') && requestedAct(parts.join(''));
   if(act){theatre.perform(act);editor.set();return;}
   captureDraft();
-  const submitted=drafts.get(chat);
+  const actor=$('speaker').value || undefined;
+  const submitted=drafts.beginSend(chat);
+  editor.set([],false);
+  if(current().kind==='group')$('speaker').value='';
   sending.add(chat);
   $('send').disabled = true;
   if (!$('delta')) {
-    const owner = current().kind === 'direct' ? current().members[0] : $('speaker').value || parts.find((p) => p.kind === 'bot')?.value;
+    const owner = current().kind === 'direct' ? current().members[0] : actor || parts.find((p) => p.kind === 'bot')?.value;
     const block = document.createElement('div');
     block.id = 'delta';
     block.className = 'message stream';
@@ -350,15 +355,19 @@ const send = action(async () => {
     const payload = parts.every((p) => typeof p === 'string')
       ? { text: parts.join('').trim() }
       : { parts };
-    await call('submit', { chat, afterTurn: state.live.find(l => l.chat === chat)?.turnId, actor: $('speaker').value || undefined, ...payload });
-    drafts.sent(chat,submitted);
+    await call('submit', { chat, afterTurn: state.live.find(l => l.chat === chat)?.turnId, actor, ...payload });
+    drafts.finishSend(chat,submitted,true);
+  } catch(error) {
+    drafts.finishSend(chat,submitted,false);
     if(selected===chat){
       const remaining=drafts.get(chat);
-      editor.set(remaining.parts,false);
-      if(current()?.kind==='group')$('speaker').value=remaining.speaker;
+      editor.set(remaining?.parts,false);
+      if(current()?.kind==='group')$('speaker').value=remaining?.speaker || '';
     }
+    throw error;
   } finally {
     sending.delete(chat);
+    updateSendActions();
     schedule();
   }
 });
@@ -388,7 +397,7 @@ $('input').onkeydown = (e) => {
 $('stop').onclick = action(async () => {
   const chat = selected;
   const turnId = $('stop').dataset.turn;
-  if (!turnId) return;
+  if (!turnId || $('speaker').dataset.chat!==chat) return;
   $('stop').disabled = true;
   try {
     await call('stop',{chat,turnId});
@@ -407,12 +416,12 @@ function updateSendActions() {
   send.dataset.queued = String(queued);
   send.title = queued ? '将这条消息加入本对话的待发送队列' : '发送';
   send.setAttribute('aria-label',queued ? '排队发送' : '发送');
-  send.disabled = readyComposerChat!==selected || sending.has(selected) || !!editor.pending || !!live?.stopping;
+  send.disabled = !hasInput || readyComposerChat!==selected || sending.has(selected) || !!editor.pending || !!live?.stopping;
   stop.hidden = !live; stop.dataset.turn = live?.turnId || '';
   stop.disabled = !!live?.stopping;
   stop.textContent = live?.stopping ? '正在停止…' : '■ 停止本轮';
   const hint = document.querySelector('.keyhint');
-  hint.dataset.sendHint = (live?.stopping ? '正在停止，草稿会保留' : queued && state.queue?.[0]?.paused
+  hint.dataset.sendHint = (live?.stopping ? '正在停止，草稿会保留' : queued && state.queue?.find(row=>!row.guiding)?.paused
     ? 'Enter 加入已暂停队列' : queued ? 'Enter 排队发送' : 'Enter 发送') + ' · Shift + Enter 换行';
   if ($('attachMenu').hidden) hint.textContent = hint.dataset.sendHint;
 }

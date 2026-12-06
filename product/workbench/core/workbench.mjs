@@ -48,20 +48,20 @@ import { queueSteering } from './queue-steering.mjs';
 import { randomUUID } from 'node:crypto';
 
 const clean = (s) => (typeof s === 'string' ? s.trim() : '');
-function mentionedMembers(text, roster) {
+function mentionedMembers(text, roster, requireUnique=true) {
   const names = [...new Set(roster.map((m) => m.name))].sort((a, b) => b.length - a.length);
   const ids = new Set();
   for (const part of text.split(/[@＠]/u).slice(1)) {
     const name = names.find((n) => part.startsWith(n));
     if (!name) continue;
     const matches = roster.filter((m) => m.name === name);
-    if (matches.length > 1) throw Error('群里有同名同事，请从输入框旁选择接单人');
-    ids.add(matches[0].id);
+    if (requireUnique && matches.length > 1) throw Error('群里有同名同事，请从输入框旁选择接单人');
+    for (const member of matches) ids.add(member.id);
   }
   return [...ids];
 }
-function groupAudience(roster,address,mentions=[],everyone=false,actor) {
-  const named=[...new Set([...(actor?[actor]:[]),...mentions,...mentionedMembers(address,roster)])];
+function groupAudience(roster,address,mentions=[],everyone=false,actor,requireUnique=true) {
+  const named=[...new Set([...(actor?[actor]:[]),...mentions,...mentionedMembers(address,roster,requireUnique)])];
   const all=everyone || /[@＠]所有人/u.test(address);
   return {all,named,members:all ? roster.map(b=>b.id) : named};
 }
@@ -98,7 +98,11 @@ export function workbench({ root, engines, engine, enginePrivatePaths = [], shar
   const changed = () => event({ type: 'changed' });
   const compaction = compactionSettings(s,changed);
   const botLifecycle=(bot,action)=>event({type:'bot_lifecycle',id:randomUUID(),bot,action});
-  const queue = messageQueue(s);
+  const queue = messageQueue(s,(id,address,actor)=>{
+    const roster=s.all(`SELECT b.id,b.name FROM chats c,json_each(c.members) member
+      JOIN bots b ON b.id=member.value WHERE c.id=? AND c.kind='group'`,id);
+    return roster.length ? groupAudience(roster,address,[],false,actor,false) : null;
+  });
   const memories = botMemories(s,changed,auth.redact,clock);
   function resetEngine(adapter,key,priorSession) {
     const id=key.chatId ?? key.botId;
@@ -1203,7 +1207,10 @@ async function mcpTools({server,refresh}){
     steerQueued:steering.steer,
     removeQueued({chat,id}) {
       if (steering.isGuiding(chat,id)) throw Error('这条引导已交给本轮，正在确认送达状态。');
-      assignments.remove(chat,id); changed();
+      const wasHead=queue.head(chat)?.id===id;
+      assignments.remove(chat,id);
+      if (wasHead) setImmediate(()=>drain(chat));
+      changed();
     },
     resumeQueue(chat) {
       if (active.has(chat)) throw Error('请等当前工作结束');
