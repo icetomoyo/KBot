@@ -133,7 +133,8 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     thread.dataset.chat = c.id;
     const layouts = new Map(state.messageParts.map((p) => [p.seq, p.layout]));
     const guided = new Set(state.replyLinks.filter(link=>link.kind==='guidance').map(link=>link.seq));
-    thread.innerHTML = visible
+    const content = $('threadContent');
+    content.innerHTML = visible
       .map(
         (m) =>
           '<div class="message ' +
@@ -200,7 +201,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         el.querySelector('small').append(copy);
       }
     });
-    insertTopicDividers(thread,state.checkpoints);
+    insertTopicDividers(content,state.checkpoints);
     const receiver = byId($('speaker').value || c.members[0]);
     const service = botConnection(receiver);
     const usable = b => {
@@ -229,7 +230,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         intro.querySelector('button').textContent = '查看 Bot 设置';
         intro.querySelector('button').onclick = () => panel('profile',receiver.id);
       } else intro.querySelector('button').onclick = () => openSettings('connections', true, service);
-      thread.prepend(intro);
+      content.prepend(intro);
     } else if (!state.messages.length && !live) {
       const box = document.createElement('div');
       box.className = 'intro';
@@ -254,7 +255,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         link.onclick = () => panel('profile', c.id);
         box.append(link);
       }
-      thread.append(box);
+      content.append(box);
     }
     if (live) {
       const block = document.createElement('div');
@@ -263,7 +264,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
       block.dataset.author = byId(live.bot)?.name || '';
       if (live.queuePlan) renderGroupLive(block,live);
       else streamContents(block, live.bot, live.text, live.phase);
-      thread.append(block);
+      content.append(block);
     }
     const messages = new Map(
       [...thread.querySelectorAll('.message:not(.stream)')].map((el, i) => [
@@ -444,7 +445,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         b.onclick = action(() => call('suggestion', { ...p, choice }));
         el.append(b);
       }
-      (live && waiting ? thread : d).append(el);
+      (live && waiting ? content : d).append(el);
     }
     syncTables();
     if (tableFocus?.isConnected) tableFocus.focus({preventScroll:true});
@@ -601,7 +602,7 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
         el = document.createElement('div');
         el.id = 'delta';
         el.className = 'message stream';
-        $('thread').append(el);
+        $('threadContent').append(el);
       }
       el.dataset.author = byId(e.bot)?.name || '';
       if (el.dataset.actor !== e.bot) streamContents(el, e.bot, '', 'streaming');
@@ -674,5 +675,6 @@ export function conversationView({editor, panel, openSettings, schedule, checkIm
     $('fullImage').removeAttribute('src');
     $('imageAsPath').onclick = null;
   };
-  return { renderChat, liveEvent, showActivity, streamContents, openImage, showDelivery,locateQuestion:dock.locate };
+  return { renderChat, liveEvent, showActivity, streamContents, openImage, showDelivery,
+    followLatest:reader.followLatest, holdPosition:reader.holdPosition, locateQuestion:dock.locate };
 }

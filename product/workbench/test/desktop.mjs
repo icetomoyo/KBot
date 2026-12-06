@@ -2012,8 +2012,10 @@ async function verifyOffline(ev) {
   await ev('document.querySelector("#input").focus()');
   await ev.typeText('请整理这次排版验收的结果。');
   await ev.press('Enter');
+  const atLatest = () => ev('(()=>{const t=document.querySelector("#thread");return t.scrollHeight-t.clientHeight-t.scrollTop<=2})()');
   try {
     await until(() => ev('document.querySelector("#delta .stream-text h2")?.textContent==="工作台阅读体验" && !!document.querySelector("#delta table td")'), '流式表格未渲染');
+    await until(atLatest, '流式表格出现时没有追底');
     const target=JSON.stringify('chat-'+ids.writer);
     const point=await ev(`(() => {
       const btn=document.getElementById(${target});
@@ -2031,6 +2033,7 @@ async function verifyOffline(ev) {
     await until(()=>ev('document.querySelector("#delta .stream-text h2")?.textContent==="工作台阅读体验"'),'切回后未续显流式回复');
   } finally { finishRichReply.resolve(); }
   await until(() => ev('document.querySelector("#thread .message:last-child .message-body summary")?.textContent==="查看依据"'), '定版消息未保留 HTML 折叠内容');
+  await until(atLatest, '流式回合结束时没有追底');
   await btn('#thread .message:last-child .message-body summary', '查看依据');
   await until(()=>ev('document.querySelector("#thread .message:last-child .message-body details")?.open'),'定版阅读详情未展开');
   await ev.capture('rich-reply', '#thread .message:last-child');
@@ -2092,8 +2095,11 @@ async function verifyOffline(ev) {
   await until(()=>ev('document.querySelector("#send").innerText === "排队发送" && !document.querySelector("#stop").hidden'), '两个操作未同时显示');
   assert.ok(await ev('document.querySelector("#stop").getBoundingClientRect().right < document.querySelector("#send").getBoundingClientRect().left'));
   await captureResearch('queue-controls','#composer');
+  await ev('document.querySelector("#thread").scrollTop=0');
+  await until(()=>ev('!document.querySelector("#goLatest").hidden'),'排队前未进入历史阅读位置');
   await ev('document.querySelector("#input").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}))');
   await until(()=>ev('document.querySelector("#messageQueue").innerText.includes("预算 $500") && !!document.querySelector("#decisions .decision-actions")'), '排队干扰了当前审批');
+  await until(atLatest,'进行中追加消息后没有恢复追底');
   await ev.typeText('请先处理新指令');
   await click('openTeamCenter');
   await until(()=>ev('document.querySelector("#teamCenter [data-kind=queued]")?.innerText.includes("预算 $500")'),'总控未显示排队中的输入');

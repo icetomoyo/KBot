@@ -862,10 +862,19 @@ aside > header {
 
 /* ---------- Thread & Editorial Markdown Typography ---------- */
 #thread {
+  display: flex;
+  flex-direction: column;
   overflow: auto;
   flex: 1;
   padding: 22px max(28px, calc((100% - 760px) / 2));
   scrollbar-gutter: stable;
+}
+#threadContent {
+  flex: 1 0 auto;
+  display: flow-root;
+}
+#thread.follow-latest {
+  overflow-anchor: none;
 }
 .intro {
   height: 100%;

@@ -249,6 +249,7 @@ function render() {
       if(!hit.until) {
         hit.until=Date.now()+2200;
         row.tabIndex=-1;row.focus({preventScroll:true});row.scrollIntoView({block:'center'});
+        holdPosition();
         setTimeout(()=>{
           if(locate===hit) {locate=null;$('thread').querySelector('.search-target')?.classList.remove('search-target');}
         },2200);
@@ -320,10 +321,10 @@ const send = action(async () => {
     block.id = 'delta';
     block.className = 'message stream';
     streamContents(block, owner, '', 'connecting');
-    $('thread').append(block);
+    $('threadContent').append(block);
     showActivity('正在发送', 'connecting', Date.now());
-    block.scrollIntoView({ block: 'nearest' });
   }
+  followLatest();
   try {
     const payload = parts.every((p) => typeof p === 'string')
       ? { text: parts.join('').trim() }
@@ -481,7 +482,7 @@ const editor = composer({
 });
 
 const renderContext=contextControls({editor,refresh});
-const {renderChat, liveEvent, showActivity, streamContents, openImage,showDelivery,locateQuestion}=conversationView({
+const {renderChat, liveEvent, showActivity, streamContents, openImage,showDelivery,locateQuestion,followLatest,holdPosition}=conversationView({
   editor,panel,openSettings:(...args)=>settings.open(...args),schedule,checkImageInput
 });
 function updateModelChip() {

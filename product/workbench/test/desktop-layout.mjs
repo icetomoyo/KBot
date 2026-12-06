@@ -57,6 +57,26 @@ export async function verifyLayout(ev, until, baseUrl) {
   await click('#closeFind');
   await send('保存本周简报');
   await until(() => ev('document.querySelector("#thread .file")?.innerText.includes("本周简报.md")'), '未交付简报');
+  await until(() => ev('!document.querySelector("#delta")'), '简报回合尚未结束');
+  const gap = () => ev('(()=>{const t=document.querySelector("#thread");return t.scrollHeight-t.clientHeight-t.scrollTop})()');
+  const frames = () => ev('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))))');
+  await frames();
+  assert.ok(await gap() <= 2, '从历史位置发送消息后应持续追到最新');
+  const growLastReply = () => ev('document.querySelector("#thread .message:last-child .message-body").append(Object.assign(document.createElement("div"),{style:"height:240px"}))');
+  await growLastReply();
+  await frames();
+  assert.ok(await gap() <= 2, '已在底部时，回复延迟增高后应继续追底');
+  await ev('document.querySelector("#thread").scrollTop-=180');
+  await frames();
+  const readingTop = await ev('document.querySelector("#thread").scrollTop');
+  await growLastReply();
+  await frames();
+  assert.equal(await ev('document.querySelector("#thread").scrollTop'), readingTop, '手动上翻后，回复增长不能抢走阅读位置');
+  await click('#goLatest');
+  await ev('document.querySelector("#input").style.minHeight="180px"');
+  await frames();
+  assert.ok(await gap() <= 2, '输入框变高后应继续追底');
+  await ev('document.querySelector("#input").style.removeProperty("min-height")');
   for (const [time, goal] of [['10:00','整理本周 arXiv 新论文并输出中文简报'],['20:00','巡检并更新本地开源项目']]) {
     await call('createDuty', {chat:bot,bot,kind:'schedule',frequency:'daily',time,goal});
   }

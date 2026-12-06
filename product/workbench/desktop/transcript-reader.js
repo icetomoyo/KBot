@@ -3,15 +3,56 @@ import {focusHeaderAction} from './header-actions.js';
 // Keep the reader's position relative to a message even when a preceding reply folds.
 export function transcriptReader(thread, saveSize) {
   const get = id => document.getElementById(id);
-  const nearEnd = () => thread.scrollHeight - thread.clientHeight - thread.scrollTop < 48;
+  const atEnd = () => thread.scrollHeight - thread.clientHeight - thread.scrollTop <= 2;
+  let following = true, lastTop = thread.scrollTop;
   const selection = () => {
     const s = window.getSelection();
     return s?.rangeCount && !s.isCollapsed && thread.contains(s.anchorNode) && thread.contains(s.focusNode) ? s : null;
   };
-  const follows = () => nearEnd() && !selection();
-  const syncLatest = () => { get('goLatest').hidden = nearEnd(); };
-  thread.addEventListener('scroll',syncLatest,{passive:true});
-  get('goLatest').onclick = () => { thread.scrollTop = thread.scrollHeight; syncLatest(); };
+  function syncLatest() {
+    thread.classList.toggle('follow-latest', following);
+    get('goLatest').hidden = atEnd();
+  }
+  function pinBottom() {
+    thread.scrollTop = thread.scrollHeight;
+    lastTop = thread.scrollTop;
+    syncLatest();
+  }
+  let pendingFrame = 0;
+  function followLatest() {
+    following = true;
+    pinBottom();
+    // Sibling panels and the composer can finish layout after the transcript render.
+    if (!pendingFrame) pendingFrame = requestAnimationFrame(() => {
+      pendingFrame = 0;
+      settle();
+    });
+  }
+  function holdPosition() {
+    following = false;
+    lastTop = thread.scrollTop;
+    syncLatest();
+  }
+  function trackScroll() {
+    const top = thread.scrollTop;
+    if (top !== lastTop) {
+      if (atEnd()) following = true;
+      else if (top < lastTop) following = false;
+      lastTop = top;
+    }
+    syncLatest();
+  }
+  thread.addEventListener('scroll',settle,{passive:true});
+  get('goLatest').onclick = followLatest;
+  // Message layout and the available viewport can change independently of a render.
+  function settle() {
+    if (!thread.clientHeight) return;
+    trackScroll();
+    if (following && !selection() && !atEnd()) pinBottom();
+  }
+  const resizeObserver = new ResizeObserver(settle);
+  resizeObserver.observe(thread);
+  resizeObserver.observe(get('threadContent'));
   function point(node,offset) {
     const body = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest('.message-body');
     const row = body?.closest('.message');
@@ -34,7 +75,8 @@ export function transcriptReader(thread, saveSize) {
     }
   }
   function capture() {
-    if (follows()) return {follow:true};
+    trackScroll();
+    if (following && !selection()) return {follow:true};
     const s = selection(), top = thread.getBoundingClientRect().top;
     const row = [...thread.querySelectorAll('.message')].find(el=>el.getBoundingClientRect().bottom > top);
     const paragraph = row && [...row.querySelectorAll('.message-body :is(p,li,pre,tr,h1,h2,h3)')].find(el=>el.getBoundingClientRect().bottom > top);
@@ -57,13 +99,14 @@ export function transcriptReader(thread, saveSize) {
         }
       }
     }
-    if (!saved || saved.follow) thread.scrollTop = thread.scrollHeight;
-    else if (!pinnedSelection && saved.anchor?.isConnected) {
+    if (!saved || saved.follow) { followLatest(); return; }
+    if (!pinnedSelection && saved.anchor?.isConnected) {
       thread.scrollTop += saved.anchor.getBoundingClientRect().top - saved.top;
     } else if (!pinnedSelection && saved.seq && saved.anchor?.dataset.seq === saved.seq) {
       const row = thread.querySelector('[data-seq="'+saved.seq+'"]');
       if (row) thread.scrollTop += row.getBoundingClientRect().top - saved.top;
     }
+    lastTop = thread.scrollTop;
     syncLatest();
   }
   const size = get('readerSize');
@@ -89,6 +132,7 @@ export function transcriptReader(thread, saveSize) {
         element.closest('.table-detail-body section[hidden]')?.dispatchEvent(new Event('reveal-table-value'));
         const rect = hit.getBoundingClientRect();
         thread.scrollTop += rect.top - thread.getBoundingClientRect().top - thread.clientHeight / 2;
+        holdPosition();
       }
     }
     get('findCount').textContent = !query.value ? '' : hit ? (index+1)+' / '+hits.length : '无匹配';
@@ -149,5 +193,5 @@ export function transcriptReader(thread, saveSize) {
       e.preventDefault(); e.stopImmediatePropagation(); close(); focusHeaderAction(get('readMenu'));
     }
   },true);
-  return { capture, restore, search, close, setSize(value) { if (size.value !== value) resize(value); } };
+  return { capture, restore, search, close, followLatest, holdPosition, setSize(value) { if (size.value !== value) resize(value); } };
 }
