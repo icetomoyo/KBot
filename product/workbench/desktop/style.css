@@ -876,6 +876,33 @@ aside > header {
 #thread.follow-latest {
   overflow-anchor: none;
 }
+.side-scroll:focus-visible, #thread:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+@property --chat-scroll-thumb {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+@media (forced-colors: none) and (prefers-contrast: no-preference) {
+  .quiet-scrollbars :where(.side-scroll,#thread) {
+    --chat-scroll-thumb: transparent;
+    scrollbar-gutter: stable;
+  }
+  .quiet-scrollbars .side-scroll { --chat-scroll-thumb: color-mix(in srgb,var(--text-muted) 36%,transparent); }
+  .quiet-scrollbars :is(.side-scroll,#thread):is(.scroll-edge,.scroll-input) { --chat-scroll-thumb: var(--text-muted); }
+  .quiet-scrollbars :is(.side-scroll,#thread)::-webkit-scrollbar { width: 14px; }
+  .quiet-scrollbars :is(.side-scroll,#thread)::-webkit-scrollbar-track { background: transparent; }
+  .quiet-scrollbars :is(.side-scroll,#thread)::-webkit-scrollbar-button { display: none; }
+  .quiet-scrollbars :is(.side-scroll,#thread)::-webkit-scrollbar-thumb {
+    background: var(--chat-scroll-thumb); border: 5px solid transparent; background-clip: padding-box; border-radius: 14px;
+  }
+  .quiet-scrollbars :is(.side-scroll,#thread)::-webkit-scrollbar-thumb:hover,
+  .quiet-scrollbars :is(.side-scroll,#thread)::-webkit-scrollbar-thumb:active {
+    background-color: var(--text-muted); border-width: 4px;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .quiet-scrollbars :is(.side-scroll,#thread) { transition: --chat-scroll-thumb 150ms ease; }
+  }
+}
 .intro {
   height: 100%;
   min-height: 120px;
@@ -1709,45 +1736,39 @@ aside > header {
   background: var(--bg-active);
 }
 #messageQueue {
-  padding: 4px 6px 8px;
+  container-type: inline-size;
+  max-height: min(26vh, 210px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: 4px;
   margin-bottom: 6px;
   border-bottom: 1px solid var(--border);
   font-size: 12px;
   color: var(--text-secondary);
 }
-#messageQueue header,
-#messageQueue li {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-#messageQueue ol {
-  max-height: 5.5em;
-  overflow-y: auto;
-  margin: 3px 0 0;
-  padding-left: 0;
-}
-#messageQueue li span {
-  flex: 1;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-#messageQueue button[data-queue-action^='steer-'] { color: var(--text-active); }
-#messageQueue section { padding: 4px 8px; }
-#messageQueue header { justify-content: flex-start; }
-#messageQueue header small { font-size: inherit; }
-#messageQueue header button { margin-left: auto; }
-.queue-guidance { border-inline-start: 3px solid var(--accent); border-radius: 4px; background: var(--accent-soft); }
-.queue-guidance strong, .steer-receipt { color: var(--text-active); }
+#messageQueue section { display: grid; grid-template-columns: 8em minmax(0,1fr); align-items: baseline; gap: 0 8px; padding: 4px 2px; }
+#messageQueue section + section, #messageQueue li + li { border-top: 1px solid var(--border); }
+#messageQueue strong { font-weight: 550; line-height: 1.5; }
+.queue-guidance strong { color: var(--text-active); }
 .queue-guidance strong::before, .steer-receipt::before { content: '↳ '; }
-.queue-guidance + .queue-ordinary { margin-top: 4px; }
-.steer-receipt { background: var(--accent-soft); border-radius: 4px; padding: 1px 6px; font-size: 11px; }
+.queue-ordinary strong .ico { width: 12px; height: 12px; margin-inline-end: 4px; vertical-align: -1px; }
+.queue-messages { min-width: 0; border-inline-start: 1px solid var(--border); padding-inline-start: 10px; }
+#messageQueue ol { margin: 0; padding: 0; list-style: none; }
+#messageQueue li { display: flex; align-items: baseline; gap: 8px; padding: 3px 0; }
+#messageQueue li[hidden] { display: none; }
+#messageQueue li span { flex: 1; min-width: 0; color: var(--text); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.queue-actions, .queue-paused { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; }
+.queue-paused { color: var(--status-warn-text); margin-top: 4px; }
+.steer-receipt { color: var(--text-active); background: var(--accent-soft); border-radius: 4px; padding: 1px 6px; font-size: 11px; }
 #messageQueue button {
-  font-size: inherit;
-  flex: none;
-  padding: 2px 7px;
+  background: transparent; color: var(--text-secondary); font-size: inherit; padding: 3px 5px;
+}
+#messageQueue button:hover, #messageQueue button:focus-visible { color: var(--text-active); background: var(--bg-hover); }
+@container (max-width: 420px) {
+  #messageQueue section { grid-template-columns: minmax(0,1fr); }
+  .queue-messages { border: 0; padding: 0; }
+  #messageQueue li { flex-wrap: wrap; }
+  #messageQueue li span { flex-basis: 12em; }
 }
 #imageHint {
   color: var(--status-warn-text);

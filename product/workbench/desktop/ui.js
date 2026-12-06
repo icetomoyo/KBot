@@ -10,6 +10,7 @@ import { softwareSettings } from './software-settings.js';
 import { composer } from './composer.js';
 import { composerDrafts } from './composer-drafts.js';
 import { renderQueue } from './message-queue.js';
+import {chatScrollbars} from './chat-scrollbars.js';
 import { findTeam, resultLabel } from './team-search.mjs';
 import { $, esc, call, state, selected, setSnapshot, selectChat, recentChats, narrow, motion, notice, action, byId, current, avatar, currentAvatarState, syncActivityAvatars, chart, botFace, option, field, select, botEngine, botConnection, controls, getTheme, setTheme, skillsOf } from "./view-elements.js";
 
@@ -20,6 +21,7 @@ import {contextControls} from './chat-context.js';
 import {teamCenter} from './team-center.js';
 import {bindHeaderActions} from './header-actions.js';
 bindHeaderActions($('head').parentElement);
+chatScrollbars([document.querySelector('.side-scroll'),$('thread')],()=>call('useQuietScrollbars'));
 observeAvatarLayout($('sidebar'),$('workspace'));
 let serial=0,timer,collapsed=false;
 const sending = new Set();

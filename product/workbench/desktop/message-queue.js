@@ -2,7 +2,11 @@ export function renderQueue(panel, rows, busy, call, action, chat) {
   const signature = JSON.stringify([chat,busy,rows]);
   if (panel.queueSignature===signature) return;
   panel.queueSignature=signature;
-  const focused = panel.contains(document.activeElement) && document.activeElement.dataset.queueAction;
+  const sameChat=panel.dataset.chat===chat;
+  const focused=sameChat && panel.contains(document.activeElement) && document.activeElement.dataset.queueAction;
+  const expanded=new Set(sameChat?[...panel.querySelectorAll('[aria-expanded="true"]')].map(el=>el.dataset.queueAction):[]);
+  const top=sameChat?panel.scrollTop:0;
+  panel.dataset.chat=chat;
   panel.hidden = !rows.length;
   panel.replaceChildren();
   function button(label, key, title, fn) {
@@ -16,31 +20,63 @@ export function renderQueue(panel, rows, busy, call, action, chat) {
   }
   function section(items,guiding) {
     if (!items.length) return;
-    const box=document.createElement('section'), header=document.createElement('header'), title=document.createElement('strong');
+    const box=document.createElement('section'), title=document.createElement('strong');
     box.className=guiding?'queue-guidance':'queue-ordinary';
-    title.textContent=(guiding?'本轮引导':'排队中')+' · '+items.length;
-    const hint=document.createElement('small');
-    hint.textContent=guiding?'等待本轮接收':items[0].paused || '本轮结束后按顺序发送';
-    header.append(title,hint);
-    if (!guiding && items[0].paused && !busy)
-      header.append(button('继续队列','resume','按顺序发送待处理消息',()=>call('resumeQueue',chat)));
+    const paused=!guiding && items[0].paused;
+    const label=guiding?'本轮引导':paused?'队列暂停':'排队中';
+    title.textContent=label+(items.length>1?' · '+items.length:'');
+    if(!guiding){
+      const ns='http://www.w3.org/2000/svg',icon=document.createElementNS(ns,'svg'),use=document.createElementNS(ns,'use');
+      icon.setAttribute('class','ico');icon.setAttribute('aria-hidden','true');
+      use.setAttribute('href','#team-icon-layers');icon.append(use);title.prepend(icon);
+    }
+    title.title=guiding?'等待本轮接收':paused || '本轮结束后按顺序发送';
+    box.setAttribute('aria-label',label);
+    const body=document.createElement('div');
+    body.className='queue-messages';
     const list=document.createElement('ol');
+    list.id=guiding?'guidanceItems':'queuedItems';
     for (const row of items) {
       const li=document.createElement('li'), preview=document.createElement('span');
       preview.textContent=row.preview; preview.title=row.preview;
       li.append(preview);
       if (!guiding) {
-        if (row.steerRun) li.append(button('引导','steer-'+row.id,'在当前 Bot 下一次请求模型时送入',
+        const actions=document.createElement('div');
+        actions.className='queue-actions';
+        if (row.steerRun) actions.append(button('引导本轮','steer-'+row.id,'在当前 Bot 下一次请求模型时送入',
           ()=>call('steerQueued',{chat,id:row.id,run:row.steerRun})));
         const remove=button('移除',String(row.id),'移除这条排队消息',()=>call('removeQueued',{chat,id:row.id}));
         remove.setAttribute('aria-label','移除待发送消息：'+row.preview);
-        li.append(remove);
+        actions.append(remove);li.append(actions);
       }
       list.append(li);
     }
-    box.append(header,list); panel.append(box);
+    body.append(list);
+    if(items.length>2){
+      const key=guiding?'more-guidance':'more-queued';
+      const more=document.createElement('button');
+      more.type='button';more.dataset.queueAction=key;more.setAttribute('aria-controls',list.id);
+      function show(all){
+        for(const li of [...list.children].slice(2))li.hidden=!all;
+        more.setAttribute('aria-expanded',String(all));
+        more.textContent=all?'收起':'查看其余 '+(items.length-2)+' 条';
+      }
+      more.onclick=()=>show(more.getAttribute('aria-expanded')!=='true');
+      show(expanded.has(key));body.append(more);
+    }
+    if(paused){
+      const note=document.createElement('div');
+      note.className='queue-paused';note.textContent=paused;
+      if(!busy)note.append(button('继续队列','resume','按顺序发送待处理消息',()=>call('resumeQueue',chat)));
+      body.append(note);
+    }
+    box.append(title,body); panel.append(box);
   }
   section(rows.filter(row=>row.guiding),true);
   section(rows.filter(row=>!row.guiding),false);
-  if (focused) [...panel.querySelectorAll('button')].find(b=>b.dataset.queueAction===focused)?.focus({preventScroll:true});
+  panel.scrollTop=top;
+  if(focused){
+    const target=[...panel.querySelectorAll('button')].find(b=>b.dataset.queueAction===focused && !b.closest('[hidden]'));
+    (target || (rows.length?panel:document.getElementById('input'))).focus({preventScroll:true});
+  }
 }

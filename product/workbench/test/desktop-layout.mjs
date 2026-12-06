@@ -47,6 +47,39 @@ export async function verifyLayout(ev, until, baseUrl) {
   assert.match(await ev('document.querySelector(".table-details").nextElementSibling.innerText'), /InSync/);
   await ev('document.querySelector(".chat-table-scroll").scrollIntoView({block:"start"})');
   assert.ok(await ev('document.querySelector("#thread").scrollHeight>document.querySelector("#thread").clientHeight'));
+  if(await call('useQuietScrollbars')){
+    await until(()=>ev('document.documentElement.classList.contains("quiet-scrollbars")'),'未应用系统滚动条偏好');
+    const rect=await rectangle('#thread');
+    const metrics=()=>ev('(()=>{const e=document.getElementById("thread");return {width:e.clientWidth,top:e.scrollTop,height:e.clientHeight,total:e.scrollHeight}})()');
+    const initial=await metrics();
+    await ev.mouseButton('mouseMoved',{x:rect.right-17,y:rect.top+30});
+    await until(()=>ev('document.querySelector("#thread").classList.contains("scroll-edge")'),'靠近右边缘没有显示滚动条');
+    assert.equal((await metrics()).width,initial.width);
+    await ev.capture('chat-scroll-edge');
+    const thumbY=rect.top+(initial.top+initial.height/2)*initial.height/initial.total;
+    const point={x:rect.right-7,y:thumbY};
+    await ev.mouseButton('mousePressed',point);
+    try{
+      await ev.mouseButton('mouseMoved',{...point,y:thumbY+(initial.top>0?-40:40),buttons:1});
+      await until(async()=>Math.abs((await metrics()).top-initial.top)>1,'原生滑块拖动没有滚动聊天记录');
+    }finally{await ev.mouseButton('mouseReleased',point);}
+    await ev.mouseButton('mouseMoved',{x:rect.left+30,y:rect.top+30});
+    await ev('document.getElementById("input").focus();document.getElementById("thread").scrollTop='+initial.top);
+    const thumb=selector=>ev('getComputedStyle(document.querySelector('+JSON.stringify(selector)+')).getPropertyValue("--chat-scroll-thumb")');
+    await until(async()=>await thumb('#thread')==='rgba(0, 0, 0, 0)','阅读或程序定位时滑块未隐去');
+    assert.notEqual(await thumb('.side-scroll'),'rgba(0, 0, 0, 0)');
+    await ev.capture('chat-scroll-idle');
+    await ev('document.querySelector("#thread").focus({preventScroll:true});document.querySelector("#thread").dispatchEvent(new KeyboardEvent("keydown",{key:"PageUp",bubbles:true}))');
+    await until(()=>ev('document.querySelector("#thread").classList.contains("scroll-input")'),'键盘翻阅时滑块未显示');
+    await until(()=>ev('!document.querySelector("#thread").classList.contains("scroll-input")'),'停止翻阅后滑块仍常显');
+    await ev.reduced('reduce');
+    assert.ok(await ev('parseFloat(getComputedStyle(document.querySelector("#thread")).transitionDuration)<0.001'));
+    await ev.reduced('no-preference');
+    try{
+      await ev.forcedColors(true);
+      assert.notEqual(await ev('getComputedStyle(document.querySelector("#thread"),"::-webkit-scrollbar").width'),'14px');
+    }finally{await ev.forcedColors(false);}
+  }
   await ev.capture('table-compare');
   await click(row+' .table-close');
   assert.ok(await ev('document.querySelector(".table-details").hidden && document.activeElement.matches(".table-expand")'));

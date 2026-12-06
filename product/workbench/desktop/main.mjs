@@ -13,8 +13,9 @@ import {
   powerMonitor,
   screen,
   shell,
+  systemPreferences,
 } from 'electron';
-import { spawn } from 'node:child_process';
+import { execFile,spawn } from 'node:child_process';
 import { readFile,writeFile,rename,rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -160,6 +161,15 @@ async function start() {
   });
   ipcMain.handle('workbench', async (e, op, args) => {
     if (!win || e.senderFrame !== win.webContents.mainFrame) throw Error('无效窗口');
+    if(op==='useQuietScrollbars'){
+      if(process.platform==='darwin')return systemPreferences.getUserDefault('AppleShowScrollBars','string')==='WhenScrolling';
+      if(process.platform!=='win32')return false;
+      // An absent DynamicScrollbars value uses the Windows default (automatic).
+      return new Promise(resolve=>execFile(join(process.env.SystemRoot,'System32','reg.exe'),
+        ['query','HKCU\\Control Panel\\Accessibility'],{windowsHide:true,timeout:2000},(err,out)=>{
+          resolve(!err && !/^\s*DynamicScrollbars\s+REG_DWORD\s+0x0+\s*$/im.test(out));
+        }));
+    }
     if(op==='openSharedSkillsDir') {
       const dir=await invoke('sharedSkillsPath');
       if(!dir || await shell.openPath(dir)) throw Error('无法打开本机共享技能目录');

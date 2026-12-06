@@ -533,6 +533,9 @@ async function open() {
     command('Emulation.setEmulatedMedia', {
       features: [{ name: 'prefers-reduced-motion', value }],
     });
+  evaluate.forcedColors = enabled => command('Emulation.setEmulatedMedia',{
+    features:enabled?[{name:'forced-colors',value:'active'}]:[],
+  });
   evaluate.typeText = (text) => command('Input.insertText', { text });
   evaluate.mouseButton=(type,point)=>command('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1});
   evaluate.findChat = async () => {
@@ -2119,7 +2122,20 @@ async function verifyOffline(ev) {
   await invoke('submit',{chat:'kbot',text:'这条留在普通队列'});
   await btn('#messageQueue button','引导');
   await until(()=>ev('document.querySelector(".queue-guidance")?.textContent.includes("先整理意见") && document.querySelector(".queue-ordinary")?.textContent.includes("这条留在普通队列")'),'本轮引导和普通队列未分开显示');
-  await btn('.queue-ordinary button','移除');
+  await invoke('submit',{chat:'kbot',text:'整理成一份简短的对照表，最后列出需要我确认的事项。'});
+  await invoke('submit',{chat:'kbot',text:'按优先级列出下一步。'});
+  await until(()=>ev('document.querySelector("[data-queue-action=more-queued]")?.textContent==="查看其余 1 条"'),'多条排队没有收起');
+  assert.equal(await ev('document.querySelectorAll(".queue-ordinary li:not([hidden])").length'),2);
+  await captureResearch('guidance-and-queue','#composer');
+  await btn('.queue-ordinary button','查看其余');
+  assert.equal(await ev('document.querySelectorAll(".queue-ordinary li:not([hidden])").length'),3);
+  await ev.screen(true);
+  assert.ok(await ev('document.querySelector("#messageQueue").scrollWidth<=document.querySelector("#messageQueue").clientWidth+1'));
+  await ev.screen(false);
+  for(let i=0;i<3;i++){
+    await btn('.queue-ordinary button','移除');
+    await until(()=>ev('document.querySelectorAll(".queue-ordinary li").length==='+String(2-i)),'移除后队列没有更新');
+  }
   await btn('#decisions button','拒绝');
   await until(()=>ev('!document.querySelector("#delta") && !!document.querySelector(".mine .steer-receipt") && document.querySelector("#thread .message:last-child .message-body")?.textContent.includes("已按本轮补充调整")'),'本轮送达后未展示引导标记或定版回答');
   await click('primaryBot');
