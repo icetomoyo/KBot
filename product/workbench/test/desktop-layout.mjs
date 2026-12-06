@@ -122,16 +122,41 @@ export async function verifyLayout(ev, until, baseUrl) {
   assert.ok(await gap() <= 2, '从历史位置发送消息后应持续追到最新');
   const threadTop=()=>ev('document.getElementById("thread").scrollTop');
   const draftPreview=()=>ev('document.querySelector("#chat-"+document.querySelector("#thread").dataset.chat+" .chat-preview").textContent');
-  await ev('document.getElementById("input").focus();document.getElementById("thread").scrollTop-=1');
+  await ev('document.getElementById("input").focus()');
+  await frames();
+  // Composition updates and draft saves both occur before the candidate is committed.
+  const readingPosition=()=>ev(`(() => {
+    const thread=document.getElementById('thread');
+    return [thread.scrollTop,thread.querySelector('.message-body').getBoundingClientRect().top,
+      document.getElementById('input').clientHeight];
+  })()`);
+  async function composeInPlace() {
+    const start=await readingPosition();
+    const prefix=await ev('document.getElementById("input").textContent');
+    const saved=text=>until(async()=>await draftPreview()==='[草稿] '+prefix+text,'单行草稿未保存');
+    for(const candidate of ['n','ni','nih','nihao']){
+      await ev.composeText(candidate);
+      if(candidate==='ni')await saved(candidate);
+      await frames();
+      assert.deepEqual(await readingPosition(),start,'同一行拼音组字时聊天记录发生了位移');
+    }
+    await ev.typeText('你好');
+    await saved('你好');
+    assert.deepEqual(await readingPosition(),start,'候选词上屏并保存草稿后聊天记录发生了位移');
+  }
+  await composeInPlace();
+  await ev('document.getElementById("thread").scrollTop-=1');
   await frames();
   const nearBottom=await threadTop();
+  await composeInPlace();
   await ev.typeText('先');
-  await until(async()=>await draftPreview()==='[草稿] 先','草稿未显示');
+  await until(async()=>await draftPreview()==='[草稿] 你好你好先','草稿未显示');
   await frames();
   assert.equal(await threadTop(),nearBottom,'单行输入不应把接近底部的记录挪动一个像素');
   await ev('document.getElementById("thread").scrollTop-=140');
   await frames();
   const beforeTyping=await threadTop();
+  await composeInPlace();
   await ev('window.typingRow=document.querySelector("#thread .message")');
   for(const character of '起草回复'){
     await ev.typeText(character);

@@ -541,6 +541,7 @@ async function open() {
     features:enabled?[{name:'forced-colors',value:'active'}]:[],
   });
   evaluate.typeText = (text) => command('Input.insertText', { text });
+  evaluate.composeText = text => command('Input.imeSetComposition',{text,selectionStart:text.length,selectionEnd:text.length});
   evaluate.mouseButton=(type,point)=>command('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1});
   evaluate.findChat = async () => {
     for (const type of ['keyDown', 'keyUp'])
